@@ -31,6 +31,7 @@ require_once VWV_PATH . 'includes/class-vwv-policy.php';
 require_once VWV_PATH . 'includes/class-vwv-vault.php';
 require_once VWV_PATH . 'includes/class-vwv-delivery.php';
 require_once VWV_PATH . 'includes/class-vwv-documents.php';
+require_once VWV_PATH . 'includes/class-vwv-library.php';
 require_once VWV_PATH . 'includes/class-vwv-workflows.php';
 require_once VWV_PATH . 'includes/class-vwv-reports.php';
 require_once VWV_PATH . 'includes/class-vwv-actions.php';
@@ -39,6 +40,7 @@ require_once VWV_PATH . 'includes/class-vwv-admin.php';
 VWV_Actions::vwv_register();
 VWV_Reports::vwv_register();
 VWV_Integrations::vwv_register();
+VWV_Library::vwv_register();
 VWV_Admin::vwv_register();
 
 add_action( 'init', array( 'VWV_Store', 'vwv_register' ) );

@@ -146,20 +146,56 @@ final class VWV_Store {
 	 * @return array|WP_Error
 	 */
 	public static function vwv_save_record( $id, array $patch ) {
-		$allowed = array( 'status', 'versions', 'current', 'attachment_id', 'source', 'fields', 'checkout', 'review', 'index', 'integrity', 'integration', 'members', 'template', 'view_only', 'stamp' );
-		foreach ( $patch as $key => $value ) {
-			if ( ! in_array( $key, $allowed, true ) ) {
-				return new WP_Error( 'vwv_record_field', __( 'The file field cannot be changed here.', 'vaultweave' ) );
+		return self::vwv_mutate_record(
+			$id,
+			static function () use ( $patch ) {
+				return $patch;
 			}
-		}
+		);
+	}
+
+	/**
+	 * Derives a metadata patch from the exact current conditional-update candidate.
+	 *
+	 * Callbacks may run again and must not copy bytes, send messages or invoke
+	 * external services. Returned patches preserve every omitted metadata field.
+	 *
+	 * @since 1.0.0
+	 * @param int      $id Existing protected file ID.
+	 * @param callable $callback Pure callback receiving the current internal record.
+	 * @return array|WP_Error Updated internal record or a failed transition.
+	 */
+	public static function vwv_mutate_record( $id, callable $callback ) {
+		$allowed = array( 'status', 'versions', 'current', 'attachment_id', 'source', 'fields', 'checkout', 'review', 'index', 'integrity', 'integration', 'members', 'template', 'view_only', 'stamp' );
 		for ( $attempt = 0; $attempt < 8; ++$attempt ) {
 			wp_cache_delete( $id, 'post_meta' );
 			$rows = get_post_meta( $id, '_vwv_record', false );
-			if ( 'vwv_file' !== get_post_type( $id ) || 1 !== count( $rows ) || ! is_array( $rows[0] ) || 1 !== ( $rows[0]['schema'] ?? 0 ) ) {
+			$post = get_post( $id );
+			if ( ! $post || 'vwv_file' !== $post->post_type || 1 !== count( $rows ) || ! is_array( $rows[0] ) || 1 !== ( $rows[0]['schema'] ?? 0 ) ) {
 				return new WP_Error( 'vwv_missing', __( 'The file record is unavailable.', 'vaultweave' ) );
 			}
 			$previous = $rows[0];
-			$next     = array_merge( $previous, $patch );
+			$record   = array_merge(
+				$previous,
+				array(
+					'id'          => (int) $post->ID,
+					'owner'       => (int) $post->post_author,
+					'title'       => $post->post_title,
+					'description' => $post->post_content,
+				)
+			);
+			try {
+				$patch = $callback( $record );
+			} catch ( Throwable $exception ) {
+				return new WP_Error( 'vwv_record_callback', __( 'The file transition could not be prepared.', 'vaultweave' ) );
+			}
+			if ( is_wp_error( $patch ) ) {
+				return $patch;
+			}
+			if ( ! is_array( $patch ) || array_diff( array_keys( $patch ), $allowed ) ) {
+				return new WP_Error( 'vwv_record_field', __( 'The file field cannot be changed here.', 'vaultweave' ) );
+			}
+			$next = array_merge( $previous, $patch );
 			if ( $previous === $next || true === update_metadata( 'post', $id, '_vwv_record', wp_slash( $next ), $previous ) ) {
 				return self::vwv_record( $id );
 			}

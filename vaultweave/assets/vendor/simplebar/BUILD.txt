@@ -1,0 +1,213 @@
+VaultWeave maintained SimpleBar preview build
+==========================================
+
+This is an explicitly modified, unminified build of the actual upstream
+SimpleBar wrapper and core. It is not represented as unchanged upstream code.
+Application preview initialization, rail wheel/touch handling, and removal
+observation remain in the separately checked assets/js/templates.js.
+No runtime template data or application PHP is hidden in this directory.
+
+Pinned upstream sources
+-----------------------
+Project: https://github.com/Grsmto/simplebar
+SimpleBar: 6.3.3
+Registry archive: https://registry.npmjs.org/simplebar/-/simplebar-6.3.3.tgz
+Archive SHA256: 626eb6f78c8582b076478d039df1b3393b0efddea97695a38bf82be305112d5e
+Registry SHA512: ni9cIiA8GRitiaenV7A/gh8nTStiVqO3gLxrfCMmq6CSy/pB+fz+QxqvJLo142QHb2Tvgvr8ILwZxf3qzAq7pg==
+Git revision: dfbb9def64f3408b693859764922c454d1e86df9
+SimpleBar core: 1.3.2
+Registry archive: https://registry.npmjs.org/simplebar-core/-/simplebar-core-1.3.2.tgz
+Archive SHA256: 101582af9aace359edf8f5c96a6fcb11a69d8dffff617c7993e0abb49ad34b75
+Registry SHA512: qKgTTuTqapjsFGkNhCjyPhysnbZGpQqNmjk0nOYjFN5ordC/Wjvg+RbYCyMSnW60l/Z0ZS82GbNltly6PMUH1w==
+The wrapper uses package/src/index.ts. Core TypeScript source is obtained from
+the pinned package's dist/index.mjs.map sourcesContent entries ../src/*.ts.
+License: MIT. The exact upstream copyright, grant, and disclaimer are retained
+in LICENSE. Generated support helper notice from esbuild is retained there too.
+
+Platform dependency and capabilities
+------------------------------------
+The host must enqueue this file with the registered WordPress handle lodash as
+a dependency. WordPress initializes window.lodash through its own noConflict
+inline script. This plugin never calls noConflict and bundles no lodash copy.
+Required APIs are window.lodash.debounce and window.lodash.throttle. The actual
+development installation registers lodash 4.18.1. Platform updates require the
+same API/order verification; this is not a promise about all WordPress versions.
+The supported enhanced browser target uses ES2015, native ResizeObserver and
+MutationObserver, and CSS.supports('scrollbar-width', 'none'). No legacy observer
+polyfill or general global polyfill is bundled. The ES5 preview controller leaves
+native scrolling and original content when the dependency or capabilities are
+unavailable. Load only on an actual bounded template preview surface.
+
+The exported constructor is window.VWVSimpleBar. Auto HTML initialization is
+disabled. The controller explicitly initializes only .vwv-template-preview and
+passes the server-localized accessible label. It selects autoHide:false, keeps
+the real native scroll node keyboard reachable, handles rail input, and unmounts
+removed previews while restoring their original nodes. Other custom regions are
+not initialized. Public rendering and email do not require this JavaScript.
+
+Maintained changes and functional reasons
+-----------------------------------------
+1. Bundle the official current wrapper/core with the two actual WordPress lodash
+   APIs. Remove unnecessary legacy fallback code by compiling current TypeScript
+   for the real ES2015 target. Native Object.getPrototypeOf and ResizeObserver
+   replace legacy fallback expressions. No global platform implementation is
+   duplicated. Optional expression statements become explicit conditional blocks
+   with identical effects. Use a distinct generated loop binding for symbols.
+2. Prefix the constructor and measurement utility classes. Preserve the actual
+   wrapper DOM, scrollbar calculations, drag, click-on-track, native scroll,
+   mutation/resize observation, and public instance/lifecycle methods. Retain
+   manual HTML API methods while removing automatic document-wide initialization.
+3. Use actual separate 12px scrollbar gutters. The mask is narrower/shorter when
+   the matching axis overflows, and the two tracks never cover content or each
+   other. Native wheel, touch, keyboard, text selection, and edge controls stay
+   meaningful. No pointer-events declaration is encoded, relocated, injected, or
+   silently ignored. This changes overlay geometry intentionally, while preserving
+   the selected preview scrolling behavior.
+4. Converge core measurements after real gutter changes with at most two extra
+   recalculation passes. Keep the original calculation algorithm and limits.
+5. Unmount also removes document-level drag/click capture, clears its release
+   timeout, and resets drag state. A real active-drag removal fixture exposed the
+   upstream cleanup gap. Preview removal must not intercept unrelated page input.
+6. The maintained CSS is the shipped, readable source. Scope all component rules
+   to .vwv-template-preview; prefix only the library measurement utility rules.
+   Use standard scrollbar-width, native capability fallback, real gutter layout,
+   and visibility:hidden for measurement nodes. No required vendor-prefixed rule
+   is deleted without an explicit enhanced-capability boundary. Preserve autoHide
+   opacity behavior and apply its fade only for prefers-reduced-motion:
+   no-preference. Use paired foreground/background colors and radius at most 3px.
+
+Reproduction
+-------------
+Use Node 24.21.0 and npm. Work in an empty temporary build directory. The product
+runtime never executes these build steps. Download only the exact pinned packages
+with npm pack --ignore-scripts simplebar@6.3.3 and npm pack --ignore-scripts
+simplebar-core@1.3.2, verify the archive hashes above, extract the first archive
+as package/ and the second as simplebar-core-1.3.2/package/. Install the isolated
+build tool using npm install --prefix build-tools --ignore-scripts --no-audit
+--no-fund esbuild@0.28.2. Write the complete following recipe to build-simplebar.mjs
+in that same directory and execute node build-simplebar.mjs. Retain the shipped
+vwv-simplebar.css as the maintained CSS source; no CSS processor is involved.
+No downloaded package lifecycle scripts are required or executed.
+
+The JavaScript output SHA256 for this exact maintained build is
+9dcb11436ea76b6a488e618fb47a7bb9cd2ebc2ab2598c083e9d5bd943ad1232.
+The CSS output SHA256 is
+ecf892dfb64024228604bfb99bd3ff007bb5c6a4c25ad4ac93084aa43a877e19.
+
+BEGIN COMPLETE JAVASCRIPT BUILD RECIPE
+/** Reproducible private probe of official current SimpleBar sources. */
+import fs from 'node:fs';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+const require = createRequire(import.meta.url);
+const esbuild = require('./build-tools/node_modules/esbuild');
+const root = path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:([A-Za-z]:))/, '$1'));
+const source = path.join(root, 'maintained-src');
+const output = path.join(root, 'maintained-build');
+fs.mkdirSync(source, {recursive: true});
+fs.mkdirSync(output, {recursive: true});
+const map = JSON.parse(fs.readFileSync(path.join(root, 'simplebar-core-1.3.2/package/dist/index.mjs.map'), 'utf8'));
+for (let i = 0; i < map.sources.length; i++) {
+    if (map.sources[i].startsWith('../src/')) {
+        fs.writeFileSync(path.join(source, path.basename(map.sources[i])), map.sourcesContent[i]);
+    }
+}
+function replaceOne(text, before, after, label) {
+    if (text.split(before).length !== 2) throw new Error('Unexpected source revision: ' + label);
+    return text.replace(before, after);
+}
+let core = fs.readFileSync(path.join(source, 'index.ts'), 'utf8');
+core = core.replaceAll('elWindow.ResizeObserver || ResizeObserver', 'elWindow.ResizeObserver || window.ResizeObserver');
+// The new build keeps its measurement utility scoped to its own library instance.
+core = core.replaceAll('simplebar-dummy-scrollbar-size', 'vwv-simplebar-dummy-scrollbar-size');
+core = replaceOne(core, "this.contentWrapperEl?.addEventListener('scroll', this.onScroll);", "if (this.contentWrapperEl) { this.contentWrapperEl.addEventListener('scroll', this.onScroll); }", 'explicit scroll listener');
+core = replaceOne(core, 'recalculate() {', 'recalculate() {\n    const vwvBeforeWidth = this.contentWrapperEl?.offsetWidth;\n    const vwvBeforeHeight = this.contentWrapperEl?.offsetHeight;', 'gutter measurement');
+core = replaceOne(core, "this.toggleTrackVisibility('y');", `this.toggleTrackVisibility('y');
+    // Track gutters change the native viewport; converge with at most two extra passes.
+    if (this.vwvLayoutPass < 2 && this.contentWrapperEl &&
+        (vwvBeforeWidth !== this.contentWrapperEl.offsetWidth || vwvBeforeHeight !== this.contentWrapperEl.offsetHeight)) {
+      this.vwvLayoutPass += 1;
+      this.recalculate();
+      this.vwvLayoutPass -= 1;
+    }`, 'bounded gutter recalculation');
+// An explicit field belongs to the documented gutter geometry adaptation.
+core = core.replace(/(export default class SimpleBarCore[^\{]*\{)/, '$1\n  vwvLayoutPass = 0;');
+core = replaceOne(core, `removeListeners() {
+    const elWindow = getElementWindow(this.el);`, `removeListeners() {
+    const elWindow = getElementWindow(this.el);
+    const elDocument = getElementDocument(this.el);
+    // Detaching an active preview must also release document-level drag capture.
+    elDocument.removeEventListener('mousemove', this.drag, true);
+    elDocument.removeEventListener('mouseup', this.onEndDrag, true);
+    elDocument.removeEventListener('click', this.preventClick, true);
+    elDocument.removeEventListener('dblclick', this.preventClick, true);
+    if (this.removePreventClickId !== null) {
+      elWindow.clearTimeout(this.removePreventClickId);
+      this.removePreventClickId = null;
+    }
+    this.isDragging = false;
+    this.draggedAxis = undefined;
+    removeClasses(this.el, this.classNames.dragging);`, 'active drag teardown');
+fs.writeFileSync(path.join(source, 'index.ts'), core);
+let helpers = fs.readFileSync(path.join(source, 'helpers.ts'), 'utf8');
+// Object.getPrototypeOf is part of the declared ES2015 supported-browser baseline.
+helpers = helpers.replaceAll('(Object.getPrototypeOf || ((obj: any) => obj.__proto__))(obj)', 'Object.getPrototypeOf(obj)');
+fs.writeFileSync(path.join(source, 'helpers.ts'), helpers);
+let width = fs.readFileSync(path.join(source, 'scrollbar-width.ts'), 'utf8').replaceAll('simplebar-hide-scrollbar', 'vwv-simplebar-hide-scrollbar');
+fs.writeFileSync(path.join(source, 'scrollbar-width.ts'), width);
+let wrapper = fs.readFileSync(path.join(root, 'package/src/index.ts'), 'utf8');
+wrapper = replaceOne(wrapper, "from 'simplebar-core'", "from './index'", 'core import');
+// Keep the public HTML API methods, but initialization is explicitly scoped by the host.
+wrapper = replaceOne(wrapper, 'if (canUseDOM) {\n  SimpleBar.initHtmlApi();\n}', '', 'manual initialization');
+wrapper = wrapper.replace('getOptions, addClasses, canUseDOM', 'getOptions, addClasses');
+wrapper = wrapper.replace(/(this\.contentWrapperEl|SimpleBar\.globalObserver)\?\.(\w+)\(([\s\S]*?)\);/g, 'if ($1) { $1.$2($3); }');
+wrapper = wrapper.replace(/!SimpleBar\.instances\.has\(addedNode\) &&\s+document\.documentElement\.contains\(addedNode\) &&\s+new SimpleBar\(([\s\S]*?)\);/, 'if (!SimpleBar.instances.has(addedNode) && document.documentElement.contains(addedNode)) { new SimpleBar($1); }');
+for (const item of ['removedNode', 'el']) {
+    const expression = new RegExp('!document\\.documentElement\\.contains\\(' + item + '\\) &&\\s+SimpleBar\\.instances\\.get\\(' + item + '\\)\\?\\.unMount\\(\\);');
+    wrapper = wrapper.replace(expression, `const instance = SimpleBar.instances.get(${item}); if (!document.documentElement.contains(${item}) && instance) { instance.unMount(); }`);
+}
+fs.writeFileSync(path.join(source, 'wrapper.ts'), wrapper);
+const entry = `import SimpleBar from './wrapper';\nwindow.VWVSimpleBar = SimpleBar;\n`;
+fs.writeFileSync(path.join(source, 'entry.ts'), entry);
+const header = `/*! SimpleBar 6.3.3 / simplebar-core 1.3.2 maintained VaultWeave preview build.
+ * Upstream: https://github.com/Grsmto/simplebar, MIT, Jonathan Nicol / Adrien Denat.
+ * Uses the explicitly enqueued WordPress core lodash debounce/throttle API.
+ * ES2015 supported-browser target. Unminified. Native scrolling is retained.
+ * Full notices and exact maintained changes accompany this build.
+ */\n(function () {\n'use strict';\nif (!window.lodash || typeof window.lodash.debounce !== 'function' || typeof window.lodash.throttle !== 'function') { return; }`;
+const platform = {name: 'wordpress-core-lodash', setup(build) {
+    build.onResolve({filter: /^lodash-es\/(debounce|throttle)\.js$/}, args => ({path: args.path, namespace: 'wordpress-core'}));
+    build.onLoad({filter: /.*/, namespace: 'wordpress-core'}, args => {
+        const method = args.path.includes('debounce') ? 'debounce' : 'throttle';
+        return {contents: `const method = window.lodash.${method}; export default method;`, loader: 'js'};
+    });
+}};
+const built = await esbuild.build({absWorkingDir: source, entryPoints: ['entry.ts'], bundle: true, write: false, platform: 'browser', format: 'iife', target: ['es2015'], minify: false, legalComments: 'inline', plugins: [platform], banner: {js: header}, footer: {js: '}());'}});
+let browserCode = built.outputFiles[0].text;
+browserCode = replaceOne(browserCode, 'for (var prop of __getOwnPropSymbols(b)) {\n        if (__propIsEnum.call(b, prop))\n          __defNormalProp(a, prop, b[prop]);', 'for (var symbol of __getOwnPropSymbols(b)) {\n        if (__propIsEnum.call(b, symbol))\n          __defNormalProp(a, symbol, b[symbol]);', 'distinct helper loop binding');
+fs.writeFileSync(path.join(output, 'vwv-simplebar.js'), browserCode);
+console.log('Maintained library built; independent analyzers and browser verification remain required.');
+END COMPLETE JAVASCRIPT BUILD RECIPE
+
+Verification boundary
+----------------------
+The maintained library passed actual JSHint 2.13.6 with the full project browser,
+strict, undef, unused, and warning profile plus the genuine esversion:6 syntax
+target. The separately authored ES5 controller passed the unchanged project
+profile. No warning suppression comments or ignored files are used. The complete
+maintained CSS passed the actual W3C Jigsaw validator with profile css3, medium
+all, warning level 2, zero errors and zero warnings on 2026-10-15.
+
+An isolated headless Chrome 155.0.8059.40 fixture passed 32 assertions covering
+both drag/track axes, edge clicking, wheel, PageDown, real touch input, native
+fallback, actual content resize, reduced motion, teardown/reinitialization, and
+removal during active drag. This is component evidence, not a claim that all
+WordPress, theme, authenticated/public template, or email integrations passed.
+Actual product registration, dependency enqueue order, and rendered integration
+remain the integrator's responsibility. No unsupported universal browser claim
+or CSS-validator finding waiver is made.
+
+The raw unchanged upstream browser bundle had 43 findings under the original
+ES5 project JSHint profile; unchanged upstream CSS had 7 errors and 19 warnings.
+Those historical failures were retained as separate development evidence. They
+are not reported as passing checks on this explicitly maintained build.

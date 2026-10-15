@@ -199,7 +199,7 @@ final class VWV_Actions {
 	public static function vwv_handle() {
 		$operation  = sanitize_key( self::vwv_text( 'vwv_operation' ) );
 		$json       = in_array( $operation, array( 'revoke_link', 'enable_entitlement' ), true ) && 'json' === self::vwv_text( 'vwv_response' );
-		$operations = array( 'upload', 'save_file', 'save_policy', 'issue_link', 'revoke_link', 'save_settings', 'integrity', 'rebuild_index', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement', 'assign_entitlement', 'unassign_entitlement' );
+		$operations = array( 'upload', 'save_file', 'save_policy', 'issue_link', 'revoke_link', 'save_settings', 'integrity', 'rebuild_index', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement', 'assign_entitlement', 'unassign_entitlement', 'replace_version', 'finish_version', 'rollback_version', 'checkout', 'release_checkout' );
 		if ( ! is_user_logged_in() || ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'manage_own_vwv' ) && ! current_user_can( 'upload_vwv' ) ) || ! in_array( $operation, $operations, true ) || ! wp_verify_nonce( self::vwv_text( '_wpnonce' ), 'vwv_' . $operation ) ) {
 			if ( $json ) {
 				wp_send_json_error( array( 'message' => __( 'The operation was not authorized. Reload the form and try again.', 'vaultweave' ) ), 403 );
@@ -238,10 +238,14 @@ final class VWV_Actions {
 			$feedback['details'] = $result['details'];
 		}
 		set_transient( 'vwv_feedback_' . get_current_user_id(), $feedback, 2 * MINUTE_IN_SECONDS );
-		$return = sanitize_key( self::vwv_text( 'vwv_return' ) );
-		$pages  = array( 'files', 'links', 'requests', 'reports', 'integrations', 'advanced', 'tools', 'transfer', 'instructions' );
-		$return = in_array( $return, $pages, true ) ? $return : 'files';
-		wp_safe_redirect( add_query_arg( 'page', 'vwv-' . $return, admin_url( 'admin.php' ) ) );
+		$return      = sanitize_key( self::vwv_text( 'vwv_return' ) );
+		$pages       = array( 'files', 'links', 'requests', 'reports', 'integrations', 'advanced', 'tools', 'transfer', 'instructions' );
+		$return      = in_array( $return, $pages, true ) ? $return : 'files';
+		$destination = array( 'page' => 'vwv-' . $return );
+		if ( ! is_wp_error( $id ) && $id > 0 && in_array( $operation, array( 'replace_version', 'finish_version', 'rollback_version', 'checkout', 'release_checkout' ), true ) ) {
+			$destination['vwv_id'] = $id;
+		}
+		wp_safe_redirect( add_query_arg( $destination, admin_url( 'admin.php' ) ) );
 		exit;
 	}
 
@@ -280,6 +284,26 @@ final class VWV_Actions {
 					),
 					true
 				);
+			case 'replace_version':
+				$record  = self::vwv_owned( $id );
+				$allowed = is_wp_error( $record ) ? $record : VWV_Documents::vwv_can_replace( $id );
+				if ( is_wp_error( $allowed ) ) {
+					return $allowed;
+				}
+				if ( ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'upload_vwv' ) ) || 'protected' !== ( $record['status'] ?? '' ) || ( $record['current'] ?? '' ) !== self::vwv_text( 'vwv_expected' ) || strlen( self::vwv_text( 'vwv_notes' ) ) > 4000 ) {
+					return new WP_Error( 'vwv_version_input', __( 'Reload this file before uploading a replacement.', 'vaultweave' ) );
+				}
+				$attachment = self::vwv_stage( 'vwv_upload' );
+				return is_wp_error( $attachment ) ? $attachment : VWV_Library::vwv_replace( $id, get_attached_file( $attachment, true ), self::vwv_text( 'vwv_expected' ), self::vwv_text( 'vwv_notes' ) );
+			case 'finish_version':
+				return VWV_Library::vwv_finish_version( $id, self::vwv_text( 'vwv_version' ) );
+			case 'rollback_version':
+				return VWV_Library::vwv_rollback( $id, self::vwv_text( 'vwv_version' ), self::vwv_text( 'vwv_expected' ) );
+			case 'checkout':
+				return VWV_Documents::vwv_checkout( $id );
+			case 'release_checkout':
+				$force = self::vwv_text( 'vwv_force' );
+				return in_array( $force, array( '0', '1' ), true ) ? VWV_Documents::vwv_release( $id, '1' === $force ) : new WP_Error( 'vwv_checkout_input', __( 'Choose a valid checkout release.', 'vaultweave' ) );
 			case 'save_policy':
 				$input = filter_input( INPUT_POST, 'vwv_policy', FILTER_UNSAFE_RAW, FILTER_REQUIRE_ARRAY );
 				$patch = is_array( $input ) ? self::vwv_policy_patch( $input ) : new WP_Error( 'vwv_policy_input', __( 'The submitted access rules are invalid.', 'vaultweave' ) );

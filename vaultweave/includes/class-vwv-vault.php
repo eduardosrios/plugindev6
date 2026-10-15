@@ -264,6 +264,109 @@ final class VWV_Vault {
 	}
 
 	/**
+	 * Stages one authorized replacement without deleting its public source.
+	 *
+	 * The caller owns source selection and file ownership. This boundary further
+	 * limits bytes to normal site uploads or this plugin's denied intake area.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Existing caller-authorized upload path.
+	 * @return array|WP_Error Immutable version with one verified member.
+	 */
+	public static function vwv_stage_file( $source ) {
+		if ( ! is_string( $source ) || '' === $source ) {
+			return new WP_Error( 'vwv_source', __( 'Choose an existing authorized upload file.', 'vaultweave' ) );
+		}
+		if ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'upload_vwv' ) ) {
+			return new WP_Error( 'vwv_forbidden', __( 'You cannot stage replacement files.', 'vaultweave' ) );
+		}
+		$uploads = wp_get_upload_dir();
+		$root    = self::vwv_contained( $source, $uploads['basedir'] ) ? $uploads['basedir'] : self::vwv_root() . '/incoming';
+		if ( ! is_string( $source ) || ! self::vwv_contained( $source, $root ) ) {
+			return new WP_Error( 'vwv_source', __( 'Choose an existing authorized upload file.', 'vaultweave' ) );
+		}
+		$settings  = VWV_Store::vwv_settings();
+		$extension = strtolower( pathinfo( $source, PATHINFO_EXTENSION ) );
+		$allowed   = array_map( 'trim', explode( ',', $settings['allowed_extensions'] ) );
+		if ( ! in_array( $extension, $allowed, true ) || in_array( $extension, array( 'php', 'phtml', 'phar', 'cgi', 'exe', 'bat', 'cmd', 'ps1' ), true ) || filesize( $source ) > $settings['max_upload_mb'] * 1048576 ) {
+			return new WP_Error( 'vwv_source_type', __( 'The replacement type or size is not permitted.', 'vaultweave' ) );
+		}
+		$boundary   = self::vwv_prepare();
+		$filesystem = self::vwv_filesystem();
+		if ( is_wp_error( $boundary ) || is_wp_error( $filesystem ) ) {
+			return is_wp_error( $boundary ) ? $boundary : $filesystem;
+		}
+		$version  = bin2hex( random_bytes( 12 ) );
+		$member   = bin2hex( random_bytes( 12 ) );
+		$relative = $version . '/' . $member . '.bin';
+		$target   = self::vwv_root() . '/' . $relative;
+		$hash     = hash_file( 'sha256', $source );
+		if ( ! is_string( $hash ) || ! $filesystem->mkdir( self::vwv_root() . '/' . $version, FS_CHMOD_DIR ) || ! $filesystem->copy( $source, $target, false, FS_CHMOD_FILE ) || ! hash_equals( $hash, (string) hash_file( 'sha256', $target ) ) ) {
+			return new WP_Error( 'vwv_stage_copy', __( 'The replacement could not be copied safely. Its source was retained.', 'vaultweave' ) );
+		}
+		$type = wp_check_filetype( wp_basename( $source ) );
+		return array(
+			'id'      => $version,
+			'created' => time(),
+			'notes'   => '',
+			'members' => array(
+				array(
+					'id'       => $member,
+					'path'     => $relative,
+					'name'     => wp_basename( $source ),
+					'mime'     => $type['type'] ? $type['type'] : 'application/octet-stream',
+					'size'     => filesize( $target ),
+					'sha256'   => $hash,
+					'original' => wp_normalize_path( realpath( $source ) ),
+				),
+			),
+		);
+	}
+
+	/**
+	 * Removes only a still-identical authorized source after private staging.
+	 *
+	 * @since 1.0.0
+	 * @param array $member Exact private version member, not browser data.
+	 * @return true|WP_Error Whether the source is absent or safely removed.
+	 */
+	public static function vwv_remove_staged_source( array $member ) {
+		if ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'upload_vwv' ) ) {
+			return new WP_Error( 'vwv_forbidden', __( 'You cannot finalize replacement files.', 'vaultweave' ) );
+		}
+		$source = $member['original'] ?? null;
+		if ( ! is_string( $source ) || ! is_string( $member['sha256'] ?? null ) || ! is_int( $member['size'] ?? null ) ) {
+			return new WP_Error( 'vwv_source_record', __( 'The replacement recovery record is invalid.', 'vaultweave' ) );
+		}
+		if ( ! file_exists( $source ) ) {
+			return true;
+		}
+		$uploads = wp_get_upload_dir();
+		if ( ( ! self::vwv_contained( $source, $uploads['basedir'] ) && ! self::vwv_contained( $source, self::vwv_root() . '/incoming' ) ) || filesize( $source ) !== $member['size'] || ! hash_equals( $member['sha256'], (string) hash_file( 'sha256', $source ) ) ) {
+			return new WP_Error( 'vwv_source_changed', __( 'The source changed after staging. It was preserved for review.', 'vaultweave' ) );
+		}
+		$filesystem = self::vwv_filesystem();
+		if ( is_wp_error( $filesystem ) || ! $filesystem->delete( $source, false, 'f' ) || file_exists( $source ) ) {
+			return new WP_Error( 'vwv_source_removal', __( 'The staged source could not be removed. Private recovery bytes remain.', 'vaultweave' ) );
+		}
+		return true;
+	}
+
+	/**
+	 * Validates immutable local member fields before filesystem access.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $member Stored member definition.
+	 * @return bool Whether the required fields have safe exact types.
+	 */
+	public static function vwv_valid_member( $member ) {
+		if ( ! is_array( $member ) || ! is_string( $member['id'] ?? null ) || ! preg_match( '/^[a-f0-9]{24}$/D', $member['id'] ) || ! is_string( $member['path'] ?? null ) || ! preg_match( '/^[a-f0-9]{24}\/[a-f0-9]{24}\.bin$/D', $member['path'] ) || wp_basename( $member['path'], '.bin' ) !== $member['id'] ) {
+			return false;
+		}
+		return is_string( $member['name'] ?? null ) && '' !== $member['name'] && strlen( $member['name'] ) <= 1024 && is_string( $member['mime'] ?? null ) && (bool) preg_match( '/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iD', $member['mime'] ) && is_int( $member['size'] ?? null ) && $member['size'] >= 0 && is_string( $member['sha256'] ?? null ) && (bool) preg_match( '/^[a-f0-9]{64}$/D', $member['sha256'] ) && is_string( $member['original'] ?? null );
+	}
+
+	/**
 	 * Resolves a contained immutable member for internal authorized services.
 	 *
 	 * @since 1.0.0
@@ -277,8 +380,19 @@ final class VWV_Vault {
 		if ( is_wp_error( $record ) || 'protected' !== ( $record['status'] ?? '' ) ) {
 			return new WP_Error( 'vwv_unavailable', __( 'The protected file is unavailable.', 'vaultweave' ) );
 		}
-		$version = $version ? $version : $record['current'];
+		$version = '' === $version ? ( $record['current'] ?? null ) : $version;
+		if ( ! is_string( $version ) || ! preg_match( '/^[a-f0-9]{24}$/D', $version ) || ! is_string( $member_id ) || ( '' !== $member_id && ! preg_match( '/^[a-f0-9]{24}$/D', $member_id ) ) ) {
+			return new WP_Error( 'vwv_member', __( 'The selected file version is unavailable.', 'vaultweave' ) );
+		}
 		$members = $record['versions'][ $version ]['members'] ?? array();
+		if ( ! is_array( $members ) || ! array_is_list( $members ) || ! $members ) {
+			return new WP_Error( 'vwv_member', __( 'The selected file version is unavailable.', 'vaultweave' ) );
+		}
+		foreach ( $members as $member ) {
+			if ( ! self::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $version . '/' ) ) {
+				return new WP_Error( 'vwv_member', __( 'The stored file definition needs recovery.', 'vaultweave' ) );
+			}
+		}
 		foreach ( $members as $member ) {
 			if ( $member_id && $member_id !== $member['id'] ) {
 				continue;

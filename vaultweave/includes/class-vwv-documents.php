@@ -742,6 +742,20 @@ final class VWV_Documents {
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
+		return self::vwv_can_replace_record( $record );
+	}
+
+	/**
+	 * Checks a checkout in an already authorized conditional-update candidate.
+	 *
+	 * This pure guard does not authorize access to a file. Its caller must check
+	 * current ownership and capabilities against the same candidate separately.
+	 *
+	 * @since 1.0.0
+	 * @param array $record Exact internal file record being conditionally updated.
+	 * @return true|WP_Error Whether the current checkout permits replacement.
+	 */
+	public static function vwv_can_replace_record( array $record ) {
 		$lock = $record['checkout'] ?? array();
 		if ( ! self::vwv_valid_checkout( $lock ) || ( ( $lock['expires'] ?? 0 ) > time() && ( $lock['actor'] ?? 0 ) !== get_current_user_id() ) ) {
 			return new WP_Error( 'vwv_checkout_locked', __( 'Release the other editor\'s checkout before replacing this file.', 'vaultweave' ) );

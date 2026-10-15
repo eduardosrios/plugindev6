@@ -517,6 +517,7 @@ final class VWV_Admin {
 		self::vwv_field( 'vwv_policy[delivery_rate]', __( 'Delivery speed (bytes/second)', 'vaultweave' ), $policy['delivery_rate'], 'number', __( 'Zero means unlimited. The strictest inherited limit applies.', 'vaultweave' ) );
 		self::vwv_submit( __( 'Save access rules', 'vaultweave' ) );
 		echo '</section>';
+		do_action( 'vwv_admin_file_library', $id );
 		do_action( 'vwv_admin_file_integrations', $id );
 	}
 
