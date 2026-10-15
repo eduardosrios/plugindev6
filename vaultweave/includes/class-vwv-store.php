@@ -160,7 +160,7 @@ final class VWV_Store {
 			}
 			$previous = $rows[0];
 			$next     = array_merge( $previous, $patch );
-			if ( $previous === $next || true === update_metadata( 'post', $id, '_vwv_record', $next, $previous ) ) {
+			if ( $previous === $next || true === update_metadata( 'post', $id, '_vwv_record', wp_slash( $next ), $previous ) ) {
 				return self::vwv_record( $id );
 			}
 		}
@@ -207,18 +207,17 @@ final class VWV_Store {
 	 * @return int|WP_Error
 	 */
 	public static function vwv_job( $type, array $payload, $deduplication_key ) {
-		$key = hash( 'sha256', $type . ':' . $deduplication_key );
-		$ids = get_posts(
-			array(
-				'post_type'      => 'vwv_job',
-				'post_status'    => 'private',
-				'posts_per_page' => 1,
-				'fields'         => 'ids',
-				'name'           => $key,
-			)
-		);
-		if ( $ids ) {
-			return (int) $ids[0];
+		if ( ! is_string( $type ) || ! preg_match( '/^[a-z][a-z0-9_]{0,63}$/D', $type ) || ! is_string( $deduplication_key ) || '' === $deduplication_key || strlen( $deduplication_key ) > 512 || strlen( (string) wp_json_encode( $payload ) ) > 65536 ) {
+			return new WP_Error( 'vwv_job_input', __( 'The background operation is invalid or too large.', 'vaultweave' ) );
+		}
+		$key   = hash( 'sha256', $type . ':' . $deduplication_key );
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		if ( isset( $state['jobs'][ $key ] ) ) {
+			$id = $state['jobs'][ $key ];
+			return is_int( $id ) && 'vwv_job' === get_post_type( $id ) ? $id : new WP_Error( 'vwv_job_state', __( 'The saved operation needs recovery.', 'vaultweave' ) );
 		}
 		$id = wp_insert_post(
 			array(
@@ -229,18 +228,35 @@ final class VWV_Store {
 			),
 			true
 		);
-		if ( ! is_wp_error( $id ) ) {
-			update_post_meta(
-				$id,
-				'_vwv_job',
-				array(
-					'type'     => sanitize_key( $type ),
-					'payload'  => $payload,
-					'status'   => 'pending',
-					'attempts' => 0,
-					'due'      => time(),
-				)
-			);
+		if ( is_wp_error( $id ) ) {
+			return $id;
+		}
+		$job = array(
+			'type'     => $type,
+			'payload'  => $payload,
+			'key'      => $key,
+			'status'   => 'pending',
+			'attempts' => 0,
+			'due'      => time(),
+		);
+		if ( ! add_post_meta( $id, '_vwv_job', wp_slash( $job ), true ) ) {
+			return new WP_Error( 'vwv_job_save', __( 'The background operation could not be saved.', 'vaultweave' ) );
+		}
+		$accepted = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $key, $id ) {
+				if ( isset( $candidate['jobs'] ) && ! is_array( $candidate['jobs'] ) ) {
+					return new WP_Error( 'vwv_job_state', __( 'The operation registry needs recovery.', 'vaultweave' ) );
+				}
+				if ( ! isset( $candidate['jobs'][ $key ] ) ) {
+					$candidate['jobs'][ $key ] = $id;
+				}
+				return $candidate;
+			}
+		);
+		if ( is_wp_error( $accepted ) || $accepted['jobs'][ $key ] !== $id ) {
+			$job['status'] = is_wp_error( $accepted ) ? 'error' : 'superseded';
+			update_post_meta( $id, '_vwv_job', wp_slash( $job ) );
+			return is_wp_error( $accepted ) ? $accepted : (int) $accepted['jobs'][ $key ];
 		}
 		return $id;
 	}

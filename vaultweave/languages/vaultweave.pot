@@ -1,0 +1,589 @@
+# Copyright (C) 2026 Eduardo Silveira Rios
+# This file is distributed under the GPL-2.0-or-later.
+msgid ""
+msgstr ""
+"Project-Id-Version: VaultWeave 1.0.0\n"
+"Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/vaultweave\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"POT-Creation-Date: 2026-10-15T06:27:38-03:00\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"X-Generator: WP-CLI 2.12.0\n"
+"X-Domain: vaultweave\n"
+
+#. Plugin Name of the plugin
+#: vaultweave.php
+msgid "VaultWeave"
+msgstr ""
+
+#. Plugin URI of the plugin
+#: vaultweave.php
+msgid "https://github.com/eduardosrios/plugindev6"
+msgstr ""
+
+#. Description of the plugin
+#: vaultweave.php
+msgid "Protect private files and deliver controlled downloads with accountable access rules."
+msgstr ""
+
+#. Author of the plugin
+#: vaultweave.php
+msgid "Eduardo Silveira Rios"
+msgstr ""
+
+#. Author URI of the plugin
+#: vaultweave.php
+msgid "https://codecanyon.net/user/webdesigntrade"
+msgstr ""
+
+#: includes/class-vwv-admission.php:27
+msgid "Protected delivery state is unavailable."
+msgstr ""
+
+#: includes/class-vwv-admission.php:32
+msgid "Protected delivery state needs recovery. Access was denied safely."
+msgstr ""
+
+#: includes/class-vwv-admission.php:67
+msgid "The delivery operation is invalid."
+msgstr ""
+
+#: includes/class-vwv-admission.php:79
+msgid "The delivery operation produced invalid state."
+msgstr ""
+
+#: includes/class-vwv-admission.php:86
+msgid "Delivery is busy. Please try again."
+msgstr ""
+
+#: includes/class-vwv-admission.php:103
+msgid "The transfer reservation is invalid."
+msgstr ""
+
+#: includes/class-vwv-admission.php:118
+#: includes/class-vwv-delivery.php:146
+#: includes/class-vwv-delivery.php:236
+msgid "The private link is unavailable."
+msgstr ""
+
+#: includes/class-vwv-admission.php:129
+msgid "This transfer has already started."
+msgstr ""
+
+#: includes/class-vwv-admission.php:136
+#: includes/class-vwv-admission.php:140
+msgid "A delivery allowance is invalid."
+msgstr ""
+
+#: includes/class-vwv-admission.php:151
+msgid "The password allowance needs recovery."
+msgstr ""
+
+#: includes/class-vwv-admission.php:168
+msgid "The saved delivery allowance needs recovery."
+msgstr ""
+
+#: includes/class-vwv-admission.php:179
+msgid "The download allowance is exhausted."
+msgstr ""
+
+#: includes/class-vwv-admission.php:188
+msgid "The active download limit has been reached."
+msgstr ""
+
+#: includes/class-vwv-admission.php:220
+msgid "The unfinished transfer remains reserved safely."
+msgstr ""
+
+#: includes/class-vwv-admission.php:229
+msgid "The transfer byte report is invalid."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:48
+msgid "You cannot issue a private link for this file."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:60
+msgid "Choose a valid recipient, expiry and use allowance."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:101
+msgid "The private-link issue limit is 100 per minute. Please try again after the reset."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:150
+msgid "You cannot revoke this private link."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:176
+#: includes/class-vwv-delivery.php:180
+#: includes/class-vwv-delivery.php:186
+#: includes/class-vwv-delivery.php:198
+msgid "The requested byte range is unavailable."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:240
+msgid "The private link allowance is exhausted."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:259
+msgid "The file version is unavailable."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:282
+#: includes/class-vwv-delivery.php:286
+msgid "The protected file could not be opened safely."
+msgstr ""
+
+#: includes/class-vwv-delivery.php:385
+msgid "This protected file is unavailable or access was denied."
+msgstr ""
+
+#: includes/class-vwv-documents.php:45
+msgid "Sign in with an authorized account."
+msgstr ""
+
+#: includes/class-vwv-documents.php:52
+msgid "You cannot manage this file."
+msgstr ""
+
+#: includes/class-vwv-documents.php:66
+msgid "Use no more than 40 document fields."
+msgstr ""
+
+#: includes/class-vwv-documents.php:71
+msgid "A document field has an invalid definition."
+msgstr ""
+
+#: includes/class-vwv-documents.php:77
+msgid "Choose a supported document field type and label."
+msgstr ""
+
+#: includes/class-vwv-documents.php:80
+msgid "The reference number must be text of at most 128 bytes."
+msgstr ""
+
+#: includes/class-vwv-documents.php:83
+msgid "Enter valid, bounded UTF-8 text."
+msgstr ""
+
+#: includes/class-vwv-documents.php:86
+msgid "Enter a finite numeric field value."
+msgstr ""
+
+#: includes/class-vwv-documents.php:89
+msgid "A boolean field must be on or off."
+msgstr ""
+
+#: includes/class-vwv-documents.php:92
+msgid "Enter a real date in YYYY-MM-DD format."
+msgstr ""
+
+#: includes/class-vwv-documents.php:102
+msgid "Define a bounded list of text choices."
+msgstr ""
+
+#: includes/class-vwv-documents.php:106
+msgid "Each choice must be plain text."
+msgstr ""
+
+#: includes/class-vwv-documents.php:110
+msgid "Select one of the defined choices."
+msgstr ""
+
+#: includes/class-vwv-documents.php:114
+msgid "Only choice fields accept options."
+msgstr ""
+
+#: includes/class-vwv-documents.php:141
+msgid "The saved field collection is invalid or too large."
+msgstr ""
+
+#: includes/class-vwv-documents.php:167
+msgid "The document source is unavailable."
+msgstr ""
+
+#: includes/class-vwv-documents.php:173
+msgid "Local extraction accepts nonempty files up to 16 MiB."
+msgstr ""
+
+#: includes/class-vwv-documents.php:180
+msgid "The document stream stopped before completion."
+msgstr ""
+
+#: includes/class-vwv-documents.php:186
+msgid "The document changed or could not be completely read."
+msgstr ""
+
+#: includes/class-vwv-documents.php:189
+msgid "The document bytes no longer match the protected version."
+msgstr ""
+
+#: includes/class-vwv-documents.php:193
+msgid "The document could not be read."
+msgstr ""
+
+#: includes/class-vwv-documents.php:238
+msgid "This file is not a supported UTF-8 text or local document format."
+msgstr ""
+
+#: includes/class-vwv-documents.php:247
+msgid "The document text encoding is unsupported."
+msgstr ""
+
+#: includes/class-vwv-documents.php:252
+msgid "The extracted document exceeds the 2 MiB text limit."
+msgstr ""
+
+#: includes/class-vwv-documents.php:257
+msgid "No readable text was extracted; scanned documents require OCR."
+msgstr ""
+
+#: includes/class-vwv-documents.php:275
+msgid "Local document extraction requires ZIP and XMLReader."
+msgstr ""
+
+#: includes/class-vwv-documents.php:279
+msgid "The local document is missing or exceeds 16 MiB."
+msgstr ""
+
+#: includes/class-vwv-documents.php:283
+msgid "The document archive could not be opened."
+msgstr ""
+
+#: includes/class-vwv-documents.php:288
+msgid "The document contains too many archive entries."
+msgstr ""
+
+#: includes/class-vwv-documents.php:295
+msgid "Encrypted or malformed document archives are unsupported."
+msgstr ""
+
+#: includes/class-vwv-documents.php:304
+msgid "The document XML exceeds the bounded extraction limit."
+msgstr ""
+
+#: includes/class-vwv-documents.php:309
+msgid "Required document XML is missing."
+msgstr ""
+
+#: includes/class-vwv-documents.php:317
+msgid "The document XML could not be read."
+msgstr ""
+
+#: includes/class-vwv-documents.php:349
+msgid "Unsafe or unsupported document XML was rejected."
+msgstr ""
+
+#: includes/class-vwv-documents.php:361
+#: includes/class-vwv-documents.php:413
+msgid "Document XML is malformed."
+msgstr ""
+
+#: includes/class-vwv-documents.php:368
+msgid "Document entities are not supported."
+msgstr ""
+
+#: includes/class-vwv-documents.php:386
+msgid "A spreadsheet references a missing shared string."
+msgstr ""
+
+#: includes/class-vwv-documents.php:408
+msgid "The extracted XML text exceeds 2 MiB."
+msgstr ""
+
+#: includes/class-vwv-documents.php:440
+msgid "This PDF requires a more capable local text extractor."
+msgstr ""
+
+#: includes/class-vwv-documents.php:446
+msgid "Incremental PDF revisions are not supported by local extraction."
+msgstr ""
+
+#: includes/class-vwv-documents.php:455
+msgid "The PDF font encoding is outside the supported local subset."
+msgstr ""
+
+#: includes/class-vwv-documents.php:459
+msgid "PDF form text streams require another local extractor."
+msgstr ""
+
+#: includes/class-vwv-documents.php:463
+msgid "No supported PDF text font was found."
+msgstr ""
+
+#: includes/class-vwv-documents.php:469
+msgid "Nested PDF page trees require another local extractor."
+msgstr ""
+
+#: includes/class-vwv-documents.php:476
+msgid "The PDF page order is unsupported or invalid."
+msgstr ""
+
+#: includes/class-vwv-documents.php:482
+msgid "The PDF has an unsupported page content structure."
+msgstr ""
+
+#: includes/class-vwv-documents.php:486
+msgid "The PDF stream must have a direct supported length."
+msgstr ""
+
+#: includes/class-vwv-documents.php:492
+msgid "The PDF content stream is incomplete."
+msgstr ""
+
+#: includes/class-vwv-documents.php:495
+msgid "Compressed PDF text requires another local extractor."
+msgstr ""
+
+#: includes/class-vwv-documents.php:518
+msgid "Hexadecimal, octal or continued PDF strings require another extractor."
+msgstr ""
+
+#: includes/class-vwv-documents.php:524
+msgid "The PDF contains unsupported text operations."
+msgstr ""
+
+#: includes/class-vwv-documents.php:544
+msgid "The PDF uses an unsupported font encoding."
+msgstr ""
+
+#: includes/class-vwv-documents.php:551
+msgid "The PDF text operators are unsupported."
+msgstr ""
+
+#: includes/class-vwv-documents.php:586
+msgid "The document changed during indexing. Rebuild its index."
+msgstr ""
+
+#: includes/class-vwv-documents.php:607
+msgid "Enter a valid search query and authorized search scope."
+msgstr ""
+
+#: includes/class-vwv-documents.php:611
+msgid "The search scope contains an invalid file."
+msgstr ""
+
+#: includes/class-vwv-documents.php:689
+#: includes/class-vwv-documents.php:698
+msgid "The checkout changed. Reload before trying again."
+msgstr ""
+
+#: includes/class-vwv-documents.php:718
+msgid "Choose a checkout duration between one minute and one day."
+msgstr ""
+
+#: includes/class-vwv-documents.php:722
+msgid "Another editor has checked out this file."
+msgstr ""
+
+#: includes/class-vwv-documents.php:747
+msgid "Release the other editor's checkout before replacing this file."
+msgstr ""
+
+#: includes/class-vwv-documents.php:767
+msgid "Only an administrator can explicitly release another editor's checkout."
+msgstr ""
+
+#: includes/class-vwv-documents.php:771
+msgid "Another editor owns this checkout."
+msgstr ""
+
+#: includes/class-vwv-documents.php:794
+msgid "Choose a valid review date and existing reviewer."
+msgstr ""
+
+#: includes/class-vwv-documents.php:959
+msgid "Check no more than 100 files at once."
+msgstr ""
+
+#: includes/class-vwv-documents.php:963
+msgid "The health scope contains an invalid file."
+msgstr ""
+
+#: includes/class-vwv-policy.php:1263
+msgid "Review the access policy values."
+msgstr ""
+
+#: includes/class-vwv-policy.php:1274
+msgid "Access to this file is not permitted."
+msgstr ""
+
+#: includes/class-vwv-store.php:94
+msgid "Unknown setting."
+msgstr ""
+
+#: includes/class-vwv-store.php:98
+msgid "A switch must be on or off."
+msgstr ""
+
+#: includes/class-vwv-store.php:102
+msgid "Enter a valid nonnegative number."
+msgstr ""
+
+#: includes/class-vwv-store.php:106
+msgid "Enter a valid list."
+msgstr ""
+
+#: includes/class-vwv-store.php:109
+msgid "Enter valid text."
+msgstr ""
+
+#: includes/class-vwv-store.php:114
+msgid "A setting is outside its permitted range."
+msgstr ""
+
+#: includes/class-vwv-store.php:131
+msgid "The file is unavailable."
+msgstr ""
+
+#: includes/class-vwv-store.php:152
+msgid "The file field cannot be changed here."
+msgstr ""
+
+#: includes/class-vwv-store.php:159
+msgid "The file record is unavailable."
+msgstr ""
+
+#: includes/class-vwv-store.php:167
+msgid "The file changed concurrently. Please try again."
+msgstr ""
+
+#: includes/class-vwv-store.php:282
+msgid "VaultWeave could not initialize its protected admission state."
+msgstr ""
+
+#: includes/class-vwv-vault.php:40
+msgid "The file storage connection is unavailable."
+msgstr ""
+
+#: includes/class-vwv-vault.php:58
+msgid "The private storage directory cannot be prepared."
+msgstr ""
+
+#: includes/class-vwv-vault.php:64
+msgid "Private storage contains different server rules. They were preserved; protection needs review."
+msgstr ""
+
+#: includes/class-vwv-vault.php:67
+msgid "Private storage server rules could not be written."
+msgstr ""
+
+#: includes/class-vwv-vault.php:71
+msgid "The storage boundary test could not be created."
+msgstr ""
+
+#: includes/class-vwv-vault.php:82
+msgid "The private storage HTTP boundary could not be verified."
+msgstr ""
+
+#: includes/class-vwv-vault.php:86
+msgid "The server did not deny direct private storage access. No file was declared protected."
+msgstr ""
+
+#: includes/class-vwv-vault.php:151
+msgid "You cannot protect this file."
+msgstr ""
+
+#: includes/class-vwv-vault.php:155
+msgid "Choose an existing file inside the permitted upload directory."
+msgstr ""
+
+#: includes/class-vwv-vault.php:161
+msgid "This file type is not permitted."
+msgstr ""
+
+#: includes/class-vwv-vault.php:172
+msgid "The selected media item does not match the authorized source."
+msgstr ""
+
+#: includes/class-vwv-vault.php:190
+msgid "A private file generation could not be created."
+msgstr ""
+
+#: includes/class-vwv-vault.php:195
+msgid "A related media file is missing or outside the permitted directory. Originals were retained."
+msgstr ""
+
+#: includes/class-vwv-vault.php:202
+msgid "Private copying failed. The original files were retained."
+msgstr ""
+
+#: includes/class-vwv-vault.php:243
+msgid "The private manifest could not be saved. Originals were retained."
+msgstr ""
+
+#: includes/class-vwv-vault.php:252
+msgid "A public source could not be removed. Private recovery copies remain; protection is not complete."
+msgstr ""
+
+#: includes/class-vwv-vault.php:271
+msgid "The protected file is unavailable."
+msgstr ""
+
+#: includes/class-vwv-vault.php:281
+msgid "The stored file is missing or has changed. Run its integrity check."
+msgstr ""
+
+#: includes/class-vwv-vault.php:287
+msgid "The selected file version is unavailable."
+msgstr ""
+
+#: includes/class-vwv-workflows.php:26
+msgid "This verification or subscription operation is unavailable, invalid or expired."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:858
+msgid "This storage integration is disabled."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:859
+msgid "Complete the private storage connection settings."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:860
+msgid "Reconnect private storage or check its permissions."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:861
+msgid "The requested object is outside the configured storage scope."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:862
+msgid "The remote object already exists or changed. Keep the local copy and reconcile it."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:863
+msgid "Check the configured storage region. Redirected credentials were not sent."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:864
+msgid "The private remote object is unavailable."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:865
+msgid "The transfer exceeds the bounded request size. Use controlled parts."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:866
+msgid "The received bytes could not be verified. Keep the accepted local copy."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:867
+msgid "The private byte range could not be validated."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:868
+msgid "This storage provider does not support the requested capability."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:869
+msgid "The required local signing extension is unavailable."
+msgstr ""
+
+#: includes/integrations/class-vwv-storage-adapters.php:870
+msgid "The private storage operation failed. The local copy is retained."
+msgstr ""

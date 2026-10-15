@@ -24,7 +24,19 @@ define( 'VWV_PATH', plugin_dir_path( __FILE__ ) );
 define( 'VWV_URL', plugin_dir_url( __FILE__ ) );
 
 require_once VWV_PATH . 'includes/class-vwv-store.php';
+require_once VWV_PATH . 'includes/class-vwv-admission.php';
+require_once VWV_PATH . 'includes/class-vwv-policy.php';
+require_once VWV_PATH . 'includes/class-vwv-vault.php';
+require_once VWV_PATH . 'includes/class-vwv-delivery.php';
+require_once VWV_PATH . 'includes/class-vwv-documents.php';
+require_once VWV_PATH . 'includes/class-vwv-workflows.php';
+require_once VWV_PATH . 'includes/class-vwv-actions.php';
+require_once VWV_PATH . 'includes/class-vwv-admin.php';
+
+VWV_Actions::vwv_register();
+VWV_Admin::vwv_register();
 
 add_action( 'init', array( 'VWV_Store', 'vwv_register' ) );
+add_action( 'template_redirect', array( 'VWV_Delivery', 'vwv_route' ), 0 );
 register_activation_hook( VWV_FILE, array( 'VWV_Store', 'vwv_activate' ) );
 register_deactivation_hook( VWV_FILE, array( 'VWV_Store', 'vwv_deactivate' ) );
