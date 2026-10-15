@@ -348,9 +348,46 @@ final class VWV_Actions {
 			case 'import_settings':
 				return self::vwv_import_settings();
 			case 'export_report':
-				return new WP_Error( 'vwv_report_pending', __( 'Report export is not available in this development snapshot.', 'vaultweave' ) );
+				$input   = filter_input( INPUT_POST, 'vwv_filter', FILTER_UNSAFE_RAW, FILTER_REQUIRE_ARRAY );
+				$filters = self::vwv_report_filters( is_array( $input ) ? $input : array() );
+				$result  = is_wp_error( $filters ) ? $filters : VWV_Reports::vwv_export_csv( $filters );
+				if ( is_wp_error( $result ) ) {
+					return $result;
+				}
+				nocache_headers();
+				header( 'Content-Type: text/csv; charset=UTF-8' );
+				header( 'Content-Disposition: attachment; filename="vaultweave-activity.csv"' );
+				header( 'X-Content-Type-Options: nosniff' );
+				$output = new SplFileObject( 'php://output', 'wb' );
+				$output->fwrite( $result['csv'] );
+				exit;
 		}
 		return new WP_Error( 'vwv_operation', __( 'The operation is unavailable.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Converts only recognized report browser filters to domain types.
+	 *
+	 * @since 1.0.0
+	 * @param array $input Browser scalar filter values.
+	 * @return array|WP_Error Typed filters; empty values are absent.
+	 */
+	public static function vwv_report_filters( array $input ) {
+		$filters = array();
+		foreach ( $input as $key => $value ) {
+			if ( ! in_array( $key, array( 'file', 'actor', 'recipient', 'version', 'outcome', 'browser', 'referrer', 'from', 'to', 'timezone' ), true ) || ! is_string( $value ) ) {
+				return new WP_Error( 'vwv_report_filter', __( 'The report filters are invalid.', 'vaultweave' ) );
+			}
+			if ( '' === $value ) {
+				continue;
+			}
+			$value = in_array( $key, array( 'file', 'actor', 'recipient' ), true ) ? self::vwv_integer( $value ) : sanitize_text_field( $value );
+			if ( is_wp_error( $value ) ) {
+				return $value;
+			}
+			$filters[ $key ] = $value;
+		}
+		return $filters;
 	}
 
 	/**
@@ -373,6 +410,7 @@ final class VWV_Actions {
 			$overrides = array( 'test_form' => false );
 			if ( 'vwv_import' === $field ) {
 				$overrides['mimes'] = array( 'json' => 'application/json' );
+				add_filter( 'wp_check_filetype_and_ext', array( __CLASS__, 'vwv_settings_filetype' ), 10, 4 );
 			}
 			$attachment = media_handle_upload( $field, 0, array(), $overrides );
 			if ( ! is_wp_error( $attachment ) && '\\' === DIRECTORY_SEPARATOR ) {
@@ -385,6 +423,41 @@ final class VWV_Actions {
 			return $attachment;
 		} finally {
 			remove_filter( 'upload_dir', array( __CLASS__, 'vwv_upload_directory' ) );
+			remove_filter( 'wp_check_filetype_and_ext', array( __CLASS__, 'vwv_settings_filetype' ), 10 );
+		}
+	}
+
+	/**
+	 * Recognizes only a bounded, typed settings upload during its private staging.
+	 *
+	 * Core may identify JSON as plain text and excludes it from general media.
+	 * This callback never changes the site's general allowed upload types.
+	 *
+	 * @since 1.0.0
+	 * @param array  $type Core's checked file type.
+	 * @param string $path Native temporary uploaded file.
+	 * @param string $name Submitted filename, never a destination.
+	 * @param array  $mimes Exact per-operation MIME map.
+	 * @return array Original type or validated settings JSON type.
+	 */
+	public static function vwv_settings_filetype( array $type, $path, $name, $mimes ) {
+		if ( array( 'json' => 'application/json' ) !== $mimes || ! current_user_can( 'manage_vwv' ) || 'json' !== strtolower( pathinfo( $name, PATHINFO_EXTENSION ) ) || ! is_uploaded_file( $path ) || filesize( $path ) > 1048576 ) {
+			return $type;
+		}
+		try {
+			$input = new SplFileObject( $path, 'rb' );
+			$json  = json_decode( $input->fread( 1048577 ), true, 32 );
+			$input = null;
+			if ( ! is_array( $json ) || 'vaultweave-settings' !== ( $json['format'] ?? '' ) || 1 !== ( $json['schema'] ?? null ) || ! is_array( $json['settings'] ?? null ) || is_wp_error( self::vwv_settings_patch( $json['settings'], false ) ) ) {
+				return $type;
+			}
+			return array(
+				'ext'             => 'json',
+				'type'            => 'application/json',
+				'proper_filename' => false,
+			);
+		} catch ( Throwable $error ) {
+			return $type;
 		}
 	}
 

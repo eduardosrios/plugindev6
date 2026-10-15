@@ -175,12 +175,21 @@ final class VWV_Store {
 	 * @return int|WP_Error
 	 */
 	public static function vwv_event( array $data ) {
-		$settings = self::vwv_settings();
-		if ( ! $settings['logging_enabled'] ) {
+		$server = array();
+		foreach ( array(
+			'ip'       => 'REMOTE_ADDR',
+			'browser'  => 'HTTP_USER_AGENT',
+			'referrer' => 'HTTP_REFERER',
+		) as $key => $header ) {
+			$server[ $key ] = isset( $_SERVER[ $header ] ) && is_string( $_SERVER[ $header ] ) ? sanitize_text_field( wp_unslash( $_SERVER[ $header ] ) ) : '';
+		}
+		$event = VWV_Reports::vwv_prepare_event( $data, $server );
+		if ( false === $event ) {
 			return 0;
 		}
-		$allowed       = array( 'file', 'version', 'link', 'actor', 'recipient', 'outcome', 'reason', 'bytes', 'request_id', 'referrer', 'browser' );
-		$event         = array_intersect_key( $data, array_flip( $allowed ) );
+		if ( is_wp_error( $event ) ) {
+			return $event;
+		}
 		$event['time'] = time();
 		$id            = wp_insert_post(
 			array(
@@ -192,7 +201,7 @@ final class VWV_Store {
 			true
 		);
 		if ( ! is_wp_error( $id ) ) {
-			update_post_meta( $id, '_vwv_event', $event );
+			update_post_meta( $id, '_vwv_event', wp_slash( $event ) );
 		}
 		return $id;
 	}

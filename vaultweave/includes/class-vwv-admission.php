@@ -108,6 +108,10 @@ final class VWV_Admission {
 				if ( is_wp_error( $permission ) ) {
 					return $permission;
 				}
+				$rate = VWV_Policy::vwv_rate( $state, $id );
+				if ( is_wp_error( $rate ) ) {
+					return $rate;
+				}
 				$limits = VWV_Policy::vwv_limits( $state, $id, $user_id, $context );
 				if ( is_wp_error( $limits ) ) {
 					return $limits;
@@ -159,21 +163,30 @@ final class VWV_Admission {
 						}
 					}
 					$usage = $state['usage']['scopes'][ $key ] ?? array(
-						'count'   => 0,
-						'bytes'   => 0,
-						'started' => $now,
-						'period'  => $limit['period'],
+						'count'      => 0,
+						'bytes'      => 0,
+						'started'    => $now,
+						'period'     => $limit['period'],
+						'generation' => $state['revision'] + 1,
 					);
 					if ( ! is_array( $usage ) || ! is_int( $usage['count'] ?? null ) || ! is_int( $usage['bytes'] ?? null ) || ! is_int( $usage['started'] ?? null ) || $usage['count'] < 0 || $usage['bytes'] < 0 || $usage['period'] !== $limit['period'] ) {
 						return new WP_Error( 'vwv_budget_state', __( 'The saved delivery allowance needs recovery.', 'vaultweave' ) );
 					}
 					if ( $limit['period'] && $now - $usage['started'] >= $limit['period'] ) {
 						$usage = array(
-							'count'   => 0,
-							'bytes'   => 0,
-							'started' => $now,
-							'period'  => $limit['period'],
+							'count'      => 0,
+							'bytes'      => 0,
+							'started'    => $now,
+							'period'     => $limit['period'],
+							'generation' => $state['revision'] + 1,
 						);
+					}
+					if ( ! isset( $usage['generation'] ) ) {
+						// Legacy outstanding transfers retain conservative charges on migration.
+						$usage['generation'] = $state['revision'] + 1;
+					}
+					if ( ! is_int( $usage['generation'] ) || $usage['generation'] < 1 ) {
+						return new WP_Error( 'vwv_budget_generation', __( 'The delivery allowance generation needs recovery.', 'vaultweave' ) );
 					}
 					if ( $usage['count'] >= PHP_INT_MAX - 1 || $bytes > PHP_INT_MAX - $usage['bytes'] || ( $limit['count'] && $usage['count'] >= $limit['count'] ) || ( $limit['bytes'] && ( $bytes > $limit['bytes'] || $usage['bytes'] > $limit['bytes'] - $bytes ) ) ) {
 						return new WP_Error( 'vwv_allowance_exhausted', __( 'The download allowance is exhausted.', 'vaultweave' ) );
@@ -190,7 +203,10 @@ final class VWV_Admission {
 					++$usage['count'];
 					$usage['bytes']                  += $bytes;
 					$state['usage']['scopes'][ $key ] = $usage;
-					$scopes[ $key ]                   = $usage['started'];
+					$scopes[ $key ]                   = array(
+						'generation' => $usage['generation'],
+						'started'    => $usage['started'],
+					);
 				}
 				$state['sessions'][ $request_id ] = array(
 					'file'      => (int) $id,
@@ -200,6 +216,7 @@ final class VWV_Admission {
 					'started'   => $now,
 					'scopes'    => $scopes,
 					'passwords' => $passwords,
+					'rate'      => $rate,
 				);
 				return $state;
 			}
@@ -228,9 +245,10 @@ final class VWV_Admission {
 				if ( $emitted > $session['bytes'] ) {
 					return new WP_Error( 'vwv_transfer_bytes', __( 'The transfer byte report is invalid.', 'vaultweave' ) );
 				}
-				foreach ( $session['scopes'] as $key => $started ) {
-					$usage = $state['usage']['scopes'][ $key ] ?? null;
-					if ( is_array( $usage ) && $usage['started'] === $started ) {
+				foreach ( $session['scopes'] as $key => $identity ) {
+					$usage           = $state['usage']['scopes'][ $key ] ?? null;
+					$same_generation = is_array( $identity ) ? ( $usage['generation'] ?? null ) === $identity['generation'] : ! isset( $usage['generation'] ) && ( $usage['started'] ?? null ) === $identity;
+					if ( is_array( $usage ) && $same_generation ) {
 						$usage['bytes'] = max( 0, $usage['bytes'] - ( $session['bytes'] - $emitted ) );
 						if ( 0 === $emitted && $session['bytes'] > 0 ) {
 							$usage['count'] = max( 0, $usage['count'] - 1 );
@@ -248,6 +266,40 @@ final class VWV_Admission {
 					}
 				}
 				unset( $state['sessions'][ $request_id ] );
+				return $state;
+			}
+		);
+	}
+
+	/**
+	 * Resets explicit allowance scopes without releasing active transfer capacity.
+	 *
+	 * @since 1.0.0
+	 * @param array $keys Existing allowance identifiers selected by a manager.
+	 * @return array|WP_Error Updated state or denied invalid reset.
+	 */
+	public static function vwv_reset( array $keys ) {
+		if ( ! current_user_can( 'manage_vwv' ) || ! $keys || count( $keys ) > 100 ) {
+			return new WP_Error( 'vwv_reset_forbidden', __( 'Select up to 100 existing allowances as an administrator.', 'vaultweave' ) );
+		}
+		foreach ( $keys as $key ) {
+			if ( ! is_string( $key ) || ! preg_match( '/^[a-z0-9:_-]{1,160}$/D', $key ) ) {
+				return new WP_Error( 'vwv_reset_scope', __( 'An allowance identifier is invalid.', 'vaultweave' ) );
+			}
+		}
+		return self::vwv_change(
+			static function ( $state ) use ( $keys ) {
+				foreach ( array_unique( $keys ) as $key ) {
+					$usage = $state['usage']['scopes'][ $key ] ?? null;
+					if ( ! is_array( $usage ) || ! is_int( $usage['period'] ?? null ) || $usage['period'] < 0 ) {
+						return new WP_Error( 'vwv_reset_scope', __( 'The selected allowance is missing or needs recovery.', 'vaultweave' ) );
+					}
+					$usage['count']                   = 0;
+					$usage['bytes']                   = 0;
+					$usage['started']                 = time();
+					$usage['generation']              = $state['revision'] + 1;
+					$state['usage']['scopes'][ $key ] = $usage;
+				}
 				return $state;
 			}
 		);

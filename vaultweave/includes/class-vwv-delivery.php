@@ -176,6 +176,10 @@ final class VWV_Delivery {
 			return new WP_Error( 'vwv_range', __( 'The requested byte range is unavailable.', 'vaultweave' ) );
 		}
 		foreach ( array( 1, 2 ) as $part ) {
+			if ( '' !== $matches[ $part ] ) {
+				$matches[ $part ] = ltrim( $matches[ $part ], '0' );
+				$matches[ $part ] = '' === $matches[ $part ] ? '0' : $matches[ $part ];
+			}
 			if ( '' !== $matches[ $part ] && ( strlen( $matches[ $part ] ) > strlen( (string) PHP_INT_MAX ) || false === filter_var( $matches[ $part ], FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 0 ) ) ) ) ) {
 				return new WP_Error( 'vwv_range', __( 'The requested byte range is unavailable.', 'vaultweave' ) );
 			}
@@ -311,10 +315,25 @@ final class VWV_Delivery {
 			header( 'Content-Range: bytes ' . $range['offset'] . '-' . ( $range['offset'] + $range['length'] - 1 ) . '/' . $file['size'] );
 		}
 		if ( 'head' === $method ) {
+			VWV_Store::vwv_event(
+				array(
+					'file'      => $id,
+					'version'   => $file['version'],
+					'link'      => (int) $grant_id,
+					'actor'     => $user_id,
+					'recipient' => $grant_id ? $grant['user'] : $user_id,
+					'outcome'   => 'head',
+					'bytes'     => 0,
+					'method'    => 'HEAD',
+					'delivery'  => 206 === $range['status'] ? 'range' : 'full',
+				)
+			);
 			exit;
 		}
-		$emitted  = 0;
-		$finished = false;
+		$emitted        = 0;
+		$finished       = false;
+		$rate           = $reservation['sessions'][ $request_id ]['rate'];
+		$stream_started = hrtime( true );
 		register_shutdown_function(
 			static function () use ( $request_id, &$emitted, &$finished ) {
 				if ( ! $finished ) {
@@ -324,12 +343,25 @@ final class VWV_Delivery {
 		);
 		try {
 			while ( $emitted < $range['length'] && ! $input->eof() && ! connection_aborted() ) {
-				$chunk = $input->fread( min( 65536, $range['length'] - $emitted ) );
+				$chunk = $input->fread( min( 65536, $range['length'] - $emitted, $rate ? $rate : 65536 ) );
 				if ( '' === $chunk ) {
 					break;
 				}
 				$written      = 0;
 				$chunk_length = strlen( $chunk );
+				if ( $rate ) {
+					$deadline = ( $emitted + $chunk_length ) / $rate;
+					while ( ! connection_aborted() ) {
+						$remaining = $deadline - ( hrtime( true ) - $stream_started ) / 1000000000;
+						if ( $remaining <= 0 ) {
+							break;
+						}
+						usleep( (int) min( 50000, max( 1, ceil( $remaining * 1000000 ) ) ) );
+					}
+					if ( connection_aborted() ) {
+						break;
+					}
+				}
 				while ( $written < $chunk_length ) {
 					$count = $output->fwrite( substr( $chunk, $written ) );
 					if ( $count < 1 ) {
@@ -338,6 +370,7 @@ final class VWV_Delivery {
 					$written += $count;
 					$emitted += $count;
 				}
+				flush();
 			}
 		} catch ( RuntimeException $exception ) {
 			$finished = false;
@@ -348,8 +381,11 @@ final class VWV_Delivery {
 				array(
 					'file'       => $id,
 					'version'    => $file['version'],
-					'link'       => $grant_id,
+					'link'       => (int) $grant_id,
 					'actor'      => $user_id,
+					'recipient'  => $grant_id ? $grant['user'] : $user_id,
+					'method'     => 'GET',
+					'delivery'   => $member ? 'member' : ( 206 === $range['status'] ? ( $range['offset'] > 0 ? 'resume' : 'range' ) : 'full' ),
 					'outcome'    => $emitted === $range['length'] ? 'success' : 'error',
 					'reason'     => $emitted === $range['length'] ? 'delivered' : 'incomplete',
 					'bytes'      => $emitted,

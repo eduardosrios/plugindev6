@@ -65,7 +65,7 @@
         result.setAttribute('role', 'status');
         result.textContent = settings.submitting || '';
         result.hidden = false;
-        window.fetch(form.action, {method: 'POST', body: data, credentials: 'same-origin', headers: {Accept: 'application/json'}}).then(function (response) {
+        window.fetch(form.getAttribute('action'), {method: 'POST', body: data, credentials: 'same-origin', headers: {Accept: 'application/json'}}).then(function (response) {
             return response.json().then(function (payload) {
                 var failure;
                 if (!response.ok || !payload || payload.success !== true) {
@@ -84,6 +84,7 @@
             result.setAttribute('role', 'alert');
             result.setAttribute('data-state', 'error');
             result.hidden = false;
+            confirm.focus();
         });
     }
 
