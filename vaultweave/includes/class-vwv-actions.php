@@ -199,14 +199,14 @@ final class VWV_Actions {
 	public static function vwv_handle() {
 		$operation  = sanitize_key( self::vwv_text( 'vwv_operation' ) );
 		$json       = in_array( $operation, array( 'revoke_link', 'enable_entitlement' ), true ) && 'json' === self::vwv_text( 'vwv_response' );
-		$operations = array( 'upload', 'save_file', 'save_policy', 'issue_link', 'revoke_link', 'save_settings', 'integrity', 'rebuild_index', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement', 'assign_entitlement', 'unassign_entitlement', 'replace_version', 'finish_version', 'rollback_version', 'checkout', 'release_checkout' );
+		$operations = array( 'upload', 'save_file', 'save_policy', 'issue_link', 'revoke_link', 'save_settings', 'integrity', 'rebuild_index', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement', 'assign_entitlement', 'unassign_entitlement', 'replace_version', 'finish_version', 'rollback_version', 'checkout', 'release_checkout', 'save_summary', 'test_summary', 'retry_summary' );
 		if ( ! is_user_logged_in() || ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'manage_own_vwv' ) && ! current_user_can( 'upload_vwv' ) ) || ! in_array( $operation, $operations, true ) || ! wp_verify_nonce( self::vwv_text( '_wpnonce' ), 'vwv_' . $operation ) ) {
 			if ( $json ) {
 				wp_send_json_error( array( 'message' => __( 'The operation was not authorized. Reload the form and try again.', 'vaultweave' ) ), 403 );
 			}
 			wp_die( esc_html__( 'The operation was not authorized. Reload the form and try again.', 'vaultweave' ), '', array( 'response' => 403 ) );
 		}
-		$global = array( 'save_settings', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement' );
+		$global = array( 'save_settings', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement', 'save_summary', 'test_summary', 'retry_summary' );
 		if ( in_array( $operation, $global, true ) && ! current_user_can( 'manage_vwv' ) ) {
 			if ( $json ) {
 				wp_send_json_error( array( 'message' => __( 'You cannot configure VaultWeave.', 'vaultweave' ) ), 403 );
@@ -234,6 +234,8 @@ final class VWV_Actions {
 		} elseif ( 'issue_link' === $operation && isset( $result['url'] ) ) {
 			$feedback['issued_url'] = $result['url'];
 			$feedback['message']    = __( 'The private link was created. Copy its secret URL now; it will not be displayed again.', 'vaultweave' );
+		} elseif ( in_array( $operation, array( 'test_summary', 'retry_summary' ), true ) ) {
+			$feedback['message'] = __( 'The notification operation was queued. Its delivery status will update after the background worker runs.', 'vaultweave' );
 		} elseif ( isset( $result['details'] ) ) {
 			$feedback['details'] = $result['details'];
 		}
@@ -259,6 +261,33 @@ final class VWV_Actions {
 	 */
 	private static function vwv_dispatch( $operation, $id ) {
 		switch ( $operation ) {
+			case 'save_summary':
+				$enabled    = self::vwv_text( 'vwv_summary_enabled' );
+				$recipients = filter_input( INPUT_POST, 'vwv_summary_recipients', FILTER_UNSAFE_RAW, FILTER_REQUIRE_ARRAY );
+				if ( ! in_array( $enabled, array( '0', '1' ), true ) || ( null !== $recipients && ! is_array( $recipients ) ) || count( $recipients ?? array() ) > 20 ) {
+					return new WP_Error( 'vwv_summary_input', __( 'Choose valid summary settings and at most twenty recipients.', 'vaultweave' ) );
+				}
+				$selected = array();
+				foreach ( $recipients ?? array() as $recipient ) {
+					$recipient = self::vwv_integer( $recipient );
+					if ( is_wp_error( $recipient ) || $recipient < 1 ) {
+						return new WP_Error( 'vwv_summary_input', __( 'Choose valid administrator recipients.', 'vaultweave' ) );
+					}
+					$selected[] = $recipient;
+				}
+				return VWV_Reports::vwv_summary_save(
+					array(
+						'enabled'    => '1' === $enabled,
+						'frequency'  => self::vwv_text( 'vwv_summary_frequency' ),
+						'timezone'   => self::vwv_text( 'vwv_summary_timezone' ),
+						'recipients' => $selected,
+					)
+				);
+			case 'test_summary':
+				$recipient = self::vwv_integer( self::vwv_text( 'vwv_summary_recipient' ) );
+				return is_wp_error( $recipient ) ? $recipient : VWV_Reports::vwv_summary_test( $recipient, self::vwv_text( 'vwv_request_key' ) );
+			case 'retry_summary':
+				return VWV_Notifications::vwv_retry_summary( self::vwv_text( 'vwv_run_key' ), '1' === self::vwv_text( 'vwv_acknowledged' ) );
 			case 'upload':
 				if ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'upload_vwv' ) ) {
 					return new WP_Error( 'vwv_upload_forbidden', __( 'You cannot upload protected files.', 'vaultweave' ) );
@@ -310,24 +339,23 @@ final class VWV_Actions {
 				if ( is_wp_error( $patch ) ) {
 					return $patch;
 				}
-				$password = self::vwv_text( 'vwv_password' );
+				$password         = self::vwv_text( 'vwv_password' );
+				$passwords_to_add = array();
 				if ( '' !== $password ) {
 					$owned   = self::vwv_owned( $id );
-					$state   = VWV_Admission::vwv_read();
 					$expires = self::vwv_time( self::vwv_text( 'vwv_password_expires' ) );
 					$uses    = self::vwv_integer( '' === self::vwv_text( 'vwv_password_uses' ) ? '0' : self::vwv_text( 'vwv_password_uses' ) );
-					if ( is_wp_error( $owned ) || is_wp_error( $state ) || is_wp_error( $expires ) || is_wp_error( $uses ) || strlen( $password ) > 1024 ) {
+					if ( is_wp_error( $owned ) || is_wp_error( $expires ) || is_wp_error( $uses ) || strlen( $password ) > 1024 ) {
 						return new WP_Error( 'vwv_password_input', __( 'The password rule could not be validated.', 'vaultweave' ) );
 					}
-					$patch['passwords']                                        = $state['policies'][ $id ]['passwords'] ?? array();
-					$patch['passwords'][ 'p_' . bin2hex( random_bytes( 8 ) ) ] = array(
+					$passwords_to_add[ 'p_' . bin2hex( random_bytes( 8 ) ) ] = array(
 						'hash'     => wp_hash_password( $password ),
 						'starts'   => 0,
 						'expires'  => $expires,
 						'max_uses' => $uses,
 					);
 				}
-				return VWV_Policy::vwv_update( $id, $patch, get_current_user_id() );
+				return VWV_Policy::vwv_update( $id, $patch, get_current_user_id(), $passwords_to_add );
 			case 'issue_link':
 				$constraints = array(
 					'mode'     => sanitize_key( self::vwv_text( 'vwv_mode' ) ),

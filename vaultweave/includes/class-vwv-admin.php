@@ -654,6 +654,92 @@ final class VWV_Admin {
 		self::vwv_field( 'vwv_filter[to]', __( 'To date (UTC)', 'vaultweave' ), '', 'date' );
 		self::vwv_submit( __( 'Export activity CSV', 'vaultweave' ) );
 		echo '</section>';
+		self::vwv_summary_controls();
+	}
+
+	/**
+	 * Presents current summary settings, explicit tests and real transport status.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	private static function vwv_summary_controls() {
+		if ( ! current_user_can( 'manage_vwv' ) ) {
+			return;
+		}
+		$config = VWV_Reports::vwv_summary_config();
+		$runs   = VWV_Reports::vwv_summary_status();
+		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Activity summaries', 'vaultweave' ) . '</h3>';
+		if ( is_wp_error( $config ) || is_wp_error( $runs ) ) {
+			echo '<p class="vwv-notice vwv-notice-warning">' . esc_html__( 'Summary settings or history need recovery before they can be changed.', 'vaultweave' ) . '</p></section>';
+			return;
+		}
+		echo '<p>' . esc_html__( 'Send selected administrators a weekly or monthly summary of the latest closed calendar period. Background processing depends on WordPress cron and your site mail transport.', 'vaultweave' ) . '</p>';
+		self::vwv_form( 'save_summary', 'reports' );
+		self::vwv_switch( 'vwv_summary_enabled', __( 'Scheduled summaries', 'vaultweave' ), $config['enabled'], __( 'Off by default. Activity logging must also be enabled.', 'vaultweave' ) );
+		self::vwv_field(
+			'vwv_summary_frequency',
+			__( 'Frequency', 'vaultweave' ),
+			$config['frequency'],
+			'text',
+			__( 'Periods follow the selected time zone.', 'vaultweave' ),
+			array(
+				'weekly'  => __( 'Weekly', 'vaultweave' ),
+				'monthly' => __( 'Monthly', 'vaultweave' ),
+			)
+		);
+		self::vwv_field( 'vwv_summary_timezone', __( 'Time zone', 'vaultweave' ), $config['timezone'], 'text', __( 'Use a valid time zone such as UTC or Europe/London.', 'vaultweave' ) );
+		$users = get_users(
+			array(
+				'capability' => 'manage_vwv',
+				'number'     => 100,
+				'orderby'    => 'ID',
+			)
+		);
+		$users = array_column( $users, null, 'ID' );
+		foreach ( $config['recipients'] as $id ) {
+			$account = get_userdata( $id );
+			if ( $account ) {
+				$users[ $id ] = $account;
+			}
+		}
+		echo '<fieldset class="vwv-field"><legend>' . esc_html__( 'Recipients', 'vaultweave' ) . '</legend><div class="vwv-control"><p class="vwv-help">' . esc_html__( 'Choose up to twenty administrators. The first hundred eligible accounts and all saved selections are listed.', 'vaultweave' ) . '</p>';
+		foreach ( $users as $account ) {
+			$control = wp_unique_id( 'vwv-summary-recipient-' );
+			echo '<p><label for="' . esc_attr( $control ) . '"><input id="' . esc_attr( $control ) . '" type="checkbox" name="vwv_summary_recipients[]" value="' . esc_attr( $account->ID ) . '"' . checked( in_array( (int) $account->ID, $config['recipients'], true ), true, false ) . '> ' . esc_html( $account->display_name . ' (' . $account->user_login . ')' ) . '</label></p>';
+		}
+		echo '</div></fieldset>';
+		self::vwv_submit( __( 'Save summary settings', 'vaultweave' ) );
+		if ( $config['recipients'] ) {
+			$options = array();
+			foreach ( $config['recipients'] as $id ) {
+				$account        = get_userdata( $id );
+				$options[ $id ] = $account ? $account->display_name . ' (' . $account->user_login . ')' : (string) $id;
+			}
+			self::vwv_form( 'test_summary', 'reports' );
+			echo '<input type="hidden" name="vwv_request_key" value="' . esc_attr( bin2hex( random_bytes( 16 ) ) ) . '">';
+			self::vwv_field( 'vwv_summary_recipient', __( 'Test recipient', 'vaultweave' ), $config['recipients'][0], 'text', __( 'An explicit test can run while scheduled summaries are off. Logging must be enabled.', 'vaultweave' ), $options );
+			self::vwv_submit( __( 'Queue test summary', 'vaultweave' ) );
+		}
+		echo '<h4>' . esc_html__( 'Recent summary runs', 'vaultweave' ) . '</h4><p>' . esc_html__( 'Mail transport acceptance does not prove inbox delivery. Review uncertain results before retrying; a retry may repeat a message whose earlier acceptance could not be recorded.', 'vaultweave' ) . '</p>';
+		$labels = array(
+			'queued' => __( 'Queued', 'vaultweave' ),
+			'sent'   => __( 'Accepted by mail transport', 'vaultweave' ),
+			'error'  => __( 'Needs review', 'vaultweave' ),
+		);
+		foreach ( $runs as $key => $run ) {
+			echo '<div class="vwv-card"><p><strong>' . esc_html( $labels[ $run['status'] ] ) . '</strong> ' . esc_html( gmdate( 'Y-m-d H:i:s', $run['updated'] ) ) . ' UTC</p><p>' . esc_html( $run['message'] ) . '</p>';
+			if ( 'error' === $run['status'] ) {
+				self::vwv_form( 'retry_summary', 'reports' );
+				echo '<input type="hidden" name="vwv_run_key" value="' . esc_attr( $key ) . '"><p><label><input type="checkbox" name="vwv_acknowledged" value="1" required> ' . esc_html__( 'I checked the previous results and accept the risk of repeating an uncertain message.', 'vaultweave' ) . '</label></p>';
+				self::vwv_submit( __( 'Retry reviewed messages', 'vaultweave' ) );
+			}
+			echo '</div>';
+		}
+		if ( ! $runs ) {
+			echo '<p class="vwv-empty">' . esc_html__( 'No summary runs yet.', 'vaultweave' ) . '</p>';
+		}
+		echo '</section>';
 	}
 
 	/**

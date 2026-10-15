@@ -79,7 +79,7 @@ final class VWV_Admission {
 				return new WP_Error( 'vwv_transition_state', __( 'The delivery operation produced invalid state.', 'vaultweave' ) );
 			}
 			$next['revision'] = $previous['revision'] + 1;
-			if ( true === update_metadata( 'post', VWV_Store::vwv_system_id(), '_vwv_admission', wp_slash( $next ), $previous ) ) {
+			if ( VWV_Store::vwv_compare_metadata( VWV_Store::vwv_system_id(), '_vwv_admission', $next, $previous ) ) {
 				return $next;
 			}
 		}

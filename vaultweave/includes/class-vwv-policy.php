@@ -171,10 +171,11 @@ final class VWV_Policy {
 	 * @param int   $id Existing file ID.
 	 * @param array $patch Recognized policy fields; missing fields are preserved.
 	 * @param int   $actor Actual authenticated current WordPress user ID.
+	 * @param array $passwords_to_add Optional. Validated opaque password descriptors to append atomically.
 	 * @return array|WP_Error Saved policy, or authorization/validation/CAS error.
 	 */
-	public static function vwv_update( $id, array $patch, $actor ) {
-		return self::vwv_update_scope( 'file', $id, $patch, $actor );
+	public static function vwv_update( $id, array $patch, $actor, array $passwords_to_add = array() ) {
+		return self::vwv_update_scope( 'file', $id, $patch, $actor, $passwords_to_add );
 	}
 
 	/**
@@ -187,9 +188,10 @@ final class VWV_Policy {
 	 * @param int    $id File/term ID; zero only for global.
 	 * @param array  $patch Recognized field patch.
 	 * @param int    $actor Actual current user, never a browser-selected authority.
+	 * @param array  $passwords_to_add Optional. Opaque password descriptors merged into the fresh policy.
 	 * @return array|WP_Error Complete saved policy or an error.
 	 */
-	public static function vwv_update_scope( $scope, $id, array $patch, $actor ) {
+	public static function vwv_update_scope( $scope, $id, array $patch, $actor, array $passwords_to_add = array() ) {
 		if ( ! is_int( $actor ) || 1 > $actor || get_current_user_id() !== $actor || ! is_int( $id ) || ! in_array( $scope, array( 'file', 'global', 'category', 'folder' ), true ) || ( 'global' === $scope ? 0 !== $id : 1 > $id ) ) {
 			return self::vwv_deny( 'policy_authority' );
 		}
@@ -210,9 +212,12 @@ final class VWV_Policy {
 				return self::vwv_invalid( 'policy_parent' );
 			}
 		}
+		if ( $passwords_to_add && ( array_key_exists( 'passwords', $patch ) || is_wp_error( self::vwv_validate( array( 'passwords' => $passwords_to_add ) ) ) ) ) {
+			return self::vwv_invalid( 'passwords' );
+		}
 		$key    = 'file' === $scope ? $id : ( 'global' === $scope ? 'global' : $scope . ':' . $id );
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $key, $patch ) {
+			static function ( $state ) use ( $key, $patch, $passwords_to_add ) {
 				if ( ! isset( $state['policies'] ) || ! is_array( $state['policies'] ) ) {
 					return self::vwv_deny( 'policy_state' );
 				}
@@ -223,6 +228,12 @@ final class VWV_Policy {
 				$current = self::vwv_validate( $current );
 				if ( is_wp_error( $current ) ) {
 					return $current;
+				}
+				foreach ( $passwords_to_add as $password_id => $password ) {
+					if ( isset( $current['passwords'][ $password_id ] ) && $current['passwords'][ $password_id ] !== $password ) {
+						return self::vwv_deny( 'password_changed' );
+					}
+					$current['passwords'][ $password_id ] = $password;
 				}
 				$next = self::vwv_validate( array_merge( $current, $patch ) );
 				if ( is_wp_error( $next ) ) {

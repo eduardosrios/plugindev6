@@ -908,11 +908,704 @@ final class VWV_Reports {
 	}
 
 	/**
-	 * Deletes one bounded batch of expired plugin event posts only.
+	 * Validates the bounded privacy coordination namespace.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current Admission state.
+	 * @return array|WP_Error Validated work namespace, without personal payloads.
+	 */
+	private static function vwv_privacy_work( array $state ) {
+		if ( array_key_exists( 'reports', $state ) && ! is_array( $state['reports'] ) ) {
+			return self::vwv_error( 'state' );
+		}
+		$reports = $state['reports'] ?? array();
+		$work    = array_key_exists( 'privacy_work', $reports ) ? $reports['privacy_work'] : array(
+			'schema' => 1,
+			'epoch'  => 0,
+			'lease'  => null,
+			'runs'   => array(),
+		);
+		if ( ! is_array( $work ) || 1 !== ( $work['schema'] ?? null ) || ! isset( $work['epoch'], $work['runs'] ) || ! is_int( $work['epoch'] ) || $work['epoch'] < 0 || $work['epoch'] >= PHP_INT_MAX - 1 || ! is_array( $work['runs'] ) || count( $work['runs'] ) > 8 || ! array_key_exists( 'lease', $work ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		if ( null !== $work['lease'] && ( ! is_array( $work['lease'] ) || ! is_string( $work['lease']['id'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $work['lease']['id'] ) || ! is_string( $work['lease']['run'] ?? null ) || ! isset( $work['runs'][ $work['lease']['run'] ] ) || ! is_int( $work['lease']['started'] ?? null ) || $work['lease']['started'] < 0 ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( $work['runs'] as $key => $run ) {
+			if ( ! is_string( $key ) || ! preg_match( '/^[a-f0-9]{64}$/D', $key ) || ! is_array( $run ) || ! in_array( $run['mode'] ?? null, array( 'export', 'erase', 'retention' ), true ) || ! is_string( $run['binding'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $run['binding'] ) || ! is_bool( $run['done'] ?? null ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			foreach ( array( 'cursor', 'high', 'page', 'epoch', 'cutoff', 'days' ) as $field ) {
+				if ( ! isset( $run[ $field ] ) || ! is_int( $run[ $field ] ) || $run[ $field ] < 0 || $run[ $field ] >= PHP_INT_MAX - 1 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			}
+			if ( $run['cursor'] > $run['high'] || ! array_key_exists( 'pending', $run ) || ! array_key_exists( 'receipt', $run ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			foreach ( array( 'pending', 'receipt' ) as $field ) {
+				$batch = $run[ $field ];
+				if ( null === $batch ) {
+					continue;
+				}
+				if ( ! is_array( $batch ) || ! is_int( $batch['page'] ?? null ) || $batch['page'] < 1 || ! is_array( $batch['ids'] ?? null ) || count( $batch['ids'] ) > 100 || ! is_bool( $batch['done'] ?? null ) || ! is_array( $batch['hashes'] ?? null ) || count( $batch['hashes'] ) > 100 || ! is_array( $batch['removed'] ?? null ) || count( $batch['removed'] ) > 100 || ! is_bool( $batch['changed'] ?? null ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$previous = 0;
+				foreach ( $batch['ids'] as $id ) {
+					if ( ! is_int( $id ) || $id <= $previous || $id > $run['high'] ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+					$previous = $id;
+				}
+				foreach ( $batch['hashes'] as $id => $hash ) {
+					if ( ! in_array( $id, $batch['ids'], true ) || ! is_string( $hash ) || ! preg_match( '/^[a-f0-9]{64}$/D', $hash ) ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+				}
+				foreach ( $batch['removed'] as $id ) {
+					if ( ! in_array( $id, $batch['ids'], true ) ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+				}
+				$expected_done = count( $batch['ids'] ) < 100;
+				if ( $expected_done !== $batch['done'] || ( 'receipt' === $field && ( $batch['page'] !== $run['page'] || $batch['done'] !== $run['done'] || ( 'export' === $run['mode'] && count( $batch['hashes'] ) !== count( $batch['ids'] ) ) ) ) || ( 'pending' === $field && ( $batch['page'] !== $run['page'] + 1 || $run['done'] || ( $batch['ids'] && min( $batch['ids'] ) <= $run['cursor'] ) ) ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			}
+			if ( ( 0 === $run['page'] ) !== ( null === $run['receipt'] ) || ( 0 === $run['page'] && ( 0 !== $run['cursor'] || $run['done'] ) ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+		}
+		return $work;
+	}
+
+	/**
+	 * Applies a pure namespace transformation through the existing Admission CAS.
+	 *
+	 * @since 1.0.0
+	 * @param callable $callback Pure work transformation, without database effects.
+	 * @return array|WP_Error Accepted complete Admission state.
+	 */
+	private static function vwv_privacy_change( callable $callback ) {
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $callback ) {
+				$work = self::vwv_privacy_work( $state );
+				if ( is_wp_error( $work ) ) {
+					return $work;
+				}
+				$next = $callback( $work );
+				if ( is_wp_error( $next ) ) {
+					return $next;
+				}
+				$state['reports']['privacy_work'] = $next;
+				$valid                            = self::vwv_privacy_work( $state );
+				return is_wp_error( $valid ) ? $valid : $state;
+			}
+		);
+	}
+
+	/**
+	 * Rejects legacy own accumulation unless core will reset the entire export.
+	 *
+	 * String keys make core's native array_merge replace a repeated own item.
+	 * No page is omitted and this method never rewrites core's stored payload.
+	 *
+	 * @since 1.0.0
+	 * @param int $request_id Verified native export request.
+	 * @param int $page Current native page.
+	 * @param int $exporter Current native exporter index.
+	 * @return true|WP_Error Compatible accumulation, or full-export restart required.
+	 */
+	private static function vwv_privacy_export_layout( int $request_id, int $page, int $exporter ) {
+		if ( 1 === $exporter && 1 === $page ) {
+			// Core validates the selected callback before invoking it, then resets.
+			return true;
+		}
+		$values = get_post_meta( $request_id, '_export_data_raw', false );
+		if ( ! is_array( $values ) || count( $values ) > 1 || ( $values && ! is_array( $values[0] ) ) ) {
+			return self::vwv_error( 'privacy_restart' );
+		}
+		foreach ( $values ? $values[0] : array() as $key => $item ) {
+			if ( is_array( $item ) && 'vwv-activity' === ( $item['group_id'] ?? '' ) && is_string( $item['item_id'] ?? null ) && str_starts_with( $item['item_id'], 'vwv-event-' ) && 'vwv-events:' . $item['item_id'] !== $key ) {
+				return self::vwv_error( 'privacy_restart' );
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Verifies native privacy invocation and derives an opaque request binding.
+	 *
+	 * @since 1.0.0
+	 * @param string $mode Export or erase.
+	 * @param mixed  $email Native subject email.
+	 * @param mixed  $page Native one-based page.
+	 * @return array|WP_Error Current trusted subject and opaque run identity.
+	 */
+	private static function vwv_privacy_context( $mode, $email, $page ) {
+		if ( ! is_string( $email ) || ! is_email( $email ) || strlen( $email ) > 254 || ! is_int( $page ) || $page < 1 || $page >= PHP_INT_MAX - 1 ) {
+			return self::vwv_error( 'privacy_input' );
+		}
+		$export  = 'export' === $mode;
+		$cli     = defined( 'WP_CLI' ) && WP_CLI;
+		$allowed = $export ? current_user_can( 'export_others_personal_data' ) : ( current_user_can( 'erase_others_personal_data' ) && current_user_can( 'delete_users' ) );
+		if ( ! $cli && ! $allowed ) {
+			return self::vwv_error( 'privacy_permission' );
+		}
+		$request_id = 0;
+		if ( wp_doing_ajax() ) {
+			// Core uses exactly these request-specific actions and capability checks.
+			$request_id = isset( $_POST['id'] ) && is_scalar( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
+			$nonce      = isset( $_POST['security'] ) && is_string( $_POST['security'] ) ? sanitize_text_field( wp_unslash( $_POST['security'] ) ) : '';
+			$action     = $export ? 'wp-privacy-export-personal-data-' : 'wp-privacy-erase-personal-data-';
+			$request    = $request_id > 0 ? wp_get_user_request( $request_id ) : false;
+			$expected   = $export ? 'export_personal_data' : 'remove_personal_data';
+			if ( ! $request || $request->action_name !== $expected || strtolower( $request->email ) !== strtolower( $email ) || ! wp_verify_nonce( $nonce, $action . $request_id ) ) {
+				return self::vwv_error( 'privacy_request' );
+			}
+			if ( $export ) {
+				$exporter = isset( $_POST['exporter'] ) && is_scalar( $_POST['exporter'] ) ? absint( $_POST['exporter'] ) : 0;
+				$layout   = self::vwv_privacy_export_layout( $request_id, $page, $exporter );
+				if ( is_wp_error( $layout ) ) {
+					return $layout;
+				}
+			}
+		}
+		$user    = get_user_by( 'email', $email );
+		$subject = $user ? (int) $user->ID : 0;
+		$binding = hash_hmac( 'sha256', wp_json_encode( array( $mode, strtolower( $email ), $subject, get_current_user_id(), wp_get_session_token(), $request_id, $cli ) ), wp_salt( 'auth' ) );
+		return array(
+			'key'     => $binding,
+			'binding' => $binding,
+			'subject' => $subject,
+			'mode'    => $mode,
+			'days'    => 0,
+			'cutoff'  => 0,
+		);
+	}
+
+	/**
+	 * Queries bounded event IDs using a scoped, prepared keyset predicate.
+	 *
+	 * @since 1.0.0
+	 * @param int  $cursor Exclusive lower ID.
+	 * @param int  $high Inclusive high-water ID.
+	 * @param bool $maximum Optional. Read the current maximum only. Default false.
+	 * @return array|WP_Error Strict ascending event IDs, or a query failure.
+	 */
+	private static function vwv_privacy_ids( int $cursor, int $high, bool $maximum = false ) {
+		global $wpdb;
+		$marker = wp_generate_uuid4();
+		$where  = static function ( $sql, $query ) use ( $cursor, $high, $marker, $wpdb ) {
+			if ( $marker !== $query->get( 'vwv_privacy_scan' ) ) {
+				return $sql;
+			}
+			return $sql . $wpdb->prepare( " AND {$wpdb->posts}.ID > %d AND {$wpdb->posts}.ID <= %d", $cursor, $high );
+		};
+		add_filter( 'posts_where', $where, 10, 2 );
+		try {
+			$query = new WP_Query(
+				array(
+					'post_type'        => 'vwv_event',
+					'post_status'      => 'private',
+					'fields'           => 'ids',
+					'posts_per_page'   => $maximum ? 1 : 100,
+					'orderby'          => 'ID',
+					'order'            => $maximum ? 'DESC' : 'ASC',
+					'no_found_rows'    => true,
+					'cache_results'    => false,
+					'suppress_filters' => false,
+					'vwv_privacy_scan' => $marker,
+				)
+			);
+			if ( '' !== $wpdb->last_error || ! is_array( $query->posts ) || count( $query->posts ) > ( $maximum ? 1 : 100 ) ) {
+				return self::vwv_error( 'privacy_query' );
+			}
+			$ids = array();
+			foreach ( $query->posts as $raw ) {
+				$id = is_int( $raw ) ? $raw : ( is_string( $raw ) && ctype_digit( $raw ) && strlen( $raw ) < strlen( (string) PHP_INT_MAX ) ? (int) $raw : 0 );
+				if ( $id <= $cursor || $id > $high || in_array( $id, $ids, true ) || ( ! $maximum && $ids && $id <= end( $ids ) ) ) {
+					return self::vwv_error( 'privacy_query' );
+				}
+				$ids[] = $id;
+			}
+			return $ids;
+		} finally {
+			remove_filter( 'posts_where', $where, 10 );
+		}
+	}
+
+	/**
+	 * Acquires the non-expiring worker claim and validates page sequencing.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Verified invocation binding.
+	 * @param int   $page Requested page, or zero for the next retention batch.
+	 * @param int   $high Current initial maximum event ID.
+	 * @return array|WP_Error Claim, current run and actual page.
+	 */
+	private static function vwv_privacy_claim( array $context, int $page, int $high ) {
+		$lease  = hash( 'sha256', random_bytes( 32 ) );
+		$now    = time();
+		$result = self::vwv_privacy_change(
+			static function ( $work ) use ( $context, $page, $high, $lease, $now ) {
+				if ( null !== $work['lease'] ) {
+					return self::vwv_error( 'privacy_busy' );
+				}
+				$key = $context['key'];
+				$run = $work['runs'][ $key ] ?? null;
+				if ( $run && ( $run['binding'] !== $context['binding'] || $run['mode'] !== $context['mode'] ) ) {
+					return self::vwv_error( 'privacy_request' );
+				}
+				$restart = $run && 0 === $page && $run['done'];
+				if ( null === $run || $restart ) {
+					if ( $page > 1 ) {
+						return self::vwv_error( 'privacy_page' );
+					}
+					if ( count( $work['runs'] ) >= 8 && ! isset( $work['runs'][ $key ] ) ) {
+						return self::vwv_error( 'privacy_capacity' );
+					}
+					$run = array(
+						'mode'    => $context['mode'],
+						'binding' => $context['binding'],
+						'cursor'  => 0,
+						'high'    => $high,
+						'page'    => 0,
+						'epoch'   => $work['epoch'],
+						'cutoff'  => $context['cutoff'],
+						'days'    => $context['days'],
+						'done'    => false,
+						'pending' => null,
+						'receipt' => null,
+					);
+				}
+				$actual = 0 === $page ? $run['page'] + 1 : $page;
+				if ( $run['days'] !== $context['days'] || ( 'export' === $context['mode'] && $run['epoch'] !== $work['epoch'] ) || ( $actual !== $run['page'] + 1 && $actual !== $run['page'] ) || ( $run['done'] && $actual !== $run['page'] ) || ( $run['pending'] && $actual !== $run['pending']['page'] ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+				if ( 'export' !== $context['mode'] ) {
+					++$work['epoch'];
+				}
+				$work['runs'][ $key ] = $run;
+				$work['lease']        = array(
+					'id'      => $lease,
+					'run'     => $key,
+					'started' => $now,
+				);
+				return $work;
+			}
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$run = $result['reports']['privacy_work']['runs'][ $context['key'] ];
+		return array(
+			'lease' => $lease,
+			'run'   => $run,
+			'page'  => 0 === $page ? $run['page'] + 1 : $page,
+		);
+	}
+
+	/**
+	 * Persists a prepared or completed batch while fencing stale workers.
+	 *
+	 * @since 1.0.0
+	 * @param string     $lease Current worker identity.
+	 * @param array|null $run Optional. Updated run, or null to release only.
+	 * @param bool       $release Optional. Release claim after a known boundary. Default false.
+	 * @return array|WP_Error Accepted state, or explicit uncertain-work failure.
+	 */
+	private static function vwv_privacy_commit( string $lease, ?array $run = null, bool $release = false ) {
+		return self::vwv_privacy_change(
+			static function ( $work ) use ( $lease, $run, $release ) {
+				if ( null === $work['lease'] || ! hash_equals( $work['lease']['id'], $lease ) ) {
+					return self::vwv_error( 'privacy_stale' );
+				}
+				if ( null !== $run ) {
+					$work['runs'][ $work['lease']['run'] ] = $run;
+				}
+				if ( $release ) {
+					$work['lease'] = null;
+				}
+				return $work;
+			}
+		);
+	}
+
+	/**
+	 * Reads a unique current event and a non-reversible retry fingerprint.
+	 *
+	 * @since 1.0.0
+	 * @param int $id Owned event ID.
+	 * @return array|WP_Error Current minimized row, raw value, author and fingerprint.
+	 */
+	private static function vwv_privacy_event( int $id ) {
+		wp_cache_delete( $id, 'post_meta' );
+		clean_post_cache( $id );
+		$values = get_post_meta( $id, '_vwv_event', false );
+		if ( 'vwv_event' !== get_post_type( $id ) || 'private' !== get_post_status( $id ) || ! is_array( $values ) || 1 !== count( $values ) || ! isset( $values[0] ) || ! is_array( $values[0] ) ) {
+			return self::vwv_error( 'privacy_event' );
+		}
+		$row = self::vwv_row( $id );
+		if ( is_wp_error( $row ) ) {
+			return $row;
+		}
+		$author = (int) get_post_field( 'post_author', $id );
+		$json   = wp_json_encode( array( $values[0], $author ) );
+		if ( ! is_string( $json ) || strlen( $json ) > 16384 ) {
+			return self::vwv_error( 'privacy_event' );
+		}
+		return array(
+			'row'    => $row,
+			'raw'    => $values[0],
+			'author' => $author,
+			'hash'   => hash_hmac( 'sha256', $json, wp_salt( 'auth' ) ),
+		);
+	}
+
+	/**
+	 * Builds the existing minimized native exporter item without extra identifiers.
+	 *
+	 * @since 1.0.0
+	 * @param int   $id Event ID.
+	 * @param array $row Validated minimized event.
+	 * @param int   $subject Registered subject ID, zero when not associated.
+	 * @return array|null Native exporter item, or no association.
+	 */
+	private static function vwv_privacy_item( int $id, array $row, int $subject ) {
+		if ( 0 === $subject || ( $subject !== $row['actor'] && $subject !== $row['recipient'] ) ) {
+			return null;
+		}
+		$data = array();
+		foreach ( array( 'time', 'file', 'version', 'outcome', 'reason', 'bytes', 'method', 'delivery' ) as $key ) {
+			$data[] = array(
+				'name'  => $key,
+				'value' => 'time' === $key ? gmdate( 'Y-m-d\TH:i:s\Z', $row[ $key ] ) : (string) $row[ $key ],
+			);
+		}
+		if ( $row['actor'] === $subject ) {
+			foreach ( array( 'ip', 'browser', 'referrer' ) as $key ) {
+				$data[] = array(
+					'name'  => $key,
+					'value' => $row[ $key ],
+				);
+			}
+		}
+		return array(
+			'group_id'    => 'vwv-activity',
+			'group_label' => __( 'Protected file activity', 'vaultweave' ),
+			'item_id'     => 'vwv-event-' . $id,
+			'data'        => $data,
+		);
+	}
+
+	/**
+	 * Erases one subject from a freshly read event using strict previous-value CAS.
+	 *
+	 * @since 1.0.0
+	 * @param int   $id Fixed owned event ID.
+	 * @param array $event Fresh validated event.
+	 * @param int   $subject Current subject ID.
+	 * @return bool|WP_Error Whether identifiers were removed, or retryable failure.
+	 */
+	private static function vwv_privacy_erase_event( int $id, array $event, int $subject ) {
+		if ( 0 === $subject ) {
+			return false;
+		}
+		$data      = $event['raw'];
+		$next      = $data;
+		$actor     = $event['row']['actor'] === $subject;
+		$recipient = $event['row']['recipient'] === $subject;
+		if ( $actor ) {
+			$next['actor'] = 0;
+			foreach ( array( 'ip', 'browser', 'referrer', 'request_id' ) as $field ) {
+				unset( $next[ $field ] );
+			}
+		}
+		if ( $recipient ) {
+			$next['recipient'] = 0;
+		}
+		if ( $actor || $recipient ) {
+			$next['link'] = 0;
+		}
+		if ( $next !== $data ) {
+			$saved = VWV_Store::vwv_compare_metadata( $id, '_vwv_event', $next, $data );
+			if ( ! $saved ) {
+				return self::vwv_error( 'privacy_retry' );
+			}
+		}
+		if ( $event['author'] === $subject ) {
+			$updated = wp_update_post(
+				array(
+					'ID'          => $id,
+					'post_author' => 0,
+				),
+				true
+			);
+			if ( is_wp_error( $updated ) || $updated !== $id ) {
+				return self::vwv_error( 'privacy_retry' );
+			}
+		}
+		$check = self::vwv_privacy_event( $id );
+		if ( is_wp_error( $check ) || $check['raw'] !== $next || ( $event['author'] === $subject && 0 !== $check['author'] ) ) {
+			return self::vwv_error( 'privacy_retry' );
+		}
+		return $next !== $data || $event['author'] === $subject;
+	}
+
+	/**
+	 * Executes a bounded page with prepared IDs and a durable retry receipt.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Verified server-side invocation context.
+	 * @param int   $page Native page, or zero for the next retention batch.
+	 * @return array|WP_Error Native response or explicit interrupted/restart error.
+	 */
+	private static function vwv_privacy_execute( array $context, int $page ) {
+		$maximum = self::vwv_privacy_ids( 0, PHP_INT_MAX - 2, true );
+		if ( is_wp_error( $maximum ) ) {
+			return $maximum;
+		}
+		$claim = self::vwv_privacy_claim( $context, $page, $maximum[0] ?? 0 );
+		if ( is_wp_error( $claim ) ) {
+			return $claim;
+		}
+		$run    = $claim['run'];
+		$actual = $claim['page'];
+		$export = 'export' === $context['mode'];
+		$result = null;
+		try {
+			$replay = null !== $run['receipt'] && $actual === $run['receipt']['page'];
+			$batch  = $replay ? $run['receipt'] : $run['pending'];
+			if ( null === $batch ) {
+				$ids = self::vwv_privacy_ids( $run['cursor'], $run['high'] );
+				if ( is_wp_error( $ids ) ) {
+					return $ids;
+				}
+				$batch          = array(
+					'page'    => $actual,
+					'ids'     => $ids,
+					'done'    => count( $ids ) < 100,
+					'hashes'  => array(),
+					'removed' => array(),
+					'changed' => false,
+				);
+				$run['pending'] = $batch;
+				$prepared       = self::vwv_privacy_commit( $claim['lease'], $run );
+				if ( is_wp_error( $prepared ) ) {
+					return $prepared;
+				}
+			}
+			$data = array();
+			foreach ( $batch['ids'] as $id ) {
+				if ( ! $export && ! get_post( $id ) ) {
+					continue;
+				}
+				$event = self::vwv_privacy_event( $id );
+				if ( is_wp_error( $event ) ) {
+					return $event;
+				}
+				if ( $export ) {
+					if ( $replay && ( ! isset( $batch['hashes'][ $id ] ) || ! hash_equals( $batch['hashes'][ $id ], $event['hash'] ) ) ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+					$batch['hashes'][ $id ] = $event['hash'];
+					$item                   = self::vwv_privacy_item( $id, $event['row'], $context['subject'] );
+					if ( null !== $item ) {
+						// Core preserves string keys, so a retried page cannot append fields.
+						$data[ 'vwv-events:' . $item['item_id'] ] = $item;
+					}
+				} elseif ( 'erase' === $context['mode'] ) {
+					$erased = self::vwv_privacy_erase_event( $id, $event, $context['subject'] );
+					if ( is_wp_error( $erased ) ) {
+						return $erased;
+					}
+					$batch['changed'] = $batch['changed'] || $erased;
+				} elseif ( ! $replay && $event['row']['time'] < $run['cutoff'] ) {
+					$deleted = wp_delete_post( $id, true );
+					if ( ! $deleted || (int) $deleted->ID !== $id || 'vwv_event' !== $deleted->post_type || get_post( $id ) ) {
+						return self::vwv_error( 'privacy_retry' );
+					}
+					$batch['removed'][] = $id;
+				}
+				if ( ! $export && ! $replay ) {
+					$run['pending'] = $batch;
+					$progress       = self::vwv_privacy_commit( $claim['lease'], $run );
+					if ( is_wp_error( $progress ) ) {
+						return $progress;
+					}
+				}
+			}
+			if ( $export ) {
+				foreach ( $batch['hashes'] as $id => $hash ) {
+					$check = self::vwv_privacy_event( $id );
+					if ( is_wp_error( $check ) || ! hash_equals( $hash, $check['hash'] ) ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+				}
+			}
+			$run['receipt'] = $batch;
+			$run['pending'] = null;
+			$run['page']    = $actual;
+			$run['cursor']  = $batch['ids'] ? max( $batch['ids'] ) : $run['cursor'];
+			$run['done']    = $batch['done'];
+			$complete       = self::vwv_privacy_commit( $claim['lease'], $run );
+			if ( is_wp_error( $complete ) ) {
+				return $complete;
+			}
+			if ( $export ) {
+				$result = array(
+					'data' => $data,
+					'done' => $batch['done'],
+				);
+			} elseif ( 'erase' === $context['mode'] ) {
+				$result = array(
+					'items_removed'  => $batch['changed'],
+					'items_retained' => false,
+					'messages'       => array(),
+					'done'           => $batch['done'],
+				);
+			} else {
+				$result = array(
+					'removed' => $batch['removed'],
+					'more'    => ! $batch['done'],
+				);
+			}
+		} finally {
+			$released = self::vwv_privacy_commit( $claim['lease'], null, true );
+			if ( is_wp_error( $released ) ) {
+				return self::vwv_error( 'privacy_uncertain' );
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Shows an authorized operator the current uncertain-work recovery boundary.
+	 *
+	 * @since 1.0.0
+	 * @return array|WP_Error Safe lease identity and exact current Admission revision.
+	 */
+	public static function vwv_privacy_status() {
+		if ( ! current_user_can( 'manage_vwv' ) ) {
+			return self::vwv_error( 'privacy_permission' );
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$work = self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) ) {
+			return $work;
+		}
+		$lease = $work['lease'];
+		$runs  = array();
+		foreach ( $work['runs'] as $id => $run ) {
+			$runs[] = array(
+				'id'   => $id,
+				'mode' => $run['mode'],
+				'page' => $run['page'],
+				'done' => $run['done'],
+			);
+		}
+		return array(
+			'revision'                          => $state['revision'],
+			'lease'                             => null === $lease ? null : array(
+				'id'      => $lease['id'],
+				'started' => $lease['started'],
+				'mode'    => $work['runs'][ $lease['run'] ]['mode'],
+			),
+			'requires_stopped_worker_review'    => null !== $lease,
+			'runs'                              => $runs,
+			'full_core_export_restart_required' => true,
+		);
+	}
+
+	/**
+	 * Discards one reviewed cursor without touching core or unrelated exporter data.
+	 *
+	 * Main must restart a complete core export from exporter one after this action.
+	 * Removing a cursor alone does not reset WordPress export accumulation.
+	 *
+	 * @since 1.0.0
+	 * @param string $run Opaque run ID returned by status.
+	 * @param int    $revision Exact reviewed Admission revision.
+	 * @param string $nonce Current operator nonce for vwv-privacy-restart-{run}.
+	 * @return array|WP_Error Restart receipt, or unauthorized/stale/busy error.
+	 */
+	public static function vwv_privacy_restart( string $run, int $revision, string $nonce ) {
+		if ( ! current_user_can( 'manage_vwv' ) || ! preg_match( '/^[a-f0-9]{64}$/D', $run ) || ! wp_verify_nonce( $nonce, 'vwv-privacy-restart-' . $run ) ) {
+			return self::vwv_error( 'privacy_permission' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $run, $revision ) {
+				$work = self::vwv_privacy_work( $state );
+				if ( is_wp_error( $work ) ) {
+					return $work;
+				}
+				if ( $state['revision'] !== $revision || ! isset( $work['runs'][ $run ] ) ) {
+					return self::vwv_error( 'privacy_stale' );
+				}
+				if ( null !== $work['lease'] ) {
+					return self::vwv_error( 'privacy_busy' );
+				}
+				unset( $work['runs'][ $run ] );
+				++$work['epoch'];
+				$state['reports']['privacy_work'] = $work;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : array(
+			'restarted'                         => true,
+			'revision'                          => $result['revision'],
+			'full_core_export_restart_required' => true,
+		);
+	}
+
+	/**
+	 * Releases an exact uncertain claim only after an operator verifies worker exit.
+	 *
+	 * This does not prove worker exit. Main must establish that fact before invoking
+	 * this API; elapsed time alone is insufficient. Prepared fixed IDs remain intact.
+	 *
+	 * @since 1.0.0
+	 * @param string $lease Exact reviewed lease ID from status.
+	 * @param int    $revision Exact reviewed Admission revision.
+	 * @param string $nonce Current operator nonce for vwv-privacy-recover-{lease}.
+	 * @return array|WP_Error Accepted safe status, or stale/unauthorized recovery.
+	 */
+	public static function vwv_privacy_recover( string $lease, int $revision, string $nonce ) {
+		if ( ! current_user_can( 'manage_vwv' ) || ! preg_match( '/^[a-f0-9]{64}$/D', $lease ) || ! wp_verify_nonce( $nonce, 'vwv-privacy-recover-' . $lease ) ) {
+			return self::vwv_error( 'privacy_permission' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $lease, $revision ) {
+				$work = self::vwv_privacy_work( $state );
+				if ( is_wp_error( $work ) ) {
+					return $work;
+				}
+				if ( $state['revision'] !== $revision || null === $work['lease'] || ! hash_equals( $work['lease']['id'], $lease ) ) {
+					return self::vwv_error( 'privacy_stale' );
+				}
+				$work['lease'] = null;
+				++$work['epoch'];
+				$state['reports']['privacy_work'] = $work;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : array(
+			'recovered' => true,
+			'revision'  => $result['revision'],
+		);
+	}
+
+	/**
+	 * Deletes one bounded keyset batch of expired owned event posts only.
 	 *
 	 * @since 1.0.0
 	 * @param int|null $now Optional. Trusted maintenance time, default current time.
-	 * @return array|WP_Error Actual removed IDs and whether another due batch may remain.
+	 * @return array|WP_Error Actual removed IDs and whether another scan batch remains.
 	 */
 	public static function vwv_retention( $now = null ) {
 		$now  = $now ?? time();
@@ -926,38 +1619,17 @@ final class VWV_Reports {
 				'more'    => false,
 			);
 		}
-		$cutoff  = $now - $days * DAY_IN_SECONDS;
-		$query   = new WP_Query(
+		$key = hash_hmac( 'sha256', 'retention:' . $days, wp_salt( 'auth' ) );
+		return self::vwv_privacy_execute(
 			array(
-				'post_type'      => 'vwv_event',
-				'post_status'    => 'private',
-				'fields'         => 'ids',
-				'posts_per_page' => 100,
-				'orderby'        => 'ID',
-				'order'          => 'ASC',
-				'no_found_rows'  => true,
-				'date_query'     => array(
-					array(
-						'column'    => 'post_date_gmt',
-						'before'    => gmdate( 'Y-m-d H:i:s', $cutoff ),
-						'inclusive' => false,
-					),
-				),
-			)
-		);
-		$removed = array();
-		foreach ( $query->posts as $id ) {
-			$row = self::vwv_row( $id );
-			if ( is_wp_error( $row ) || $row['time'] >= $cutoff ) {
-				continue;
-			}
-			if ( wp_delete_post( $id, true ) ) {
-				$removed[] = $id;
-			}
-		}
-		return array(
-			'removed' => $removed,
-			'more'    => 100 === count( $query->posts ),
+				'key'     => $key,
+				'binding' => $key,
+				'subject' => 0,
+				'mode'    => 'retention',
+				'days'    => $days,
+				'cutoff'  => max( 0, $now - $days * DAY_IN_SECONDS ),
+			),
+			0
 		);
 	}
 
@@ -992,124 +1664,28 @@ final class VWV_Reports {
 	}
 
 	/**
-	 * Exports only events associated with the exact confirmed current user email.
+	 * Exports scoped activity through native one-based, retry-safe privacy pages.
 	 *
 	 * @since 1.0.0
-	 * @param string $email Confirmed subject email supplied by WordPress privacy workflow.
-	 * @param int    $page Optional. Positive stable scan page. Default 1.
-	 * @return array WordPress data/done exporter response.
+	 * @param string $email Subject email supplied by the trusted privacy workflow.
+	 * @param int    $page Optional. One-based scan page. Default 1.
+	 * @return array|WP_Error Native data/done response, or explicit restart/error.
 	 */
 	public static function vwv_export_personal( $email, $page = 1 ) {
-		$result = array(
-			'data' => array(),
-			'done' => true,
-		);
-		if ( ! is_string( $email ) || ! is_email( $email ) || ! is_int( $page ) || $page < 1 ) {
-			return $result;
-		}
-		$user = get_user_by( 'email', $email );
-		if ( ! $user ) {
-			return $result;
-		}
-		$ids = self::vwv_ids( $page, 100 );
-		foreach ( $ids as $id ) {
-			$row = self::vwv_row( $id );
-			if ( is_wp_error( $row ) || ( (int) $user->ID !== $row['actor'] && (int) $user->ID !== $row['recipient'] ) ) {
-				continue;
-			}
-			$data = array();
-			foreach ( array( 'time', 'file', 'version', 'outcome', 'reason', 'bytes', 'method', 'delivery' ) as $key ) {
-				$data[] = array(
-					'name'  => $key,
-					'value' => 'time' === $key ? gmdate( 'Y-m-d\TH:i:s\Z', $row[ $key ] ) : (string) $row[ $key ],
-				);
-			}
-			if ( $row['actor'] === (int) $user->ID ) {
-				foreach ( array( 'ip', 'browser', 'referrer' ) as $key ) {
-					$data[] = array(
-						'name'  => $key,
-						'value' => $row[ $key ],
-					);
-				}
-			}
-			$result['data'][] = array(
-				'group_id'    => 'vwv-activity',
-				'group_label' => __( 'Protected file activity', 'vaultweave' ),
-				'item_id'     => 'vwv-event-' . $id,
-				'data'        => $data,
-			);
-		}
-		$result['done'] = count( $ids ) < 100;
-		return $result;
+		$context = self::vwv_privacy_context( 'export', $email, $page );
+		return is_wp_error( $context ) ? $context : self::vwv_privacy_execute( $context, $page );
 	}
 
 	/**
-	 * Anonymizes only the confirmed subject's event identifiers in stable pages.
+	 * Anonymizes exact subject identifiers without deleting quota or activity facts.
 	 *
 	 * @since 1.0.0
-	 * @param string $email Confirmed subject email supplied by WordPress privacy workflow.
-	 * @param int    $page Optional. Positive stable scan page. Default 1.
-	 * @return array WordPress items_removed/items_retained/messages/done response.
+	 * @param string $email Subject email supplied by the trusted privacy workflow.
+	 * @param int    $page Optional. One-based scan page. Default 1.
+	 * @return array|WP_Error Native eraser response, or explicit retry/error.
 	 */
 	public static function vwv_erase_personal( $email, $page = 1 ) {
-		$result = array(
-			'items_removed'  => false,
-			'items_retained' => false,
-			'messages'       => array(),
-			'done'           => true,
-		);
-		if ( ! is_string( $email ) || ! is_email( $email ) || ! is_int( $page ) || $page < 1 ) {
-			return $result;
-		}
-		$user = get_user_by( 'email', $email );
-		if ( ! $user ) {
-			return $result;
-		}
-		$ids = self::vwv_ids( $page, 100 );
-		foreach ( $ids as $id ) {
-			$data = get_post_meta( $id, '_vwv_event', true );
-			if ( ! is_array( $data ) ) {
-				continue;
-			}
-			$next            = $data;
-			$actor_match     = ( $data['actor'] ?? null ) === (int) $user->ID;
-			$recipient_match = ( $data['recipient'] ?? null ) === (int) $user->ID;
-			$author_match    = (int) get_post_field( 'post_author', $id ) === (int) $user->ID;
-			if ( $actor_match ) {
-				$next['actor'] = 0;
-				foreach ( array( 'ip', 'browser', 'referrer', 'request_id' ) as $key ) {
-					unset( $next[ $key ] );
-				}
-			}
-			if ( $recipient_match ) {
-				$next['recipient'] = 0;
-			}
-			if ( $actor_match || $recipient_match ) {
-				$next['link'] = 0;
-			}
-			if ( $next === $data && ! $author_match ) {
-				continue;
-			}
-			$saved = $next === $data || update_post_meta( $id, '_vwv_event', wp_slash( $next ), $data );
-			if ( $saved && $author_match ) {
-				$author = wp_update_post(
-					array(
-						'ID'          => $id,
-						'post_author' => 0,
-					),
-					true
-				);
-				if ( is_wp_error( $author ) ) {
-					$saved = false;
-				}
-			}
-			$result['items_removed']  = $result['items_removed'] || (bool) $saved;
-			$result['items_retained'] = $result['items_retained'] || ! $saved;
-		}
-		if ( $result['items_retained'] ) {
-			$result['messages'][] = __( 'Some activity identifiers changed concurrently or could not be erased. Retry this privacy request.', 'vaultweave' );
-		}
-		$result['done'] = count( $ids ) < 100;
-		return $result;
+		$context = self::vwv_privacy_context( 'erase', $email, $page );
+		return is_wp_error( $context ) ? $context : self::vwv_privacy_execute( $context, $page );
 	}
 }

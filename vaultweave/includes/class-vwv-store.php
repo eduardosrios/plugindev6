@@ -118,6 +118,40 @@ final class VWV_Store {
 	}
 
 	/**
+	 * Updates one existing owned metadata value without implicit row creation.
+	 *
+	 * WordPress may otherwise add a missing key despite a previous-value check.
+	 * The request-local guard applies only to this exact object and key. Initial
+	 * creation remains an explicit, separately authorized add operation.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id Existing post ID.
+	 * @param string $key Plugin-owned private metadata key.
+	 * @param array  $next Complete next value.
+	 * @param array  $previous Exact nonempty prior value.
+	 * @return bool Whether the exact existing value was updated.
+	 */
+	public static function vwv_compare_metadata( $id, $key, array $next, array $previous ) {
+		if ( ! is_int( $id ) || $id < 1 || ! is_string( $key ) || ! preg_match( '/^_vwv_[a-z_]{1,64}$/D', $key ) || ! $previous ) {
+			return false;
+		}
+		wp_cache_delete( $id, 'post_meta' );
+		$rows = get_post_meta( $id, $key, false );
+		if ( 1 !== count( $rows ) || $rows[0] !== $previous ) {
+			return false;
+		}
+		$guard = static function ( $check, $object_id, $name ) use ( $id, $key ) {
+			return $id === $object_id && $key === $name ? false : $check;
+		};
+		add_filter( 'add_post_metadata', $guard, PHP_INT_MAX, 3 );
+		try {
+			return true === update_metadata( 'post', $id, $key, wp_slash( $next ), $previous );
+		} finally {
+			remove_filter( 'add_post_metadata', $guard, PHP_INT_MAX );
+		}
+	}
+
+	/**
 	 * Returns an internal file record, never a public view model.
 	 *
 	 * @since 1.0.0
@@ -196,7 +230,7 @@ final class VWV_Store {
 				return new WP_Error( 'vwv_record_field', __( 'The file field cannot be changed here.', 'vaultweave' ) );
 			}
 			$next = array_merge( $previous, $patch );
-			if ( $previous === $next || true === update_metadata( 'post', $id, '_vwv_record', wp_slash( $next ), $previous ) ) {
+			if ( $previous === $next || self::vwv_compare_metadata( $id, '_vwv_record', $next, $previous ) ) {
 				return self::vwv_record( $id );
 			}
 		}
@@ -303,6 +337,7 @@ final class VWV_Store {
 			update_post_meta( $id, '_vwv_job', wp_slash( $job ) );
 			return is_wp_error( $accepted ) ? $accepted : (int) $accepted['jobs'][ $key ];
 		}
+		wp_schedule_single_event( time() + 1, 'vwv_job_wake', array( $id ) );
 		return $id;
 	}
 
@@ -358,9 +393,7 @@ final class VWV_Store {
 			update_option( 'vwv_system_id', $id, false );
 		}
 		add_option( 'vwv_settings', self::vwv_settings(), '', false );
-		if ( ! wp_next_scheduled( 'vwv_maintenance' ) ) {
-			wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', 'vwv_maintenance' );
-		}
+		VWV_Maintenance::vwv_schedule();
 	}
 
 	/**
@@ -371,5 +404,7 @@ final class VWV_Store {
 	 */
 	public static function vwv_deactivate() {
 		wp_clear_scheduled_hook( 'vwv_maintenance' );
+		wp_clear_scheduled_hook( 'vwv_jobs_tick' );
+		wp_unschedule_hook( 'vwv_job_wake' );
 	}
 }

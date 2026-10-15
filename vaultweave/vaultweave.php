@@ -34,11 +34,17 @@ require_once VWV_PATH . 'includes/class-vwv-documents.php';
 require_once VWV_PATH . 'includes/class-vwv-library.php';
 require_once VWV_PATH . 'includes/class-vwv-workflows.php';
 require_once VWV_PATH . 'includes/class-vwv-reports.php';
+require_once VWV_PATH . 'includes/class-vwv-jobs.php';
+require_once VWV_PATH . 'includes/class-vwv-notifications.php';
+require_once VWV_PATH . 'includes/class-vwv-maintenance.php';
 require_once VWV_PATH . 'includes/class-vwv-actions.php';
 require_once VWV_PATH . 'includes/class-vwv-admin.php';
 
 VWV_Actions::vwv_register();
 VWV_Reports::vwv_register();
+VWV_Jobs::vwv_register();
+VWV_Notifications::vwv_register();
+VWV_Maintenance::vwv_register();
 VWV_Integrations::vwv_register();
 VWV_Library::vwv_register();
 VWV_Admin::vwv_register();
