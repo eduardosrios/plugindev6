@@ -198,16 +198,19 @@ final class VWV_Actions {
 	 */
 	public static function vwv_handle() {
 		$operation  = sanitize_key( self::vwv_text( 'vwv_operation' ) );
-		$json       = 'revoke_link' === $operation && 'json' === self::vwv_text( 'vwv_response' );
-		$operations = array( 'upload', 'save_file', 'save_policy', 'issue_link', 'revoke_link', 'save_settings', 'integrity', 'rebuild_index', 'boundary_check', 'export_settings', 'import_settings', 'export_report' );
+		$json       = in_array( $operation, array( 'revoke_link', 'enable_entitlement' ), true ) && 'json' === self::vwv_text( 'vwv_response' );
+		$operations = array( 'upload', 'save_file', 'save_policy', 'issue_link', 'revoke_link', 'save_settings', 'integrity', 'rebuild_index', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement', 'assign_entitlement', 'unassign_entitlement' );
 		if ( ! is_user_logged_in() || ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'manage_own_vwv' ) && ! current_user_can( 'upload_vwv' ) ) || ! in_array( $operation, $operations, true ) || ! wp_verify_nonce( self::vwv_text( '_wpnonce' ), 'vwv_' . $operation ) ) {
 			if ( $json ) {
 				wp_send_json_error( array( 'message' => __( 'The operation was not authorized. Reload the form and try again.', 'vaultweave' ) ), 403 );
 			}
 			wp_die( esc_html__( 'The operation was not authorized. Reload the form and try again.', 'vaultweave' ), '', array( 'response' => 403 ) );
 		}
-		$global = array( 'save_settings', 'boundary_check', 'export_settings', 'import_settings', 'export_report' );
+		$global = array( 'save_settings', 'boundary_check', 'export_settings', 'import_settings', 'export_report', 'enable_entitlement' );
 		if ( in_array( $operation, $global, true ) && ! current_user_can( 'manage_vwv' ) ) {
+			if ( $json ) {
+				wp_send_json_error( array( 'message' => __( 'You cannot configure VaultWeave.', 'vaultweave' ) ), 403 );
+			}
 			wp_die( esc_html__( 'You cannot configure VaultWeave.', 'vaultweave' ), '', array( 'response' => 403 ) );
 		}
 		$id     = self::vwv_integer( '' === self::vwv_text( 'vwv_id' ) ? '0' : self::vwv_text( 'vwv_id' ) );
@@ -216,7 +219,8 @@ final class VWV_Actions {
 			if ( is_wp_error( $result ) ) {
 				wp_send_json_error( array( 'message' => $result->get_error_message() ), 'vwv_forbidden' === $result->get_error_code() ? 403 : 400 );
 			}
-			wp_send_json_success( array( 'message' => __( 'The private link was revoked.', 'vaultweave' ) ), 200 );
+			$message = 'enable_entitlement' === $operation ? __( 'The connection setting was saved.', 'vaultweave' ) : __( 'The private link was revoked.', 'vaultweave' );
+			wp_send_json_success( array( 'message' => $message ), 200 );
 		}
 		$feedback = array(
 			'type'    => 'success',
@@ -316,6 +320,31 @@ final class VWV_Actions {
 				return VWV_Delivery::vwv_issue( $id, $constraints );
 			case 'revoke_link':
 				return VWV_Delivery::vwv_revoke( $id );
+			case 'enable_entitlement':
+				$enabled = self::vwv_text( 'vwv_enabled' );
+				if ( ! in_array( $enabled, array( '0', '1' ), true ) ) {
+					return new WP_Error( 'vwv_switch', __( 'Choose an on or off value.', 'vaultweave' ) );
+				}
+				return VWV_Entitlements::vwv_enable( sanitize_key( self::vwv_text( 'vwv_adapter' ) ), '1' === $enabled );
+			case 'assign_entitlement':
+			case 'unassign_entitlement':
+				$files = '' === self::vwv_text( 'vwv_files' ) ? array( $id ) : self::vwv_ids( self::vwv_text( 'vwv_files' ), 100 );
+				if ( is_wp_error( $files ) ) {
+					return $files;
+				}
+				$adapter = sanitize_key( self::vwv_text( 'vwv_adapter' ) );
+				if ( 'unassign_entitlement' === $operation ) {
+					return VWV_Entitlements::vwv_unassign( $files, $adapter );
+				}
+				$resources = self::vwv_ids( self::vwv_text( 'vwv_resources' ), 50 );
+				return is_wp_error( $resources ) ? $resources : VWV_Entitlements::vwv_assign(
+					$files,
+					$adapter,
+					array(
+						'ids'   => $resources,
+						'match' => self::vwv_text( 'vwv_match' ),
+					)
+				);
 			case 'save_settings':
 				$input = filter_input( INPUT_POST, 'vwv_settings', FILTER_UNSAFE_RAW, FILTER_REQUIRE_ARRAY );
 				$patch = is_array( $input ) ? self::vwv_settings_patch( $input ) : new WP_Error( 'vwv_settings_input', __( 'The submitted settings are invalid.', 'vaultweave' ) );
@@ -363,6 +392,30 @@ final class VWV_Actions {
 				exit;
 		}
 		return new WP_Error( 'vwv_operation', __( 'The operation is unavailable.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Parses a bounded explicit list without numeric coercion or zero IDs.
+	 *
+	 * @since 1.0.0
+	 * @param string $text Comma-separated native browser text.
+	 * @param int    $maximum Maximum selected item count.
+	 * @return int[]|WP_Error Strict positive identifiers.
+	 */
+	public static function vwv_ids( $text, $maximum ) {
+		$values = array_map( 'trim', explode( ',', $text ) );
+		if ( count( $values ) > $maximum ) {
+			return new WP_Error( 'vwv_selection', __( 'Select fewer items for this operation.', 'vaultweave' ) );
+		}
+		$ids = array();
+		foreach ( $values as $value ) {
+			$value = self::vwv_integer( $value );
+			if ( is_wp_error( $value ) || $value < 1 ) {
+				return new WP_Error( 'vwv_selection', __( 'Choose positive comma-separated identifiers.', 'vaultweave' ) );
+			}
+			$ids[] = $value;
+		}
+		return array_values( array_unique( $ids ) );
 	}
 
 	/**

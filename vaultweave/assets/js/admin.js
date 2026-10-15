@@ -88,6 +88,51 @@
         });
     }
 
+    function saveConnection(form) {
+        var input = form.querySelector('[data-vwv-connection]');
+        var status = form.querySelector('.vwv-form-status');
+        var label = form.querySelector('[data-vwv-connection-state]');
+        var data = new window.FormData(form);
+        var desired = input.checked;
+        data.set('vwv_response', 'json');
+        form.setAttribute('data-vwv-submitting', '1');
+        form.setAttribute('aria-busy', 'true');
+        input.disabled = true;
+        Array.prototype.forEach.call(form.querySelectorAll('[type="submit"]'), function (button) { button.disabled = true; });
+        status.setAttribute('role', 'status');
+        status.textContent = settings.submitting;
+        window.fetch(form.getAttribute('action'), {method: 'POST', body: data, credentials: 'same-origin', headers: {Accept: 'application/json'}}).then(function (response) {
+            return response.json().then(function (payload) {
+                var failure;
+                if (!response.ok || !payload || payload.success !== true) {
+                    failure = new Error(settings.connectionFailed);
+                    if (payload && payload.data && typeof payload.data.message === 'string') { failure.vwvMessage = payload.data.message; }
+                    throw failure;
+                }
+                input.setAttribute('aria-checked', desired ? 'true' : 'false');
+                label.textContent = desired ? settings.on : settings.off;
+                status.textContent = payload.data.message;
+            });
+        }).catch(function (error) {
+            status.setAttribute('role', 'alert');
+            status.textContent = error && error.vwvMessage ? error.vwvMessage : settings.connectionFailed;
+        }).then(function () {
+            form.removeAttribute('data-vwv-submitting');
+            form.setAttribute('aria-busy', 'false');
+            input.disabled = false;
+            Array.prototype.forEach.call(form.querySelectorAll('[type="submit"]'), function (button) { button.disabled = false; });
+        });
+    }
+
+    Array.prototype.forEach.call(root.querySelectorAll('[data-vwv-connection]'), function (input) {
+        input.addEventListener('change', function () {
+            input.setAttribute('aria-checked', input.checked ? 'true' : 'false');
+            if (typeof window.fetch === 'function' && typeof input.form.requestSubmit === 'function') {
+                input.form.requestSubmit();
+            }
+        });
+    });
+
     Array.prototype.forEach.call(root.querySelectorAll('[data-vwv-tabs]'), function (group) {
         var list = group.querySelector('.vwv-tab-list');
         var tabs = group.querySelectorAll('[data-vwv-tab]');
@@ -135,6 +180,11 @@
             var extra;
             if (form.getAttribute('data-vwv-submitting') === '1') {
                 event.preventDefault();
+                return;
+            }
+            if (operation === 'enable_entitlement' && typeof window.fetch === 'function') {
+                event.preventDefault();
+                saveConnection(form);
                 return;
             }
             if (button && button.hasAttribute('data-vwv-confirm') && form.getAttribute('data-vwv-confirmed') !== '1') {

@@ -121,11 +121,12 @@ final class VWV_Admin {
 			'vwv-admin',
 			'vwvAdmin',
 			array(
-				'submitting' => __( 'Submitting…', 'vaultweave' ),
-				'download'   => __( 'Download requested.', 'vaultweave' ),
-				'on'         => __( 'On', 'vaultweave' ),
-				'off'        => __( 'Off', 'vaultweave' ),
-				'failed'     => __( 'The link could not be revoked. Try again.', 'vaultweave' ),
+				'submitting'       => __( 'Submitting…', 'vaultweave' ),
+				'download'         => __( 'Download requested.', 'vaultweave' ),
+				'on'               => __( 'On', 'vaultweave' ),
+				'off'              => __( 'Off', 'vaultweave' ),
+				'failed'           => __( 'The link could not be revoked. Try again.', 'vaultweave' ),
+				'connectionFailed' => __( 'The connection setting could not be saved. Reload to confirm its current value before trying again.', 'vaultweave' ),
 			)
 		);
 	}
@@ -516,6 +517,7 @@ final class VWV_Admin {
 		self::vwv_field( 'vwv_policy[delivery_rate]', __( 'Delivery speed (bytes/second)', 'vaultweave' ), $policy['delivery_rate'], 'number', __( 'Zero means unlimited. The strictest inherited limit applies.', 'vaultweave' ) );
 		self::vwv_submit( __( 'Save access rules', 'vaultweave' ) );
 		echo '</section>';
+		do_action( 'vwv_admin_file_integrations', $id );
 	}
 
 	/**

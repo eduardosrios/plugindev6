@@ -759,6 +759,11 @@ final class VWV_Policy {
 				return self::vwv_deny( 'address' );
 			}
 			if ( $metadata ) {
+				foreach ( $policy['entitlements'] as $rule ) {
+					if ( ! is_callable( array( 'VWV_Integrations', 'vwv_entitled' ) ) || true !== VWV_Integrations::vwv_entitled( $rule['adapter'], $user_id, $id, $rule['rule'] ) ) {
+						return self::vwv_deny( 'entitlement' );
+					}
+				}
 				continue;
 			}
 			if ( $policy['referrers'] && ! self::vwv_referrer( $claims['referrer'], $policy['referrers'], $policy['allow_empty_referrer'] ) ) {
@@ -788,7 +793,10 @@ final class VWV_Policy {
 				}
 			}
 		}
-		return true;
+		if ( is_callable( array( 'VWV_Integrations', 'vwv_check_assignments' ) ) ) {
+			return VWV_Integrations::vwv_check_assignments( $state, $id, $user_id );
+		}
+		return array_key_exists( 'entitlements', $state ) ? self::vwv_deny( 'entitlement' ) : true;
 	}
 
 	/**

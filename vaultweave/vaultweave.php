@@ -25,6 +25,8 @@ define( 'VWV_URL', plugin_dir_url( __FILE__ ) );
 
 require_once VWV_PATH . 'includes/class-vwv-store.php';
 require_once VWV_PATH . 'includes/class-vwv-admission.php';
+require_once VWV_PATH . 'includes/integrations/class-vwv-entitlements.php';
+require_once VWV_PATH . 'includes/integrations/class-vwv-integrations.php';
 require_once VWV_PATH . 'includes/class-vwv-policy.php';
 require_once VWV_PATH . 'includes/class-vwv-vault.php';
 require_once VWV_PATH . 'includes/class-vwv-delivery.php';
@@ -36,6 +38,7 @@ require_once VWV_PATH . 'includes/class-vwv-admin.php';
 
 VWV_Actions::vwv_register();
 VWV_Reports::vwv_register();
+VWV_Integrations::vwv_register();
 VWV_Admin::vwv_register();
 
 add_action( 'init', array( 'VWV_Store', 'vwv_register' ) );

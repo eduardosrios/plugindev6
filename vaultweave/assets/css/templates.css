@@ -1,0 +1,62 @@
+/* Scoped customer templates and the selected bounded preview region. */
+.vwv-template {
+	box-sizing: border-box;
+	max-width: 100%;
+	margin: 0;
+	border: 1px solid #D8E0ED;
+	border-radius: 4px;
+	background-color: #FFFFFF;
+	color: #17243B;
+	font: 14px/1.5 system-ui, sans-serif;
+	overflow-wrap: break-word;
+}
+.vwv-template h2,
+.vwv-template h3,
+.vwv-template h4 {
+	margin: 0 0 12px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+.vwv-template p,
+.vwv-template ul,
+.vwv-template ol,
+.vwv-template blockquote {
+	margin: 0 0 16px;
+}
+.vwv-template .vwv-template-note {
+	background-color: #FFFFFF;
+	color: #526176;
+	font-size: 13px;
+}
+.vwv-template .vwv-template-lead {
+	font-size: 18px;
+}
+.vwv-template .vwv-template-button {
+	max-width: 100%;
+	box-sizing: border-box;
+	font-weight: 600;
+}
+.vwv-template .vwv-template-button:focus {
+	outline: 2px solid #1047DC;
+	outline-offset: 3px;
+}
+.vwv-template-preview {
+	max-height: 420px;
+	max-width: 100%;
+	padding: 12px;
+	border: 1px solid #D8E0ED;
+	border-radius: 4px;
+	background-color: #F4F7FC;
+	color: #17243B;
+	overflow: auto;
+}
+.vwv-template-preview:focus {
+	outline: 2px solid #1047DC;
+	outline-offset: 2px;
+}
+@media (max-width: 600px) {
+	.vwv-template-preview[role="region"] {
+		max-height: 320px;
+		padding: 8px;
+	}
+}
