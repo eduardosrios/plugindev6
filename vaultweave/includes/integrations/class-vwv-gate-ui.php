@@ -36,7 +36,7 @@ final class VWV_Gate_UI {
 	 * @return void
 	 */
 	public static function vwv_assets(): void {
-		$base = plugin_dir_url( dirname( __DIR__ ) . '/vaultweave.php' );
+		$base = plugin_dir_url( dirname( __DIR__, 2 ) . '/vaultweave.php' );
 		wp_register_script( 'vwv-gates', $base . 'assets/js/gates.js', array(), '1.0.0', true );
 		wp_register_style( 'vwv-gates', $base . 'assets/css/gates.css', array(), '1.0.0' );
 	}
@@ -402,7 +402,7 @@ final class VWV_Gate_UI {
 		$result = $input instanceof WP_Error ? $input : self::vwv_action( $input['operation'], $input['input'], $input['nonce'], $input['revision'] );
 		$url    = add_query_arg(
 			array(
-				'page'            => 'vaultweave-advanced',
+				'page'            => 'vwv-integrations',
 				'vwv_gate_result' => $result instanceof WP_Error ? 'not_applied' : 'observed',
 			),
 			admin_url( 'admin.php' )
@@ -447,7 +447,7 @@ final class VWV_Gate_UI {
 			$warn = $warn || 'off' !== $status['selection']['downloads'] || count( array_diff( $status['selection']['surfaces'], array( 'none' ) ) );
 		}
 		if ( $warn ) {
-			echo '<div class="notice notice-warning"><p>' . esc_html__( 'VaultWeave gate setup needs review. Saved selections do not prove active protection. Review each surface current wiring and provider setup; shared protected-effect adapters and native recovery acceptance may still be unavailable. Cloudflare setup needs actual zone/rule and cache validation. Review Integrations; do not rely on these settings as access permission or verified cache protection.', 'vaultweave' ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vaultweave-advanced' ) ) . '">' . esc_html__( 'Review gate setup', 'vaultweave' ) . '</a></p></div>';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'VaultWeave gate setup needs review. Saved selections do not prove active protection. Review each surface current wiring and provider setup; shared protected-effect adapters and native recovery acceptance may still be unavailable. Cloudflare setup needs actual zone/rule and cache validation. Review Integrations; do not rely on these settings as access permission or verified cache protection.', 'vaultweave' ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Review gate setup', 'vaultweave' ) . '</a></p></div>';
 		}
 	}
 
