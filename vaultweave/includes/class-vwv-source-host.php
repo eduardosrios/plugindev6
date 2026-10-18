@@ -166,6 +166,25 @@ final class VWV_Source_Host {
 	}
 
 	/**
+	 * Recognizes an absent native Media directory without creating a source.
+	 *
+	 * Only one missing child below an existing canonical unlinked parent is
+	 * accepted. Invalid, linked or inaccessible locations remain unavailable.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $path Native uploads directory candidate.
+	 * @return bool Whether the directory is genuinely absent at a canonical path.
+	 */
+	private static function vwv_absent_media_directory( $path ) {
+		if ( ! is_string( $path ) || '' === $path || strlen( $path ) > 4096 || str_contains( $path, '://' ) || preg_match( '/[\x00-\x1f\x7f]/', $path ) || file_exists( $path ) || is_link( $path ) ) {
+			return false;
+		}
+		$path   = untrailingslashit( wp_normalize_path( $path ) );
+		$parent = self::vwv_directory( dirname( $path ) );
+		return ! is_wp_error( $parent ) && $path === $parent . '/' . basename( $path );
+	}
+
+	/**
 	 * Requires a bounded native directory URL without alternate origin or query.
 	 *
 	 * @since 1.0.0
@@ -236,6 +255,10 @@ final class VWV_Source_Host {
 			}
 			$directory = self::vwv_directory( $root['root'] ?? null );
 			$url       = self::vwv_url( $root['base_url'] ?? null );
+			if ( 'media' === $selector && is_wp_error( $directory ) && ! is_wp_error( $url ) && self::vwv_absent_media_directory( $root['root'] ?? null ) ) {
+				unset( $roots[ $selector ] );
+				continue;
+			}
 			if ( is_wp_error( $directory ) || is_wp_error( $url ) || isset( $seen[ strtolower( $directory ) ] ) || isset( $seen[ $url ] ) ) {
 				return self::vwv_error( 'definition' );
 			}
