@@ -887,7 +887,7 @@ final class VWV_Remote {
 	 */
 	public static function vwv_render_warnings(): void {
 		foreach ( self::vwv_warnings() as $warning ) {
-			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $warning['message'] ) . '</p><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $warning['message'] ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 			self::vwv_form_identity( $warning['provider'], $warning['revision'] );
 			echo '<button class="button" type="submit" name="command" value="dismiss">' . esc_html__( 'Dismiss this configuration warning', 'vaultweave' ) . '</button></form></div>';
 		}

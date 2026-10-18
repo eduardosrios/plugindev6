@@ -512,16 +512,16 @@ final class VWV_Audience_UI {
 		}
 		$read = VWV_Audience_Runtime::vwv_read();
 		if ( is_wp_error( $read ) ) {
-			echo '<div class="notice notice-warning"><p>' . esc_html__( 'Audience and social setup is unavailable. Reload Integrations and review its configuration before enabling a connection.', 'vaultweave' ) . '</p></div>';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'Audience and social setup is unavailable. Reload Integrations and review its configuration before enabling a connection.', 'vaultweave' ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p></div>';
 			return;
 		}
 		foreach ( $read['warnings'] as $warning ) {
-			echo '<div class="notice notice-warning"><p>' . esc_html( $warning ) . '</p></div>';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $warning ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p></div>';
 		}
 		foreach ( $read['providers'] as $providers ) {
 			foreach ( $providers as $provider => $row ) {
 				if ( $row['enabled'] ) {
-					echo '<div class="notice notice-warning"><p>' . esc_html( self::vwv_name( $provider ) ) . ': ' . esc_html__( 'Live account, callback and permission validation is required before relying on this enabled connection. Missing setup cannot grant access.', 'vaultweave' ) . '</p></div>';
+					echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( self::vwv_name( $provider ) ) . ': ' . esc_html__( 'Live account, callback and permission validation is required before relying on this enabled connection. Missing setup cannot grant access.', 'vaultweave' ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p></div>';
 				}
 			}
 		}
