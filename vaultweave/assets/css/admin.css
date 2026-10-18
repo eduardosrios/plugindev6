@@ -132,6 +132,7 @@
 .vwv-admin .vwv-prose li { margin-bottom: 10px; }
 .vwv-admin .vwv-modal-backdrop { position: fixed; z-index: 100100; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; color: #17243b; background: rgba(23, 36, 59, 0.65); }
 .vwv-admin .vwv-modal { width: 520px; max-width: 100%; max-height: 90vh; overflow-y: auto; border-radius: 4px; color: #17243b; background: #fff; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2); animation: vwv-modal-enter 120ms ease-out; }
+.vwv-admin .vwv-modal-backdrop[data-vwv-closing] .vwv-modal { animation: vwv-modal-exit 120ms ease-in forwards; }
 .vwv-admin .vwv-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; color: #fff; background: #1047dc; }
 .vwv-admin .vwv-modal-header h2 { margin: 0; color: #fff; background-color: #1047dc; font-size: 20px; }
 .vwv-admin .vwv-modal-close { min-height: 40px; padding: 6px 10px; border: 1px solid #fff; border-radius: 3px; color: #fff; background: #1047dc; font: inherit; cursor: pointer; }
@@ -140,7 +141,8 @@
 .vwv-admin .vwv-modal [data-state="error"] { color: #a22020; background-color: #fff; }
 .vwv-admin .vwv-modal-actions { display: flex; justify-content: flex-end; gap: 12px; padding: 0 24px 24px; }
 @keyframes vwv-modal-enter { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: scale(1); } }
-@media (prefers-reduced-motion: reduce) { .vwv-admin .vwv-modal[role="dialog"] { animation: none; } }
+@keyframes vwv-modal-exit { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.98); } }
+@media (prefers-reduced-motion: reduce) { .vwv-admin .vwv-modal[role="dialog"], .vwv-admin .vwv-modal-backdrop[data-vwv-closing] .vwv-modal[role="dialog"] { animation: none; } }
 @media (max-width: 782px) {
   .vwv-admin.wrap { margin-right: 10px; }
   .vwv-admin.wrap .vwv-header { padding: 20px; flex-wrap: wrap; gap: 16px; }

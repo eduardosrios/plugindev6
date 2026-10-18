@@ -203,7 +203,7 @@ final class VWV_Notifications {
 		if ( self::vwv_prepare( $type, $payload, $id ) !== $current || ! VWV_Jobs::vwv_is_executing_identity( $type, $id, $payload ) ) {
 			return self::vwv_error();
 		}
-		if ( true !== wp_mail( $current['recipient'], $subject, $message['body'], array( $message['html'] ? 'Content-Type: text/html; charset=UTF-8' : 'Content-Type: text/plain; charset=UTF-8' ) ) ) {
+		if ( true !== ( $message['html'] ? self::vwv_mail_html( $type, $current, $payload, $id, $subject, $message['body'], $body ) : wp_mail( $current['recipient'], $subject, $message['body'], array( 'Content-Type: text/plain; charset=UTF-8' ) ) ) ) {
 			return self::vwv_error();
 		}
 		if ( 'reader_digest' === $type && ! VWV_Jobs::vwv_is_executing_identity( $type, $id, $payload ) ) {
@@ -545,7 +545,7 @@ final class VWV_Notifications {
 		if ( ! VWV_Jobs::vwv_is_executing_identity( 'reader_notice', $id, $payload ) || self::vwv_prepare_notice( $payload ) !== $fresh ) {
 			return self::vwv_error();
 		}
-		$sent = $message['html'] ? wp_mail( $fresh['recipient'], __( 'Your file notice', 'vaultweave' ), $message['body'], array( 'Content-Type: text/html; charset=UTF-8' ) ) : wp_mail( $fresh['recipient'], __( 'Your file notice', 'vaultweave' ), $body );
+		$sent = $message['html'] ? self::vwv_mail_html( 'reader_notice', $fresh, $payload, $id, __( 'Your file notice', 'vaultweave' ), $message['body'], $body ) : wp_mail( $fresh['recipient'], __( 'Your file notice', 'vaultweave' ), $body );
 		if ( true !== $sent ) {
 			return self::vwv_error();
 		}
@@ -654,7 +654,7 @@ final class VWV_Notifications {
 		if ( ! VWV_Jobs::vwv_is_executing_identity( 'document_review_email', $id, $payload ) || self::vwv_prepare_review( $payload ) !== $prepared ) {
 			return self::vwv_error();
 		}
-		$sent = $message['html'] ? wp_mail( $prepared['recipient'], __( 'Document review due', 'vaultweave' ), $message['body'], array( 'Content-Type: text/html; charset=UTF-8' ) ) : wp_mail( $prepared['recipient'], __( 'Document review due', 'vaultweave' ), $body );
+		$sent = $message['html'] ? self::vwv_mail_html( 'document_review_email', $prepared, $payload, $id, __( 'Document review due', 'vaultweave' ), $message['body'], $body ) : wp_mail( $prepared['recipient'], __( 'Document review due', 'vaultweave' ), $body );
 		if ( true !== $sent ) {
 			return self::vwv_error();
 		}
@@ -692,11 +692,118 @@ final class VWV_Notifications {
 		}
 		if ( strlen( $body ) > 131072 || ! VWV_Jobs::vwv_is_executing_identity( 'form_link_email', $id, $payload ) || VWV_Forms_Runtime::vwv_mail_payload( $payload, $id, true ) !== $current ) {
 			return self::vwv_error(); }
-		$accepted     = true === wp_mail( $current['recipient'], __( 'Your scoped VaultWeave private links', 'vaultweave' ), $message['body'], array( $message['html'] ? 'Content-Type: text/html; charset=UTF-8' : 'Content-Type: text/plain; charset=UTF-8' ) );
+		$accepted     = true === ( $message['html'] ? self::vwv_mail_html( 'form_link_email', $current, $payload, $id, __( 'Your scoped VaultWeave private links', 'vaultweave' ), $message['body'], $body ) : wp_mail( $current['recipient'], __( 'Your scoped VaultWeave private links', 'vaultweave' ), $message['body'], array( 'Content-Type: text/plain; charset=UTF-8' ) ) );
 		$acknowledged = VWV_Forms_Runtime::vwv_mail_ack( $payload, $id, $current, $accepted );
 		if ( $accepted && true !== $acknowledged ) {
 			throw new RuntimeException( 'The accepted form-link transport could not be acknowledged under its exact current job.' ); }
 		return $accepted && true === $acknowledged ? true : self::vwv_error();
+	}
+
+	/**
+	 * Counts active installed WordPress mail hooks without retaining call arguments.
+	 *
+	 * A nested wp_mail call retains its outer mail hook until it returns. Counting
+	 * these core boundaries rejects entry from an already active mail callback.
+	 *
+	 * @since 1.0.0
+	 * @return int Active core mail callback boundaries.
+	 */
+	private static function vwv_mail_depth() {
+		global $wp_current_filter;
+		$hooks = array( 'wp_mail', 'pre_wp_mail', 'wp_mail_from', 'wp_mail_from_name', 'wp_mail_content_type', 'wp_mail_charset', 'wp_mail_embed_args', 'phpmailer_init', 'wp_mail_succeeded', 'wp_mail_failed' );
+		return count( array_intersect( $wp_current_filter, $hooks ) );
+	}
+
+	/**
+	 * Rechecks the unchanged native model at the selected HTML transport boundary.
+	 *
+	 * @since 1.0.0
+	 * @param string $type Exact native notification type.
+	 * @param array  $current Previously validated native mail model.
+	 * @param array  $payload Immutable executing job payload.
+	 * @param int    $id Exact executing job identifier.
+	 * @return bool Whether the same job still owns the same current model.
+	 */
+	private static function vwv_mail_current( $type, array $current, array $payload, $id ) {
+		if ( ! VWV_Jobs::vwv_is_executing_identity( $type, $id, $payload ) ) {
+			return false;
+		}
+		if ( 'reader_notice' === $type ) {
+			$fresh = self::vwv_prepare_notice( $payload );
+		} elseif ( 'document_review_email' === $type ) {
+			$fresh = self::vwv_prepare_review( $payload );
+		} elseif ( 'form_link_email' === $type ) {
+			$fresh = VWV_Forms_Runtime::vwv_mail_payload( $payload, $id, true );
+		} else {
+			$fresh = self::vwv_prepare( $type, $payload, $id );
+		}
+		return $fresh === $current && VWV_Jobs::vwv_is_executing_identity( $type, $id, $payload );
+	}
+
+	/**
+	 * Supplies original plaintext to one selected HTML message through wp_mail.
+	 *
+	 * The installed core hook stack excludes nested mail, including an identical
+	 * message. Other callbacks remain installed and the real result is unchanged.
+	 *
+	 * @throws RuntimeException When the intended message changes before transport.
+	 * @since 1.0.0
+	 * @param string $type Exact native notification type.
+	 * @param array  $current Previously validated native mail model.
+	 * @param array  $payload Immutable executing job payload.
+	 * @param int    $id Exact executing job identifier.
+	 * @param string $subject Original message subject.
+	 * @param string $html Complete selected HTML, including mandatory information.
+	 * @param string $plain Original complete plaintext, including controlled actions.
+	 * @return bool Unchanged wp_mail result, or false before unsafe preparation.
+	 */
+	private static function vwv_mail_html( $type, array $current, array $payload, $id, $subject, $html, $plain ) {
+		global $wp_current_filter;
+		static $active = false;
+		if ( $active || 0 !== self::vwv_mail_depth() || ! is_string( $plain ) || '' === $plain || strlen( $plain ) > 131072 || ! is_string( $html ) || '' === $html || strlen( $html ) > 131072 ) {
+			return false;
+		}
+		$active   = true;
+		$callback = null;
+		try {
+			if ( ! self::vwv_mail_current( $type, $current, $payload, $id ) ) {
+				return false;
+			}
+			$origin   = array_merge( $wp_current_filter, array( 'phpmailer_init' ) );
+			$used     = false;
+			$callback = static function ( $mailer ) use ( $type, $current, $payload, $id, $subject, $html, $plain, $origin, &$used ) {
+				global $wp_current_filter, $phpmailer;
+				if ( $origin !== $wp_current_filter ) {
+					return;
+				}
+				if ( ! $mailer instanceof \PHPMailer\PHPMailer\PHPMailer ) {
+					throw new RuntimeException( 'The selected HTML mailer is unavailable before transport.' );
+				}
+				if ( $used || ! self::vwv_mail_current( $type, $current, $payload, $id ) || $phpmailer !== $mailer ) {
+					throw new RuntimeException( 'The selected HTML job changed before transport.' );
+				}
+				$fields = array_intersect_key(
+					get_object_vars( $mailer ),
+					array(
+						'Subject'     => true,
+						'Body'        => true,
+						'ContentType' => true,
+					)
+				);
+				$to     = $mailer->getToAddresses();
+				if ( 1 !== count( $to ) || $current['recipient'] !== $to[0][0] || ! is_string( $fields['Subject'] ?? null ) || $subject !== $fields['Subject'] || ! is_string( $fields['Body'] ?? null ) || $html !== $fields['Body'] || ! is_string( $fields['ContentType'] ?? null ) || 'text/html' !== $fields['ContentType'] || $mailer->getCcAddresses() || $mailer->getBccAddresses() || $mailer->getAttachments() || ! $mailer->set( 'AltBody', $plain ) ) {
+					throw new RuntimeException( 'The selected HTML message changed before transport.' );
+				}
+				$used = true;
+			};
+			add_action( 'phpmailer_init', $callback, PHP_INT_MAX );
+			return wp_mail( $current['recipient'], $subject, $html, array( 'Content-Type: text/html; charset=UTF-8' ) );
+		} finally {
+			if ( null !== $callback ) {
+				remove_action( 'phpmailer_init', $callback, PHP_INT_MAX );
+			}
+			$active = false;
+		}
 	}
 
 	/**

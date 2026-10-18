@@ -7,6 +7,7 @@
     var pendingButton = null;
     var priorFocus = null;
     var priorOverflow = '';
+    var closeTimer = null;
     var modal;
     var dialog;
     var modalLabels;
@@ -25,10 +26,13 @@
         });
     });
 
-    function closeModal() {
-        if (!modal) {
+    function finishClose() {
+        if (!modal || !modal.hasAttribute('data-vwv-closing')) {
             return;
         }
+        window.clearTimeout(closeTimer);
+        closeTimer = null;
+        modal.removeAttribute('data-vwv-closing');
         modal.hidden = true;
         document.body.style.overflow = priorOverflow;
         if (pendingForm) { pendingForm.removeAttribute('data-vwv-confirmed'); }
@@ -37,6 +41,19 @@
         if (priorFocus && document.contains(priorFocus)) {
             priorFocus.focus();
         }
+        priorFocus = null;
+    }
+
+    function closeModal() {
+        if (!modal || modal.hidden || modal.hasAttribute('data-vwv-closing')) {
+            return;
+        }
+        modal.setAttribute('data-vwv-closing', '1');
+        if (!dialog || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) || window.getComputedStyle(dialog).animationName !== 'vwv-modal-exit') {
+            finishClose();
+            return;
+        }
+        closeTimer = window.setTimeout(finishClose, 200);
     }
 
     function openModal(form, button) {
@@ -46,10 +63,15 @@
         if (!modal || !dialog) {
             return false;
         }
+        window.clearTimeout(closeTimer);
+        closeTimer = null;
+        modal.removeAttribute('data-vwv-closing');
         pendingForm = form;
         pendingButton = button;
-        priorFocus = document.activeElement;
-        priorOverflow = document.body.style.overflow;
+        if (modal.hidden) {
+            priorFocus = document.activeElement;
+            priorOverflow = document.body.style.overflow;
+        }
         modal.querySelector('#vwv-modal-title').textContent = demoRemove ? button.textContent : modalLabels.title;
         modal.querySelector('[data-vwv-modal-confirm]').textContent = demoRemove ? button.textContent : modalLabels.confirm;
         modal.querySelector('[data-vwv-modal-message]').textContent = button.getAttribute('data-vwv-confirm');
@@ -86,7 +108,10 @@
             form.removeAttribute('data-vwv-submitting');
             form.setAttribute('aria-busy', 'false');
             confirm.disabled = false;
-            if (modal.hidden) { openModal(form, button); }
+            if (modal.hidden || modal.hasAttribute('data-vwv-closing') || pendingForm !== form) {
+                openModal(form, button);
+                priorFocus = button;
+            }
             result.textContent = error && typeof error.vwvMessage === 'string' && error.vwvMessage ? error.vwvMessage : settings.failed;
             result.setAttribute('role', 'alert');
             result.setAttribute('data-state', 'error');
@@ -257,11 +282,16 @@
     });
 
     if (modal) {
+        if (dialog) {
+            dialog.addEventListener('animationend', function (event) {
+                if (event.target === dialog && event.animationName === 'vwv-modal-exit') { finishClose(); }
+            });
+        }
         Array.prototype.forEach.call(modal.querySelectorAll('[data-vwv-close]'), function (button) { button.addEventListener('click', closeModal); });
         modal.querySelector('[data-vwv-modal-confirm]').addEventListener('click', function () {
             var form = pendingForm;
             var button = pendingButton;
-            if (!form) { return; }
+            if (!form || modal.hasAttribute('data-vwv-closing')) { return; }
             form.setAttribute('data-vwv-confirmed', '1');
             if (typeof form.requestSubmit === 'function') {
                 form.requestSubmit(button);

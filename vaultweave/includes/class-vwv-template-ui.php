@@ -387,23 +387,26 @@ final class VWV_Template_UI {
 			'method' => true,
 			'action' => true,
 		);
-		$allowed['input']    = array_fill_keys( array( 'id', 'class', 'name', 'type', 'value', 'min', 'step', 'maxlength', 'required' ), true );
+		$allowed['input']    = array_fill_keys( array( 'id', 'class', 'name', 'type', 'value', 'min', 'step', 'maxlength', 'required', 'aria-describedby' ), true );
 		$allowed['textarea'] = array_fill_keys( array( 'id', 'class', 'name', 'rows', 'maxlength', 'required' ), true );
 		$allowed['label']    = array(
 			'class' => true,
 			'for'   => true,
 		);
-		$allowed['select']   = array_fill_keys( array( 'id', 'class', 'name' ), true );
+		$allowed['select']   = array_fill_keys( array( 'id', 'class', 'name', 'aria-describedby' ), true );
 		$allowed['option']   = array(
 			'value'    => true,
 			'selected' => true,
 		);
 		$allowed['button']   = array(
-			'type'  => true,
-			'class' => true,
+			'type'          => true,
+			'class'         => true,
+			'id'            => true,
+			'disabled'      => true,
+			'aria-controls' => true,
 		);
 		$allowed['div']      = array_merge( $allowed['div'] ?? array(), array_fill_keys( array( 'role', 'tabindex', 'aria-label', 'data-vwv-scroll-native', 'data-vwv-scroll-enhanced' ), true ) );
-		$allowed['p']        = array_merge( $allowed['p'] ?? array(), array( 'data-vwv-scroll-status' => true ) );
+		$allowed['p']        = array_merge( $allowed['p'] ?? array(), array_fill_keys( array( 'data-vwv-scroll-status', 'data-vwv-token-inserted', 'data-vwv-token-limit' ), true ) );
 		return $allowed;
 	}
 
@@ -436,13 +439,23 @@ final class VWV_Template_UI {
 		$html .= '</nav><h4>' . esc_html__( 'Clone this template', 'vaultweave' ) . ': ' . esc_html( $item['title'] ) . '</h4>' . self::vwv_form( 'clone', $item['reference'] ) . self::vwv_field( 'vwv_title', __( 'New private template name', 'vaultweave' ), $values['vwv_title'] ?? '' ) . '<p><button class="vwv-button" type="submit">' . esc_html__( 'Create private copy', 'vaultweave' ) . '</button></p></form>';
 		if ( is_int( $item['reference'] ) ) {
 			$html .= '<h4>' . esc_html__( 'Edit private template', 'vaultweave' ) . '</h4>' . self::vwv_form( 'save', $item['reference'] ) . '<input type="hidden" name="vwv_revision" value="' . esc_attr( $definition['revision'] ) . '"><p class="vwv-help">' . esc_html__( 'Save before previewing. If another edit won, review the current content before saving again.', 'vaultweave' ) . '</p><div class="vwv-field"><label class="vwv-label" for="vwv_content">' . esc_html__( 'Template content', 'vaultweave' ) . '</label><textarea class="vwv-control" id="vwv_content" name="vwv_content" rows="12" maxlength="65536" required>' . esc_textarea( $values['vwv_content'] ?? $definition['content'] ) . '</textarea></div>';
+			$html .= '<div class="vwv-field"><label class="vwv-label" for="vwv-template-token">' . esc_html__( 'Field token', 'vaultweave' ) . '</label><select class="vwv-control" id="vwv-template-token" aria-describedby="vwv-template-token-help"><option value="">' . esc_html__( 'Choose a field token', 'vaultweave' ) . '</option>';
+			foreach ( VWV_Templates::vwv_tokens( $definition['kind'] ) as $token => $description ) {
+				$html .= '<option value="' . esc_attr( '{{' . $token . '}}' ) . '">' . esc_html( '{{' . $token . '}} — ' . $description ) . '</option>';
+			}
+			$html .= '</select><p class="vwv-help" id="vwv-template-token-help">' . esc_html__( 'Place the cursor or select text in Template content, choose a field token, then insert it. You can also type the documented tokens below.', 'vaultweave' ) . '</p><button class="vwv-button vwv-button-secondary" id="vwv-template-token-insert" type="button" aria-controls="vwv_content" disabled>' . esc_html__( 'Insert token', 'vaultweave' ) . '</button><p class="vwv-help" id="vwv-template-token-status" role="status" data-vwv-token-inserted="' . esc_attr__( 'Token inserted. Save the template to keep this change.', 'vaultweave' ) . '" data-vwv-token-limit="' . esc_attr__( 'The token would exceed the content limit. Shorten the content or select text to replace.', 'vaultweave' ) . '"></p></div>';
 			foreach ( array(
 				'accent'       => __( 'Accent color', 'vaultweave' ),
 				'button_color' => __( 'Button color', 'vaultweave' ),
 				'button_label' => __( 'Button label', 'vaultweave' ),
 			) as $field => $label ) {
-				$html .= self::vwv_field( 'vwv_' . $field, $label, $values[ 'vwv_' . $field ] ?? $definition[ $field ], 'button_label' === $field ? 'text' : 'color' );
+				if ( 'button_label' === $field ) {
+					$html .= self::vwv_field( 'vwv_' . $field, $label, $values[ 'vwv_' . $field ] ?? $definition[ $field ] );
+				} else {
+					$html .= '<div class="vwv-field"><label class="vwv-label" for="vwv_' . esc_attr( $field ) . '">' . esc_html( $label ) . '</label><input class="vwv-control" id="vwv_' . esc_attr( $field ) . '" name="vwv_' . esc_attr( $field ) . '" type="text" maxlength="7" aria-describedby="vwv-template-color-help" value="' . esc_attr( $values[ 'vwv_' . $field ] ?? $definition[ $field ] ) . '"></div>';
+				}
 			}
+			$html .= '<p class="vwv-help" id="vwv-template-color-help">' . esc_html__( 'Use a six-digit hex color such as #1047DC. Leave either color blank to use #1047DC.', 'vaultweave' ) . '</p>';
 			if ( current_user_can( 'manage_vwv' ) ) {
 				$override = isset( $values['vwv_theme_override'] ) && in_array( $values['vwv_theme_override'], array( '0', '1' ), true ) ? '1' === $values['vwv_theme_override'] : $definition['theme_override'];
 				$html    .= '<div class="vwv-field"><label class="vwv-label" for="vwv_theme_override">' . esc_html__( 'Active theme HTML override', 'vaultweave' ) . '</label><select class="vwv-control" id="vwv_theme_override" name="vwv_theme_override"><option value="0"' . selected( $override, false, false ) . '>' . esc_html__( 'Use saved content', 'vaultweave' ) . '</option><option value="1"' . selected( $override, true, false ) . '>' . esc_html__( 'Use the reviewed active-theme override', 'vaultweave' ) . '</option></select><p class="vwv-help">' . esc_html__( 'The active theme must provide a valid vaultweave/templates/{surface}.html file. Missing or unsafe overrides fail closed.', 'vaultweave' ) . '</p></div>';

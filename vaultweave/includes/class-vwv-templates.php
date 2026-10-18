@@ -173,6 +173,9 @@ final class VWV_Templates {
 			return $tokens;
 		}
 		foreach ( array( 'accent', 'button_color' ) as $key ) {
+			if ( '' === $definition[ $key ] ) {
+				$definition[ $key ] = '#1047DC';
+			}
 			if ( ! is_string( $definition[ $key ] ) || ! preg_match( '/^#[a-fA-F0-9]{6}$/D', $definition[ $key ] ) ) {
 				return self::vwv_error( 'color' );
 			}

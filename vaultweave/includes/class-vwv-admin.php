@@ -120,6 +120,7 @@ final class VWV_Admin {
 		wp_enqueue_script( 'vwv-admin', VWV_URL . 'assets/js/admin.js', array(), VWV_VERSION, true );
 		if ( 'vwv-templates' === self::vwv_query( 'page' ) && self::vwv_allowed( 'templates' ) ) {
 			VWV_Template_UI::vwv_assets();
+			wp_enqueue_script( 'vwv-template-editor', VWV_URL . 'assets/js/template-editor.js', array(), VWV_VERSION, true );
 		}
 		wp_localize_script(
 			'vwv-admin',
@@ -421,7 +422,7 @@ final class VWV_Admin {
 			}
 			$owner = get_userdata( $record['owner'] );
 			$bytes = 0;
-			foreach ( $record['versions'][ $record['current'] ]['members'] ?? array() as $member ) {
+			foreach ( $record['versions'][ $record['current'] ?? '' ]['members'] ?? array() as $member ) {
 				$bytes += is_int( $member['size'] ?? null ) ? $member['size'] : 0;
 			}
 			echo '<tr><td><a class="vwv-file-title" href="' . esc_url( self::vwv_url( 'files', array( 'vwv_id' => $file_id ) ) ) . '">' . esc_html( $record['title'] ) . '</a></td><td>' . esc_html( $owner ? $owner->display_name : __( 'Unavailable', 'vaultweave' ) ) . '</td><td><span class="vwv-state">' . esc_html( 'protected' === ( $record['status'] ?? '' ) ? __( 'Protected', 'vaultweave' ) : __( 'Not verified', 'vaultweave' ) ) . '</span></td><td>' . esc_html( size_format( $bytes ) ) . '</td><td><a href="' . esc_url( self::vwv_url( 'files', array( 'vwv_id' => $file_id ) ) ) . '">' . esc_html__( 'Manage file', 'vaultweave' ) . '</a> · <a href="' . esc_url( self::vwv_url( 'links', array( 'vwv_id' => $file_id ) ) ) . '">' . esc_html__( 'Create private link', 'vaultweave' ) . '</a></td></tr>';
@@ -671,8 +672,8 @@ final class VWV_Admin {
 		self::vwv_pagination( 'reports', (int) $query->max_num_pages );
 		self::vwv_form( 'export_report', 'reports' );
 		self::vwv_field( 'vwv_filter[file]', __( 'Export file ID', 'vaultweave' ), 0, 'number', __( 'Zero includes all files you may report on.', 'vaultweave' ) );
-		self::vwv_field( 'vwv_filter[from]', __( 'From date (UTC)', 'vaultweave' ), '', 'date' );
-		self::vwv_field( 'vwv_filter[to]', __( 'To date (UTC)', 'vaultweave' ), '', 'date' );
+		self::vwv_field( 'vwv_filter[from]', __( 'From date (site timezone)', 'vaultweave' ), '', 'date' );
+		self::vwv_field( 'vwv_filter[to]', __( 'To date (site timezone)', 'vaultweave' ), '', 'date' );
 		self::vwv_submit( __( 'Export activity CSV', 'vaultweave' ) );
 		echo '</section>';
 		self::vwv_summary_controls();

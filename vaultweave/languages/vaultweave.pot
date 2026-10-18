@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-10-17T23:27:43-03:00\n"
+"POT-Creation-Date: 2026-10-18T00:02:31-03:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: vaultweave\n"
@@ -18,7 +18,7 @@ msgstr ""
 #: vaultweave.php
 #: includes/class-vwv-admin.php:94
 #: includes/class-vwv-admin.php:96
-#: includes/class-vwv-admin.php:162
+#: includes/class-vwv-admin.php:163
 #: includes/class-vwv-api.php:1029
 #: includes/class-vwv-frontend.php:230
 msgid "VaultWeave"
@@ -179,8 +179,8 @@ msgid "Manager"
 msgstr ""
 
 #: includes/class-vwv-access-ui.php:727
-#: includes/class-vwv-admin.php:557
-#: includes/class-vwv-notifications.php:803
+#: includes/class-vwv-admin.php:558
+#: includes/class-vwv-notifications.php:910
 msgid "Recipient"
 msgstr ""
 
@@ -590,7 +590,7 @@ msgid "Reports"
 msgstr ""
 
 #: includes/class-vwv-admin.php:50
-#: includes/class-vwv-admin.php:805
+#: includes/class-vwv-admin.php:806
 msgid "Integrations"
 msgstr ""
 
@@ -611,27 +611,27 @@ msgid "Instructions"
 msgstr ""
 
 #: includes/class-vwv-admin.php:55
-#: includes/class-vwv-admin.php:162
-#: includes/class-vwv-admin.php:994
+#: includes/class-vwv-admin.php:163
+#: includes/class-vwv-admin.php:995
 msgid "Support"
 msgstr ""
 
-#: includes/class-vwv-admin.php:128
+#: includes/class-vwv-admin.php:129
 msgid "Submitting…"
 msgstr ""
 
-#: includes/class-vwv-admin.php:129
+#: includes/class-vwv-admin.php:130
 msgid "Download requested."
 msgstr ""
 
-#: includes/class-vwv-admin.php:130
-#: includes/class-vwv-admin.php:307
+#: includes/class-vwv-admin.php:131
+#: includes/class-vwv-admin.php:308
 #: includes/integrations/class-vwv-integrations.php:134
 msgid "On"
 msgstr ""
 
-#: includes/class-vwv-admin.php:131
-#: includes/class-vwv-admin.php:307
+#: includes/class-vwv-admin.php:132
+#: includes/class-vwv-admin.php:308
 #: includes/class-vwv-commerce-ui.php:764
 #: includes/class-vwv-entitlement-ui.php:378
 #: includes/integrations/class-vwv-gate-ui.php:606
@@ -640,1151 +640,1151 @@ msgstr ""
 msgid "Off"
 msgstr ""
 
-#: includes/class-vwv-admin.php:132
+#: includes/class-vwv-admin.php:133
 msgid "The link could not be revoked. Try again."
 msgstr ""
 
-#: includes/class-vwv-admin.php:133
+#: includes/class-vwv-admin.php:134
 msgid "The connection setting could not be saved. Reload to confirm its current value before trying again."
 msgstr ""
 
-#: includes/class-vwv-admin.php:160
+#: includes/class-vwv-admin.php:161
 msgid "You cannot manage this VaultWeave screen."
 msgstr ""
 
-#: includes/class-vwv-admin.php:162
+#: includes/class-vwv-admin.php:163
 msgid "Protect files. Control every download."
 msgstr ""
 
-#: includes/class-vwv-admin.php:162
+#: includes/class-vwv-admin.php:163
 msgid "Docs"
 msgstr ""
 
-#: includes/class-vwv-admin.php:162
-#: includes/class-vwv-admin.php:984
-#: includes/class-vwv-admin.php:994
+#: includes/class-vwv-admin.php:163
+#: includes/class-vwv-admin.php:985
+#: includes/class-vwv-admin.php:995
 msgid " (opens in a new tab)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:162
+#: includes/class-vwv-admin.php:163
 msgid "VaultWeave navigation"
 msgstr ""
 
-#: includes/class-vwv-admin.php:240
+#: includes/class-vwv-admin.php:241
 msgid "Copy this private link now. Its secret will not be shown again."
 msgstr ""
 
-#: includes/class-vwv-admin.php:356
+#: includes/class-vwv-admin.php:357
 msgid "This file is unavailable or you cannot manage it."
 msgstr ""
 
-#: includes/class-vwv-admin.php:374
+#: includes/class-vwv-admin.php:375
 msgid "Results pages"
 msgstr ""
 
-#: includes/class-vwv-admin.php:384
+#: includes/class-vwv-admin.php:385
 #: includes/class-vwv-frontend.php:596
 msgid "Previous"
 msgstr ""
 
 #. translators: 1: current page, 2: authorized result pages.
-#: includes/class-vwv-admin.php:387
+#: includes/class-vwv-admin.php:388
 #: includes/class-vwv-frontend.php:606
 #, php-format
 msgid "Page %1$d of %2$d"
 msgstr ""
 
-#: includes/class-vwv-admin.php:397
+#: includes/class-vwv-admin.php:398
 #: includes/class-vwv-frontend.php:597
 msgid "Next"
 msgstr ""
 
-#: includes/class-vwv-admin.php:414
+#: includes/class-vwv-admin.php:415
 msgid "Protected library"
 msgstr ""
 
-#: includes/class-vwv-admin.php:414
+#: includes/class-vwv-admin.php:415
 msgid "Manage your files and their current access rules. Private paths and link secrets stay hidden."
 msgstr ""
 
-#: includes/class-vwv-admin.php:414
+#: includes/class-vwv-admin.php:415
 msgid "Protect files"
 msgstr ""
 
-#: includes/class-vwv-admin.php:414
+#: includes/class-vwv-admin.php:415
 #: includes/class-vwv-frontend.php:706
 #: includes/class-vwv-frontend.php:748
 msgid "Search files"
 msgstr ""
 
-#: includes/class-vwv-admin.php:414
+#: includes/class-vwv-admin.php:415
 msgid "Search"
 msgstr ""
 
-#: includes/class-vwv-admin.php:416
+#: includes/class-vwv-admin.php:417
 msgid "Protected files you may manage"
 msgstr ""
 
-#: includes/class-vwv-admin.php:416
+#: includes/class-vwv-admin.php:417
 #: includes/class-vwv-frontend.php:719
 #: includes/class-vwv-reports.php:1672
 msgid "Name"
 msgstr ""
 
-#: includes/class-vwv-admin.php:416
+#: includes/class-vwv-admin.php:417
 msgid "Owner"
 msgstr ""
 
-#: includes/class-vwv-admin.php:416
-#: includes/class-vwv-admin.php:801
+#: includes/class-vwv-admin.php:417
+#: includes/class-vwv-admin.php:802
 msgid "Protection"
 msgstr ""
 
-#: includes/class-vwv-admin.php:416
+#: includes/class-vwv-admin.php:417
 msgid "Size"
 msgstr ""
 
-#: includes/class-vwv-admin.php:416
-#: includes/class-vwv-admin.php:557
+#: includes/class-vwv-admin.php:417
+#: includes/class-vwv-admin.php:558
 #: includes/class-vwv-library.php:83
 msgid "Actions"
 msgstr ""
 
-#: includes/class-vwv-admin.php:427
+#: includes/class-vwv-admin.php:428
 #: includes/class-vwv-frontend.php:1460
 msgid "Unavailable"
 msgstr ""
 
-#: includes/class-vwv-admin.php:427
+#: includes/class-vwv-admin.php:428
 #: includes/class-vwv-frontend.php:1460
 msgid "Protected"
 msgstr ""
 
-#: includes/class-vwv-admin.php:427
+#: includes/class-vwv-admin.php:428
 msgid "Not verified"
 msgstr ""
 
-#: includes/class-vwv-admin.php:427
+#: includes/class-vwv-admin.php:428
 #: includes/class-vwv-demos.php:963
 #: includes/class-vwv-frontend.php:978
 msgid "Manage file"
 msgstr ""
 
-#: includes/class-vwv-admin.php:427
-#: includes/class-vwv-admin.php:587
-#: includes/class-vwv-admin.php:614
+#: includes/class-vwv-admin.php:428
+#: includes/class-vwv-admin.php:588
+#: includes/class-vwv-admin.php:615
 msgid "Create private link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:430
+#: includes/class-vwv-admin.php:431
 msgid "No matching files. Upload a file below to protect it."
 msgstr ""
 
-#: includes/class-vwv-admin.php:434
+#: includes/class-vwv-admin.php:435
 msgid "Protect a new file"
 msgstr ""
 
-#: includes/class-vwv-admin.php:434
+#: includes/class-vwv-admin.php:435
 msgid "The file becomes available only after its protected storage boundary is verified. New files require an authenticated owner by default."
 msgstr ""
 
-#: includes/class-vwv-admin.php:437
-#: includes/class-vwv-admin.php:476
+#: includes/class-vwv-admin.php:438
+#: includes/class-vwv-admin.php:477
 #: includes/class-vwv-source-ui.php:795
 #: includes/integrations/class-vwv-builders.php:278
 msgid "Title"
 msgstr ""
 
-#: includes/class-vwv-admin.php:438
-#: includes/class-vwv-admin.php:477
+#: includes/class-vwv-admin.php:439
+#: includes/class-vwv-admin.php:478
 #: includes/class-vwv-frontend.php:978
 msgid "Description"
 msgstr ""
 
-#: includes/class-vwv-admin.php:439
+#: includes/class-vwv-admin.php:440
 #: includes/class-vwv-frontend.php:959
 msgid "Choose file"
 msgstr ""
 
-#: includes/class-vwv-admin.php:439
+#: includes/class-vwv-admin.php:440
 msgid "Only the allowed file types and upload size configured in Advanced are accepted."
 msgstr ""
 
-#: includes/class-vwv-admin.php:440
+#: includes/class-vwv-admin.php:441
 msgid "Protect file"
 msgstr ""
 
-#: includes/class-vwv-admin.php:442
+#: includes/class-vwv-admin.php:443
 msgid "Your account does not have permission to upload files."
 msgstr ""
 
-#: includes/class-vwv-admin.php:459
+#: includes/class-vwv-admin.php:460
 msgid "This file or its access state is unavailable. Return to Files and try again."
 msgstr ""
 
-#: includes/class-vwv-admin.php:464
+#: includes/class-vwv-admin.php:465
 msgid "The saved access rules are invalid. Access remains denied until an authorized repair."
 msgstr ""
 
-#: includes/class-vwv-admin.php:468
+#: includes/class-vwv-admin.php:469
 msgid "Pending upload review"
 msgstr ""
 
-#: includes/class-vwv-admin.php:468
+#: includes/class-vwv-admin.php:469
 msgid "This file cannot be delivered while it awaits review. Approval verifies its current private bytes and keeps its existing owner and access rules."
 msgstr ""
 
-#: includes/class-vwv-admin.php:471
+#: includes/class-vwv-admin.php:472
 msgid "Approve protected upload"
 msgstr ""
 
-#: includes/class-vwv-admin.php:474
+#: includes/class-vwv-admin.php:475
 msgid "Back to Files"
 msgstr ""
 
-#: includes/class-vwv-admin.php:474
+#: includes/class-vwv-admin.php:475
 msgid "Details"
 msgstr ""
 
-#: includes/class-vwv-admin.php:478
+#: includes/class-vwv-admin.php:479
 #: includes/class-vwv-frontend.php:978
 msgid "Save details"
 msgstr ""
 
-#: includes/class-vwv-admin.php:479
+#: includes/class-vwv-admin.php:480
 msgid "Access rules"
 msgstr ""
 
-#: includes/class-vwv-admin.php:479
+#: includes/class-vwv-admin.php:480
 msgid "Global, category and folder rules also apply. Making this file more permissive does not remove inherited restrictions."
 msgstr ""
 
-#: includes/class-vwv-admin.php:483
+#: includes/class-vwv-admin.php:484
 msgid "Audience"
 msgstr ""
 
-#: includes/class-vwv-admin.php:488
+#: includes/class-vwv-admin.php:489
 msgid "Owner and managers"
 msgstr ""
 
-#: includes/class-vwv-admin.php:489
+#: includes/class-vwv-admin.php:490
 msgid "Selected users, roles, groups or verified domains"
 msgstr ""
 
-#: includes/class-vwv-admin.php:490
+#: includes/class-vwv-admin.php:491
 msgid "Authenticated users"
 msgstr ""
 
-#: includes/class-vwv-admin.php:491
+#: includes/class-vwv-admin.php:492
 msgid "Anyone meeting the other rules"
 msgstr ""
 
-#: includes/class-vwv-admin.php:492
+#: includes/class-vwv-admin.php:493
 msgid "Explicit bearer link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:495
+#: includes/class-vwv-admin.php:496
 msgid "Require login"
 msgstr ""
 
-#: includes/class-vwv-admin.php:495
+#: includes/class-vwv-admin.php:496
 msgid "On by default. Anonymous bearer delivery also requires this to be off."
 msgstr ""
 
-#: includes/class-vwv-admin.php:496
+#: includes/class-vwv-admin.php:497
 msgid "Allow bearer links"
 msgstr ""
 
-#: includes/class-vwv-admin.php:496
+#: includes/class-vwv-admin.php:497
 msgid "Anyone possessing an issued bearer URL may satisfy this file audience. Other locks still apply."
 msgstr ""
 
-#: includes/class-vwv-admin.php:498
+#: includes/class-vwv-admin.php:499
 #: includes/class-vwv-notice-ui.php:283
 msgid "User IDs"
 msgstr ""
 
-#: includes/class-vwv-admin.php:499
+#: includes/class-vwv-admin.php:500
 #: includes/class-vwv-notice-ui.php:284
 msgid "Roles"
 msgstr ""
 
-#: includes/class-vwv-admin.php:500
+#: includes/class-vwv-admin.php:501
 msgid "Group IDs"
 msgstr ""
 
-#: includes/class-vwv-admin.php:501
+#: includes/class-vwv-admin.php:502
 msgid "Verified email domains"
 msgstr ""
 
-#: includes/class-vwv-admin.php:502
+#: includes/class-vwv-admin.php:503
 msgid "Allowed IP networks"
 msgstr ""
 
-#: includes/class-vwv-admin.php:503
+#: includes/class-vwv-admin.php:504
 msgid "Denied IP networks"
 msgstr ""
 
-#: includes/class-vwv-admin.php:504
+#: includes/class-vwv-admin.php:505
 msgid "Allowed referrer hosts"
 msgstr ""
 
-#: includes/class-vwv-admin.php:507
+#: includes/class-vwv-admin.php:508
 msgid "Comma-separated IPv4/IPv6 addresses or CIDR networks. Deny rules take priority."
 msgstr ""
 
-#: includes/class-vwv-admin.php:507
+#: includes/class-vwv-admin.php:508
 msgid "Comma-separated values. Selected audience choices combine within this layer; inherited layers remain required."
 msgstr ""
 
-#: includes/class-vwv-admin.php:509
+#: includes/class-vwv-admin.php:510
 msgid "Allow an empty referrer"
 msgstr ""
 
-#: includes/class-vwv-admin.php:509
+#: includes/class-vwv-admin.php:510
 msgid "Referrer checks complement access rules; browsers may omit the referrer."
-msgstr ""
-
-#: includes/class-vwv-admin.php:511
-#: includes/class-vwv-admin.php:611
-msgid "Available from (UTC)"
 msgstr ""
 
 #: includes/class-vwv-admin.php:512
 #: includes/class-vwv-admin.php:612
+msgid "Available from (UTC)"
+msgstr ""
+
+#: includes/class-vwv-admin.php:513
+#: includes/class-vwv-admin.php:613
 msgid "Expires (UTC)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:514
+#: includes/class-vwv-admin.php:515
 msgid "Leave empty for no time boundary."
 msgstr ""
 
-#: includes/class-vwv-admin.php:518
+#: includes/class-vwv-admin.php:519
 msgid "Metadata visibility"
 msgstr ""
 
-#: includes/class-vwv-admin.php:521
+#: includes/class-vwv-admin.php:522
 msgid "Public metadata does not grant file access."
 msgstr ""
 
-#: includes/class-vwv-admin.php:523
+#: includes/class-vwv-admin.php:524
 msgid "Restricted"
 msgstr ""
 
-#: includes/class-vwv-admin.php:524
+#: includes/class-vwv-admin.php:525
 msgid "Public metadata"
 msgstr ""
 
-#: includes/class-vwv-admin.php:525
+#: includes/class-vwv-admin.php:526
 msgid "Hidden from listings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:528
+#: includes/class-vwv-admin.php:529
 msgid "Add an independent password"
 msgstr ""
 
-#: includes/class-vwv-admin.php:528
+#: includes/class-vwv-admin.php:529
 msgid "Leave blank to preserve current passwords. Passwords are stored only as hashes; existing passwords cannot be recovered."
 msgstr ""
 
-#: includes/class-vwv-admin.php:529
+#: includes/class-vwv-admin.php:530
 msgid "New password expiry (UTC)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:530
+#: includes/class-vwv-admin.php:531
 msgid "New password uses"
 msgstr ""
 
-#: includes/class-vwv-admin.php:530
+#: includes/class-vwv-admin.php:531
 msgid "Zero means unlimited. Uses are counted independently for this password."
 msgstr ""
 
-#: includes/class-vwv-admin.php:532
+#: includes/class-vwv-admin.php:533
 msgid "Terms requirement"
 msgstr ""
 
-#: includes/class-vwv-admin.php:533
+#: includes/class-vwv-admin.php:534
 msgid "Verification requirement"
 msgstr ""
 
-#: includes/class-vwv-admin.php:534
+#: includes/class-vwv-admin.php:535
 msgid "Form requirement"
 msgstr ""
 
-#: includes/class-vwv-admin.php:536
+#: includes/class-vwv-admin.php:537
 msgid "Use a configured requirement ID. An unavailable requirement denies delivery."
 msgstr ""
 
-#: includes/class-vwv-admin.php:538
+#: includes/class-vwv-admin.php:539
 msgid "Delivery speed (bytes/second)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:538
+#: includes/class-vwv-admin.php:539
 msgid "Zero means unlimited. The strictest inherited limit applies."
 msgstr ""
 
-#: includes/class-vwv-admin.php:539
+#: includes/class-vwv-admin.php:540
 msgid "Save access rules"
 msgstr ""
 
-#: includes/class-vwv-admin.php:554
+#: includes/class-vwv-admin.php:555
 msgid "Private-link state is unavailable. No links can be displayed safely."
 msgstr ""
 
-#: includes/class-vwv-admin.php:557
+#: includes/class-vwv-admin.php:558
 msgid "Issued private links"
 msgstr ""
 
-#: includes/class-vwv-admin.php:557
+#: includes/class-vwv-admin.php:558
 msgid "Secrets are shown once at creation. Revoke a link to stop future admissions immediately."
 msgstr ""
 
-#: includes/class-vwv-admin.php:557
-#: includes/class-vwv-admin.php:598
-#: includes/class-vwv-admin.php:658
+#: includes/class-vwv-admin.php:558
+#: includes/class-vwv-admin.php:599
+#: includes/class-vwv-admin.php:659
 #: includes/class-vwv-frontend.php:581
 #: includes/integrations/class-vwv-builders.php:51
 msgid "File"
 msgstr ""
 
-#: includes/class-vwv-admin.php:557
+#: includes/class-vwv-admin.php:558
 msgid "Status"
 msgstr ""
 
-#: includes/class-vwv-admin.php:557
+#: includes/class-vwv-admin.php:558
 msgid "Expiry (UTC)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:557
+#: includes/class-vwv-admin.php:558
 msgid "Uses"
 msgstr ""
 
-#: includes/class-vwv-admin.php:573
+#: includes/class-vwv-admin.php:574
 #: includes/class-vwv-operator-ui.php:943
 msgid "Revoked"
 msgstr ""
 
-#: includes/class-vwv-admin.php:573
+#: includes/class-vwv-admin.php:574
 #: includes/class-vwv-operator-ui.php:943
 msgid "Expired"
 msgstr ""
 
-#: includes/class-vwv-admin.php:573
+#: includes/class-vwv-admin.php:574
 #: includes/class-vwv-operator-ui.php:943
 #: includes/class-vwv-reader.php:931
 msgid "Active"
 msgstr ""
 
-#: includes/class-vwv-admin.php:575
-#: includes/class-vwv-admin.php:607
+#: includes/class-vwv-admin.php:576
+#: includes/class-vwv-admin.php:608
 msgid "Bearer link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:575
+#: includes/class-vwv-admin.php:576
 msgid "No expiry"
 msgstr ""
 
-#: includes/class-vwv-admin.php:575
+#: includes/class-vwv-admin.php:576
 msgid "Unlimited"
 msgstr ""
 
-#: includes/class-vwv-admin.php:578
+#: includes/class-vwv-admin.php:579
 msgid "Revoke this private link? Future downloads through this link will be denied. Files and other links are preserved."
 msgstr ""
 
-#: includes/class-vwv-admin.php:578
-#: includes/class-vwv-admin.php:1004
+#: includes/class-vwv-admin.php:579
+#: includes/class-vwv-admin.php:1005
 msgid "Revoke link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:583
+#: includes/class-vwv-admin.php:584
 msgid "No private links yet. Choose a protected file below to create one."
 msgstr ""
 
-#: includes/class-vwv-admin.php:598
+#: includes/class-vwv-admin.php:599
 msgid "The latest 100 files are listed. You can also open Create private link from the selected file."
 msgstr ""
 
-#: includes/class-vwv-admin.php:601
+#: includes/class-vwv-admin.php:602
 msgid "Link kind"
 msgstr ""
 
-#: includes/class-vwv-admin.php:604
+#: includes/class-vwv-admin.php:605
 msgid "A recipient link requires the specified signed-in user. Anyone possessing a bearer link can satisfy its possession grant; other locks still apply."
 msgstr ""
 
-#: includes/class-vwv-admin.php:606
+#: includes/class-vwv-admin.php:607
 msgid "Recipient link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:610
+#: includes/class-vwv-admin.php:611
 msgid "Recipient user ID"
 msgstr ""
 
-#: includes/class-vwv-admin.php:610
+#: includes/class-vwv-admin.php:611
 msgid "Required for a recipient link. Ignored for a bearer link."
 msgstr ""
 
-#: includes/class-vwv-admin.php:613
+#: includes/class-vwv-admin.php:614
 msgid "Download quota"
 msgstr ""
 
-#: includes/class-vwv-admin.php:613
+#: includes/class-vwv-admin.php:614
 msgid "Zero means unlimited. A use is an admitted qualifying payload response, not proof that a file was saved."
 msgstr ""
 
-#: includes/class-vwv-admin.php:616
+#: includes/class-vwv-admin.php:617
 msgid "Protect a file first."
 msgstr ""
 
-#: includes/class-vwv-admin.php:628
+#: includes/class-vwv-admin.php:629
 msgid "Client requests"
 msgstr ""
 
-#: includes/class-vwv-admin.php:638
+#: includes/class-vwv-admin.php:639
 msgid "No client requests match this account."
 msgstr ""
 
-#: includes/class-vwv-admin.php:652
+#: includes/class-vwv-admin.php:653
 msgid "Download activity"
 msgstr ""
 
-#: includes/class-vwv-admin.php:654
+#: includes/class-vwv-admin.php:655
 msgid "Activity logging is off. New activity is unavailable; this does not mean there were no downloads."
 msgstr ""
 
-#: includes/class-vwv-admin.php:656
+#: includes/class-vwv-admin.php:657
 msgid "Recent events are shown without private URLs, tokens or source paths. Uses describe admitted responses, not proof that the recipient saved the file."
 msgstr ""
 
-#: includes/class-vwv-admin.php:658
+#: includes/class-vwv-admin.php:659
 msgid "Time (UTC)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:658
+#: includes/class-vwv-admin.php:659
 msgid "Outcome"
 msgstr ""
 
-#: includes/class-vwv-admin.php:658
+#: includes/class-vwv-admin.php:659
 msgid "Bytes"
 msgstr ""
 
-#: includes/class-vwv-admin.php:668
+#: includes/class-vwv-admin.php:669
 msgid "No recorded events."
 msgstr ""
 
-#: includes/class-vwv-admin.php:673
+#: includes/class-vwv-admin.php:674
 msgid "Export file ID"
 msgstr ""
 
-#: includes/class-vwv-admin.php:673
+#: includes/class-vwv-admin.php:674
 msgid "Zero includes all files you may report on."
 msgstr ""
 
-#: includes/class-vwv-admin.php:674
-msgid "From date (UTC)"
-msgstr ""
-
 #: includes/class-vwv-admin.php:675
-msgid "To date (UTC)"
+msgid "From date (site timezone)"
 msgstr ""
 
 #: includes/class-vwv-admin.php:676
+msgid "To date (site timezone)"
+msgstr ""
+
+#: includes/class-vwv-admin.php:677
 msgid "Export activity CSV"
 msgstr ""
 
-#: includes/class-vwv-admin.php:693
+#: includes/class-vwv-admin.php:694
 msgid "Activity summaries"
 msgstr ""
 
-#: includes/class-vwv-admin.php:695
+#: includes/class-vwv-admin.php:696
 msgid "Summary settings or history need recovery before they can be changed."
 msgstr ""
 
-#: includes/class-vwv-admin.php:698
+#: includes/class-vwv-admin.php:699
 msgid "Send selected administrators a weekly or monthly summary of the latest closed calendar period. Background processing depends on WordPress cron and your site mail transport."
 msgstr ""
 
-#: includes/class-vwv-admin.php:700
+#: includes/class-vwv-admin.php:701
 msgid "Scheduled summaries"
 msgstr ""
 
-#: includes/class-vwv-admin.php:700
+#: includes/class-vwv-admin.php:701
 msgid "Off by default. Activity logging must also be enabled."
 msgstr ""
 
-#: includes/class-vwv-admin.php:703
+#: includes/class-vwv-admin.php:704
 msgid "Frequency"
 msgstr ""
 
-#: includes/class-vwv-admin.php:706
+#: includes/class-vwv-admin.php:707
 msgid "Periods follow the selected time zone."
 msgstr ""
 
-#: includes/class-vwv-admin.php:708
+#: includes/class-vwv-admin.php:709
 #: includes/class-vwv-reader.php:854
 msgid "Weekly"
 msgstr ""
 
-#: includes/class-vwv-admin.php:709
+#: includes/class-vwv-admin.php:710
 msgid "Monthly"
 msgstr ""
 
-#: includes/class-vwv-admin.php:712
+#: includes/class-vwv-admin.php:713
 msgid "Time zone"
 msgstr ""
 
-#: includes/class-vwv-admin.php:712
+#: includes/class-vwv-admin.php:713
 msgid "Use a valid time zone such as UTC or Europe/London."
 msgstr ""
 
-#: includes/class-vwv-admin.php:727
+#: includes/class-vwv-admin.php:728
 msgid "Recipients"
 msgstr ""
 
-#: includes/class-vwv-admin.php:727
+#: includes/class-vwv-admin.php:728
 msgid "Choose up to twenty administrators. The first hundred eligible accounts and all saved selections are listed."
 msgstr ""
 
-#: includes/class-vwv-admin.php:733
+#: includes/class-vwv-admin.php:734
 msgid "Save summary settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:742
+#: includes/class-vwv-admin.php:743
 msgid "Test recipient"
 msgstr ""
 
-#: includes/class-vwv-admin.php:742
+#: includes/class-vwv-admin.php:743
 msgid "An explicit test can run while scheduled summaries are off. Logging must be enabled."
 msgstr ""
 
-#: includes/class-vwv-admin.php:743
+#: includes/class-vwv-admin.php:744
 msgid "Queue test summary"
 msgstr ""
 
-#: includes/class-vwv-admin.php:745
+#: includes/class-vwv-admin.php:746
 msgid "Recent summary runs"
 msgstr ""
 
-#: includes/class-vwv-admin.php:745
+#: includes/class-vwv-admin.php:746
 msgid "Mail transport acceptance does not prove inbox delivery. Review uncertain results before retrying; a retry may repeat a message whose earlier acceptance could not be recorded."
 msgstr ""
 
-#: includes/class-vwv-admin.php:747
+#: includes/class-vwv-admin.php:748
 msgid "Queued"
 msgstr ""
 
-#: includes/class-vwv-admin.php:748
+#: includes/class-vwv-admin.php:749
 msgid "Accepted by mail transport"
 msgstr ""
 
-#: includes/class-vwv-admin.php:749
+#: includes/class-vwv-admin.php:750
 #: includes/class-vwv-demos.php:947
 msgid "Needs review"
 msgstr ""
 
-#: includes/class-vwv-admin.php:755
+#: includes/class-vwv-admin.php:756
 msgid "I checked the previous results and accept the risk of repeating an uncertain message."
 msgstr ""
 
-#: includes/class-vwv-admin.php:756
+#: includes/class-vwv-admin.php:757
 msgid "Retry reviewed messages"
 msgstr ""
 
-#: includes/class-vwv-admin.php:761
+#: includes/class-vwv-admin.php:762
 msgid "No summary runs yet."
 msgstr ""
 
-#: includes/class-vwv-admin.php:773
+#: includes/class-vwv-admin.php:774
 msgid "Connections and setup"
 msgstr ""
 
-#: includes/class-vwv-admin.php:773
+#: includes/class-vwv-admin.php:774
 msgid "Enable a connection only when you intend to use its service. Setup may require an account, credentials or a separately installed platform. Missing setup cannot grant file access."
 msgstr ""
 
-#: includes/class-vwv-admin.php:775
+#: includes/class-vwv-admin.php:776
 msgid "Page builders"
 msgstr ""
 
-#: includes/class-vwv-admin.php:775
+#: includes/class-vwv-admin.php:776
 msgid "WordPress blocks and shortcodes use the current reader’s file permissions. Enable Elementor widgets when you use Elementor to build private file pages."
 msgstr ""
 
-#: includes/class-vwv-admin.php:777
+#: includes/class-vwv-admin.php:778
 msgid "Enable Elementor widgets"
 msgstr ""
 
-#: includes/class-vwv-admin.php:777
+#: includes/class-vwv-admin.php:778
 msgid "Requires an installed compatible Elementor provider. File access rules still apply to every rendered widget."
 msgstr ""
 
-#: includes/class-vwv-admin.php:778
+#: includes/class-vwv-admin.php:779
 msgid "Save builder settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:780
+#: includes/class-vwv-admin.php:781
 msgid "Elementor setup is unavailable. Install and activate a compatible Elementor provider before using its file widgets."
 msgstr ""
 
-#: includes/class-vwv-admin.php:786
+#: includes/class-vwv-admin.php:787
 msgid "No connection controls are available from the installed integration modules. External delivery and entitlements remain unavailable until their module and setup are ready."
 msgstr ""
 
-#: includes/class-vwv-admin.php:802
+#: includes/class-vwv-admin.php:803
 msgid "Delivery"
 msgstr ""
 
-#: includes/class-vwv-admin.php:803
+#: includes/class-vwv-admin.php:804
 msgid "Privacy"
 msgstr ""
 
-#: includes/class-vwv-admin.php:804
+#: includes/class-vwv-admin.php:805
 msgid "Notifications"
 msgstr ""
 
-#: includes/class-vwv-admin.php:807
+#: includes/class-vwv-admin.php:808
 msgid "Advanced settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:807
+#: includes/class-vwv-admin.php:808
 msgid "Switch categories without losing entered values. Save Changes applies this form; it does not run file operations."
 msgstr ""
 
-#: includes/class-vwv-admin.php:809
+#: includes/class-vwv-admin.php:810
 msgid "Settings categories"
 msgstr ""
 
-#: includes/class-vwv-admin.php:817
+#: includes/class-vwv-admin.php:818
 msgid "Automatic protection"
 msgstr ""
 
-#: includes/class-vwv-admin.php:817
+#: includes/class-vwv-admin.php:818
 msgid "Protect matching future uploads only when the protection workflow is available and configured. Existing files are not changed by saving."
 msgstr ""
 
-#: includes/class-vwv-admin.php:818
+#: includes/class-vwv-admin.php:819
 msgid "Automatic protection file types"
 msgstr ""
 
-#: includes/class-vwv-admin.php:818
+#: includes/class-vwv-admin.php:819
 msgid "Comma-separated extensions. Empty means no matching types."
 msgstr ""
 
-#: includes/class-vwv-admin.php:819
+#: includes/class-vwv-admin.php:820
 msgid "Automatic protection uploader roles"
 msgstr ""
 
-#: includes/class-vwv-admin.php:819
+#: includes/class-vwv-admin.php:820
 msgid "Comma-separated role names. Empty means no matching roles."
 msgstr ""
 
-#: includes/class-vwv-admin.php:820
+#: includes/class-vwv-admin.php:821
 msgid "Upload size limit (MB)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:820
+#: includes/class-vwv-admin.php:821
 msgid "Choose 1–2048 MB. The server upload limit may be lower."
 msgstr ""
 
-#: includes/class-vwv-admin.php:821
+#: includes/class-vwv-admin.php:822
 msgid "Allowed file types"
 msgstr ""
 
-#: includes/class-vwv-admin.php:821
+#: includes/class-vwv-admin.php:822
 msgid "Comma-separated extensions without dots. Uploads are also checked against their actual content."
 msgstr ""
 
-#: includes/class-vwv-admin.php:823
+#: includes/class-vwv-admin.php:824
 msgid "Access denied page ID"
 msgstr ""
 
-#: includes/class-vwv-admin.php:823
+#: includes/class-vwv-admin.php:824
 msgid "Zero uses the standard denial response. A configured page must never disclose the protected file or its source."
 msgstr ""
 
-#: includes/class-vwv-admin.php:824
+#: includes/class-vwv-admin.php:825
 msgid "Choose audiences, expiry, password locks and delivery speed on each file. Private links have their own expiry and use allowance."
 msgstr ""
 
-#: includes/class-vwv-admin.php:824
+#: includes/class-vwv-admin.php:825
 msgid "Manage file access rules"
 msgstr ""
 
-#: includes/class-vwv-admin.php:826
+#: includes/class-vwv-admin.php:827
 msgid "Activity logging"
 msgstr ""
 
-#: includes/class-vwv-admin.php:826
+#: includes/class-vwv-admin.php:827
 msgid "Record actual success, denial and error outcomes. Off stops new event collection."
 msgstr ""
 
-#: includes/class-vwv-admin.php:829
+#: includes/class-vwv-admin.php:830
 msgid "IP collection"
 msgstr ""
 
-#: includes/class-vwv-admin.php:832
+#: includes/class-vwv-admin.php:833
 msgid "Anonymized is the default. Use full IP collection only when your policy permits it."
 msgstr ""
 
-#: includes/class-vwv-admin.php:834
+#: includes/class-vwv-admin.php:835
 msgid "None"
 msgstr ""
 
-#: includes/class-vwv-admin.php:835
+#: includes/class-vwv-admin.php:836
 msgid "Anonymized"
 msgstr ""
 
-#: includes/class-vwv-admin.php:836
+#: includes/class-vwv-admin.php:837
 msgid "Full"
 msgstr ""
 
-#: includes/class-vwv-admin.php:839
+#: includes/class-vwv-admin.php:840
 msgid "Event retention (days)"
 msgstr ""
 
-#: includes/class-vwv-admin.php:839
+#: includes/class-vwv-admin.php:840
 msgid "Choose 0–3650 days. Zero retains events until an explicit cleanup."
 msgstr ""
 
-#: includes/class-vwv-admin.php:840
+#: includes/class-vwv-admin.php:841
 msgid "Remove owned data on uninstall"
 msgstr ""
 
-#: includes/class-vwv-admin.php:840
+#: includes/class-vwv-admin.php:841
 msgid "Off preserves plugin data. Deactivation always retains files and protection. Export and retain recoverable originals before enabling removal."
 msgstr ""
 
-#: includes/class-vwv-admin.php:842
+#: includes/class-vwv-admin.php:843
 msgid "Recipient verification, review reminders and subscriptions use their own workflow settings. Saving general settings does not send messages or subscribe readers."
 msgstr ""
 
-#: includes/class-vwv-admin.php:845
+#: includes/class-vwv-admin.php:846
 msgid "Connection credentials and service switches belong on Integrations. They are not exported with ordinary settings."
 msgstr ""
 
-#: includes/class-vwv-admin.php:845
+#: includes/class-vwv-admin.php:846
 #: includes/class-vwv-commerce-ui.php:752
 msgid "Open Integrations"
 msgstr ""
 
-#: includes/class-vwv-admin.php:850
+#: includes/class-vwv-admin.php:851
 msgid "Save Changes"
 msgstr ""
 
-#: includes/class-vwv-admin.php:861
+#: includes/class-vwv-admin.php:862
 msgid "Protection and library checks"
 msgstr ""
 
-#: includes/class-vwv-admin.php:861
+#: includes/class-vwv-admin.php:862
 msgid "Checks report actual findings. They do not delete originals or automatically repair files."
 msgstr ""
 
-#: includes/class-vwv-admin.php:863
+#: includes/class-vwv-admin.php:864
 msgid "Check protection boundary"
 msgstr ""
 
-#: includes/class-vwv-admin.php:865
+#: includes/class-vwv-admin.php:866
 msgid "Verify integrity"
 msgstr ""
 
-#: includes/class-vwv-admin.php:866
+#: includes/class-vwv-admin.php:867
 msgid "Rebuild file index"
 msgstr ""
 
-#: includes/class-vwv-admin.php:869
+#: includes/class-vwv-admin.php:870
 #: includes/integrations/class-vwv-builders.php:287
 msgid "File ID"
 msgstr ""
 
-#: includes/class-vwv-admin.php:869
+#: includes/class-vwv-admin.php:870
 msgid "Choose one existing file you may manage. The original file is preserved."
 msgstr ""
 
-#: includes/class-vwv-admin.php:874
+#: includes/class-vwv-admin.php:875
 msgid "Scheduled jobs"
 msgstr ""
 
-#: includes/class-vwv-admin.php:877
+#: includes/class-vwv-admin.php:878
 msgid "No scheduled job records."
 msgstr ""
 
-#: includes/class-vwv-admin.php:885
+#: includes/class-vwv-admin.php:886
 msgid "Background operation"
 msgstr ""
 
-#: includes/class-vwv-admin.php:889
+#: includes/class-vwv-admin.php:890
 msgid "I reviewed the previous result and possible effects"
 msgstr ""
 
-#: includes/class-vwv-admin.php:889
+#: includes/class-vwv-admin.php:890
 msgid "Retry queues this operation with its original input. It does not undo previous effects or run immediately."
 msgstr ""
 
-#: includes/class-vwv-admin.php:890
+#: includes/class-vwv-admin.php:891
 msgid "Queue reviewed retry"
 msgstr ""
 
-#: includes/class-vwv-admin.php:911
+#: includes/class-vwv-admin.php:912
 msgid "Privacy request recovery"
 msgstr ""
 
-#: includes/class-vwv-admin.php:911
+#: includes/class-vwv-admin.php:912
 msgid "Activity and saved file collections use the native WordPress privacy requests."
 msgstr ""
 
-#: includes/class-vwv-admin.php:911
+#: includes/class-vwv-admin.php:912
 msgid "Export Personal Data"
 msgstr ""
 
-#: includes/class-vwv-admin.php:911
+#: includes/class-vwv-admin.php:912
 msgid "Erase Personal Data"
 msgstr ""
 
-#: includes/class-vwv-admin.php:918
+#: includes/class-vwv-admin.php:919
 msgid "A privacy worker still owns this claim. Establish that the exact worker has stopped before recovery. Elapsed time does not prove termination."
 msgstr ""
 
-#: includes/class-vwv-admin.php:922
+#: includes/class-vwv-admin.php:923
 msgid "The previous worker has stopped"
 msgstr ""
 
-#: includes/class-vwv-admin.php:922
+#: includes/class-vwv-admin.php:923
 msgid "Verify that its request or process has ended. Recovery releases only the reviewed claim and requires a complete request restart."
 msgstr ""
 
-#: includes/class-vwv-admin.php:923
+#: includes/class-vwv-admin.php:924
 msgid "Recover stopped privacy worker"
 msgstr ""
 
-#: includes/class-vwv-admin.php:925
+#: includes/class-vwv-admin.php:926
 msgid "No privacy worker currently owns a claim."
 msgstr ""
 
-#: includes/class-vwv-admin.php:933
+#: includes/class-vwv-admin.php:934
 msgid "Restart a reviewed privacy request"
 msgstr ""
 
-#: includes/class-vwv-admin.php:933
+#: includes/class-vwv-admin.php:934
 msgid "Reset its VaultWeave cursor, then restart the complete native request from the first exporter or eraser and page one in WordPress Tools. An export must rebuild its complete WordPress accumulation; retrying only its last page is insufficient."
 msgstr ""
 
-#: includes/class-vwv-admin.php:938
+#: includes/class-vwv-admin.php:939
 msgid "Restart the complete export request"
 msgstr ""
 
-#: includes/class-vwv-admin.php:938
+#: includes/class-vwv-admin.php:939
 msgid "Restart the complete erasure request"
 msgstr ""
 
-#: includes/class-vwv-admin.php:938
+#: includes/class-vwv-admin.php:939
 msgid "This control resets the selected cursor. Continue with the full request in WordPress Tools."
 msgstr ""
 
-#: includes/class-vwv-admin.php:939
+#: includes/class-vwv-admin.php:940
 msgid "Reset reviewed export cursor"
 msgstr ""
 
-#: includes/class-vwv-admin.php:939
+#: includes/class-vwv-admin.php:940
 msgid "Reset reviewed erasure cursor"
 msgstr ""
 
-#: includes/class-vwv-admin.php:954
+#: includes/class-vwv-admin.php:955
 msgid "Export settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:954
+#: includes/class-vwv-admin.php:955
 msgid "Download recognized general settings. Credentials, private link secrets and protected file bytes are excluded."
 msgstr ""
 
-#: includes/class-vwv-admin.php:956
+#: includes/class-vwv-admin.php:957
 msgid "Download settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:957
-#: includes/class-vwv-admin.php:971
+#: includes/class-vwv-admin.php:958
+#: includes/class-vwv-admin.php:972
 msgid "Import settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:957
+#: includes/class-vwv-admin.php:958
 msgid "Validate a settings file before applying it. Merge preserves missing values. Replace resets omitted portable values to their defaults and preserves credentials. After preview, select the file again to apply the independently validated contents."
 msgstr ""
 
-#: includes/class-vwv-admin.php:961
+#: includes/class-vwv-admin.php:962
 msgid "Import mode"
 msgstr ""
 
-#: includes/class-vwv-admin.php:964
+#: includes/class-vwv-admin.php:965
 msgid "Preview uses the selected mode without changing settings. Credentials and separate workflow settings are preserved in both modes."
 msgstr ""
 
-#: includes/class-vwv-admin.php:966
+#: includes/class-vwv-admin.php:967
 msgid "Merge"
 msgstr ""
 
-#: includes/class-vwv-admin.php:967
+#: includes/class-vwv-admin.php:968
 msgid "Replace portable settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:970
+#: includes/class-vwv-admin.php:971
 msgid "Settings file"
 msgstr ""
 
-#: includes/class-vwv-admin.php:971
+#: includes/class-vwv-admin.php:972
 msgid "Validate and preview"
 msgstr ""
 
-#: includes/class-vwv-admin.php:982
+#: includes/class-vwv-admin.php:983
 msgid "VaultWeave protects private files with access rules and controlled downloads. Use this quick reference to deliver files to clients, find permitted resources and import files from an approved folder."
 msgstr ""
 
-#: includes/class-vwv-admin.php:984
+#: includes/class-vwv-admin.php:985
 msgid "Read the full guide"
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "Quick start"
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "Open Files"
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "and use Protect a new file. Enter its title, choose the file and select Protect file. The file is available only after its storage boundary is verified."
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "Open Manage file and save its access rules. Owner access and login are required by default; inherited rules also apply."
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "Open Private links"
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "to create a recipient or bearer link with an explicit expiry and download quota. Copy the returned secret URL immediately."
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "Open Reports"
 msgstr ""
 
-#: includes/class-vwv-admin.php:986
+#: includes/class-vwv-admin.php:987
 msgid "to review recorded activity when logging is enabled. Revoke a private link when it should stop allowing future downloads."
 msgstr ""
 
-#: includes/class-vwv-admin.php:987
+#: includes/class-vwv-admin.php:988
 msgid "Example: deliver a file to a client"
 msgstr ""
 
-#: includes/class-vwv-admin.php:987
+#: includes/class-vwv-admin.php:988
 msgid "Protect the client document in Files, then use Manage file to permit the intended client under its access rules."
 msgstr ""
 
-#: includes/class-vwv-admin.php:987
+#: includes/class-vwv-admin.php:988
 msgid "Choose Create private link for that file. Select Recipient link, enter the client account in Recipient user ID, and set Expires (UTC) and Download quota. For a one-use delivery, set Download quota to 1."
 msgstr ""
 
-#: includes/class-vwv-admin.php:987
+#: includes/class-vwv-admin.php:988
 msgid "Copy the issued URL once and share it privately with that client. The recipient must sign in as the specified user and satisfy every remaining access rule. Revoke link stops future admissions; it cannot recall bytes already received."
 msgstr ""
 
-#: includes/class-vwv-admin.php:988
+#: includes/class-vwv-admin.php:989
 msgid "Example: find files and document text"
 msgstr ""
 
-#: includes/class-vwv-admin.php:988
+#: includes/class-vwv-admin.php:989
 msgid "In Files, enter part of a title, such as invoice, in Search files and select Search. In a configured private library or client portal, use Search files with the available Category, Tag and date filters. Results follow current access rules; an empty result does not grant access or prove that a file is absent."
 msgstr ""
 
-#: includes/class-vwv-admin.php:988
+#: includes/class-vwv-admin.php:989
 msgid "Open Tools"
 msgstr ""
 
-#: includes/class-vwv-admin.php:988
+#: includes/class-vwv-admin.php:989
 msgid "and use Rebuild file index with the File ID to refresh supported document text. Read the actual result: an unsupported, encrypted or image-only document may have no searchable text. The Files title search and document-text indexing are separate operations."
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "Example: import an approved folder"
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "When Sources and file transfer is available in Files, choose an approved directory. Add directory enrolls an existing relative directory under its selected native location and starts disabled; it does not create a directory or verify protection."
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "Review Enable this approved source and select Save source choices. Server boundaries must still be verified before protection or imports can run."
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "For an enabled directory offering folder pulls, select Prepare folder pull. Read Import progress and use Resume up to 10 import rows when offered. Preparation does not publish files; changed existing paths require review."
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "For a supplied file metadata document, open Export/Import and use Download sample format. Its source bytes must already exist in the selected approved root or belong to the specified native attachment. Settings import is a separate workflow."
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "Open Export/Import"
 msgstr ""
 
-#: includes/class-vwv-admin.php:989
+#: includes/class-vwv-admin.php:990
 msgid "for file metadata transfer when available. If source setup is unavailable, ask an administrator to configure trusted roots and verify their server boundaries. You can separately use Protect a new file when its own storage boundary is verified; this does not protect an existing directory."
 msgstr ""
 
-#: includes/class-vwv-admin.php:990
+#: includes/class-vwv-admin.php:991
 msgid "Access rules and private links"
 msgstr ""
 
-#: includes/class-vwv-admin.php:990
+#: includes/class-vwv-admin.php:991
 msgid "A recipient link requires its specified signed-in user. Anyone possessing a bearer URL may satisfy its possession grant, but passwords, verification, expiry, IP rules, quotas and inherited restrictions remain enforced. Referrer restrictions are complementary and do not replace authentication."
 msgstr ""
 
-#: includes/class-vwv-admin.php:991
+#: includes/class-vwv-admin.php:992
 msgid "Understand delivery results"
 msgstr ""
 
-#: includes/class-vwv-admin.php:991
+#: includes/class-vwv-admin.php:992
 msgid "Uses count admitted qualifying payload responses. They do not prove that someone saved the file. A browser allowed to view a document receives bytes that can be saved; view-only controls are not digital rights management."
 msgstr ""
 
-#: includes/class-vwv-admin.php:992
+#: includes/class-vwv-admin.php:993
 msgid "Maintain the library"
 msgstr ""
 
-#: includes/class-vwv-admin.php:992
+#: includes/class-vwv-admin.php:993
 msgid "Use Tools for protection, integrity and indexing checks. Read actual findings before retrying. Saving settings does not run a check or change existing original bytes. Deactivation retains files and protection. If restore is unavailable, keep protection in place and ask an administrator to review the result; deactivation does not restore public access."
 msgstr ""
 
-#: includes/class-vwv-admin.php:993
+#: includes/class-vwv-admin.php:994
 msgid "Integrations and privacy"
 msgstr ""
 
-#: includes/class-vwv-admin.php:993
+#: includes/class-vwv-admin.php:994
 msgid "Optional services require their actual module and setup. Missing credentials, account permissions or dependencies cannot grant file access. Ordinary settings exports exclude credentials. Review IP collection and retention in Advanced before collecting activity."
 msgstr ""
 
-#: includes/class-vwv-admin.php:994
+#: includes/class-vwv-admin.php:995
 msgid "Open the author support profile"
 msgstr ""
 
-#: includes/class-vwv-admin.php:1004
+#: includes/class-vwv-admin.php:1005
 msgid "Revoke private link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:1004
+#: includes/class-vwv-admin.php:1005
 #: includes/integrations/class-vwv-remote-runtime.php:347
 msgid "Close confirmation"
 msgstr ""
 
-#: includes/class-vwv-admin.php:1004
+#: includes/class-vwv-admin.php:1005
 #: includes/integrations/class-vwv-remote-runtime.php:347
 msgid "Close"
 msgstr ""
 
-#: includes/class-vwv-admin.php:1004
+#: includes/class-vwv-admin.php:1005
 #: includes/integrations/class-vwv-remote-runtime.php:347
 msgid "Cancel"
 msgstr ""
@@ -2169,7 +2169,7 @@ msgstr ""
 #: includes/class-vwv-reader.php:625
 #: includes/class-vwv-reader.php:684
 #: includes/class-vwv-semantic.php:487
-#: includes/class-vwv-templates.php:515
+#: includes/class-vwv-templates.php:518
 #: includes/integrations/class-vwv-ai.php:155
 msgid "Current paid access preparation is unavailable."
 msgstr ""
@@ -4746,11 +4746,11 @@ msgstr ""
 msgid "Your scoped VaultWeave private links"
 msgstr ""
 
-#: includes/class-vwv-notifications.php:829
+#: includes/class-vwv-notifications.php:936
 msgid "Required workflow information"
 msgstr ""
 
-#: includes/class-vwv-notifications.php:831
+#: includes/class-vwv-notifications.php:938
 msgid "Open private file"
 msgstr ""
 
@@ -6195,115 +6195,143 @@ msgstr ""
 msgid "You cannot manage this template."
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:428
+#: includes/class-vwv-template-ui.php:431
 msgid "Reusable templates"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:428
+#: includes/class-vwv-template-ui.php:431
 msgid "Clone a default or your authorized saved template. Edit the private copy, then preview its saved content using your current access to a real file."
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:432
+#: includes/class-vwv-template-ui.php:435
 msgid "Template surfaces"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:436
+#: includes/class-vwv-template-ui.php:439
 msgid "Clone this template"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:436
+#: includes/class-vwv-template-ui.php:439
 msgid "New private template name"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:436
+#: includes/class-vwv-template-ui.php:439
 msgid "Create private copy"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:438
+#: includes/class-vwv-template-ui.php:441
 msgid "Edit private template"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:438
+#: includes/class-vwv-template-ui.php:441
 msgid "Save before previewing. If another edit won, review the current content before saving again."
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:438
+#: includes/class-vwv-template-ui.php:441
 msgid "Template content"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:440
-msgid "Accent color"
-msgstr ""
-
-#: includes/class-vwv-template-ui.php:441
-msgid "Button color"
+#: includes/class-vwv-template-ui.php:442
+msgid "Field token"
 msgstr ""
 
 #: includes/class-vwv-template-ui.php:442
-msgid "Button label"
+msgid "Choose a field token"
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:446
+msgid "Place the cursor or select text in Template content, choose a field token, then insert it. You can also type the documented tokens below."
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:446
+msgid "Insert token"
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:446
+msgid "Token inserted. Save the template to keep this change."
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:446
+msgid "The token would exceed the content limit. Shorten the content or select text to replace."
 msgstr ""
 
 #: includes/class-vwv-template-ui.php:448
-msgid "Active theme HTML override"
+msgid "Accent color"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:448
-msgid "Use saved content"
-msgstr ""
-
-#: includes/class-vwv-template-ui.php:448
-msgid "Use the reviewed active-theme override"
-msgstr ""
-
-#: includes/class-vwv-template-ui.php:448
-msgid "The active theme must provide a valid vaultweave/templates/{surface}.html file. Missing or unsafe overrides fail closed."
+#: includes/class-vwv-template-ui.php:449
+msgid "Button color"
 msgstr ""
 
 #: includes/class-vwv-template-ui.php:450
+msgid "Button label"
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:458
+msgid "Use a six-digit hex color such as #1047DC. Leave either color blank to use #1047DC."
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:461
+msgid "Active theme HTML override"
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:461
+msgid "Use saved content"
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:461
+msgid "Use the reviewed active-theme override"
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:461
+msgid "The active theme must provide a valid vaultweave/templates/{surface}.html file. Missing or unsafe overrides fail closed."
+msgstr ""
+
+#: includes/class-vwv-template-ui.php:463
 msgid "This template uses the active theme override. A manager must change that setting before saved content controls the preview."
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:453
+#: includes/class-vwv-template-ui.php:466
 msgid "Review current saved content before replacing it"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:455
+#: includes/class-vwv-template-ui.php:468
 msgid "Save template"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:457
+#: includes/class-vwv-template-ui.php:470
 msgid "Defaults are immutable. Create a private copy to edit content, colors or the button label."
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:459
+#: includes/class-vwv-template-ui.php:472
 msgid "Allowed field tokens"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:463
+#: includes/class-vwv-template-ui.php:476
 msgid "Preview saved template"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:463
+#: includes/class-vwv-template-ui.php:476
 msgid "Current file ID"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:463
+#: includes/class-vwv-template-ui.php:476
 msgid "The preview uses your current account and current file permissions. It does not issue a link or bypass a password, payment or other access requirement."
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:469
+#: includes/class-vwv-template-ui.php:482
 msgid "Saved private templates"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:483
+#: includes/class-vwv-template-ui.php:496
 msgid "Previous templates"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:494
+#: includes/class-vwv-template-ui.php:507
 msgid "Next templates"
 msgstr ""
 
-#: includes/class-vwv-template-ui.php:496
+#: includes/class-vwv-template-ui.php:509
 msgid "Templates change presentation only. File access and actual workflow assignments are managed separately."
 msgstr ""
 
@@ -6339,19 +6367,19 @@ msgstr ""
 msgid "Authorized controlled download button, or unavailable text."
 msgstr ""
 
-#: includes/class-vwv-templates.php:463
+#: includes/class-vwv-templates.php:466
 msgid "Download unavailable."
 msgstr ""
 
-#: includes/class-vwv-templates.php:628
+#: includes/class-vwv-templates.php:631
 msgid "Template preview"
 msgstr ""
 
-#: includes/class-vwv-templates.php:628
+#: includes/class-vwv-templates.php:631
 msgid "Native scrolling is available."
 msgstr ""
 
-#: includes/class-vwv-templates.php:628
+#: includes/class-vwv-templates.php:631
 msgid "Enhanced scrolling is available."
 msgstr ""
 
