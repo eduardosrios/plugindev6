@@ -16,6 +16,13 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Social {
 
 	/**
+	 * Pure current setup and privacy observer installed by the shipped runtime.
+	 *
+	 * @var callable|null
+	 */
+	private static $vwv_boundary = null;
+
+	/**
 	 * Private app credential resolver.
 	 *
 	 * @var callable|null
@@ -104,27 +111,28 @@ final class VWV_Social {
 			return self::vwv_error( 'permission' );
 		}
 		$settings = array_merge( array( 'version' => '' ), $settings );
-		if ( ! self::vwv_provider( $provider ) || array_diff( array_keys( $settings ), array( 'enabled', 'client', 'redirect', 'returns', 'version' ) ) || ! is_bool( $settings['enabled'] ?? null ) || ! self::vwv_identifier( $settings['client'] ?? null ) || ! self::vwv_redirect( $settings['redirect'] ?? null ) || ! is_array( $settings['returns'] ?? null ) || ! array_is_list( $settings['returns'] ) || ! $settings['returns'] || count( $settings['returns'] ) > 20 || ! is_string( $settings['version'] ) ) {
+		if ( array_key_exists( 'revision', $settings ) ) {
 			return self::vwv_error( 'configuration' );
 		}
-		foreach ( $settings['returns'] as $path ) {
-			if ( ! self::vwv_path( $path ) ) {
-				return self::vwv_error( 'redirect' );
-			}
-		}
-		if ( ( 'facebook' === $provider && ! preg_match( '/^v[1-9][0-9]{0,2}\.[0-9]{1,2}$/D', $settings['version'] ) ) || ( 'facebook' !== $provider && '' !== $settings['version'] ) ) {
-			return self::vwv_error( 'version' );
-		}
 		$settings['revision'] = bin2hex( random_bytes( 16 ) );
+		$actor                = self::vwv_actor();
+		$initial              = VWV_Admission::vwv_read();
+		$data                 = is_wp_error( $initial ) ? $initial : self::vwv_namespace( $initial );
+		if ( is_wp_error( $data ) || ! is_string( $provider ) ) {
+			return self::vwv_error( 'configuration' );
+		}
+		$expected = $data['providers'][ $provider ] ?? null;
+		$boundary = self::vwv_boundary( $initial, 'configure', array( $provider, $expected, $settings ), $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $provider, $settings ) {
-				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
+			static function ( $state ) use ( $provider, $settings, $expected, $actor, $boundary ) {
+				$current = self::vwv_boundary( $state, 'configure', array( $provider, $expected, $settings ), $actor );
+				if ( is_wp_error( $current ) || $current !== $boundary ) {
+					return self::vwv_error( 'boundary' );
 				}
-				$data['providers'][ $provider ] = $settings;
-				$state['social']                = $data;
-				return $state;
+				return self::vwv_configure_candidate( $state, $provider, $settings, $expected, $actor, false );
 			}
 		);
 	}
@@ -196,7 +204,8 @@ final class VWV_Social {
 		);
 		$saved       = VWV_Admission::vwv_change(
 			static function ( $state ) use ( $id, $transaction, $now, $provider, $config ) {
-				$data = self::vwv_namespace( $state );
+				$before = $state;
+				$data   = self::vwv_namespace( $state );
 				if ( is_wp_error( $data ) || ( $data['providers'][ $provider ] ?? null ) !== $config ) {
 					return self::vwv_error( 'configuration' );
 				}
@@ -210,7 +219,7 @@ final class VWV_Social {
 				}
 				$data['transactions'][ $id ] = $transaction;
 				$state['social']             = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		if ( is_wp_error( $saved ) ) {
@@ -264,7 +273,8 @@ final class VWV_Social {
 		}
 		$saved = VWV_Admission::vwv_change(
 			static function ( $state ) use ( $id, $transaction, $provider, $subject ) {
-				$data = self::vwv_namespace( $state );
+				$before = $state;
+				$data   = self::vwv_namespace( $state );
 				if ( is_wp_error( $data ) || ( $data['transactions'][ $id ] ?? null ) !== $transaction || ! self::vwv_transaction( $transaction, $provider, $subject, $data ) ) {
 					return self::vwv_error( 'state' );
 				}
@@ -272,7 +282,7 @@ final class VWV_Social {
 				$data['transactions'][ $id ]['verifier'] = '';
 				$data['transactions'][ $id ]['nonce']    = '';
 				$state['social']                         = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		if ( is_wp_error( $saved ) || '' === $code ) {
@@ -301,13 +311,14 @@ final class VWV_Social {
 		);
 		$saved   = VWV_Admission::vwv_change(
 			static function ( $state ) use ( $id, $provider, $transaction, $receipt ) {
-				$data = self::vwv_namespace( $state );
+				$before = $state;
+				$data   = self::vwv_namespace( $state );
 				if ( is_wp_error( $data ) || ( $data['providers'][ $provider ] ?? null ) !== $transaction['config'] || true !== ( $data['transactions'][ $id ]['used'] ?? null ) || count( $data['receipts'] ) >= 10000 ) {
 					return self::vwv_error( 'configuration' );
 				}
 				$data['receipts'][ $id ] = $receipt;
 				$state['social']         = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		return is_wp_error( $saved ) ? $saved : array(
@@ -326,40 +337,62 @@ final class VWV_Social {
 	 */
 	public static function vwv_process( $id ) {
 		$subject = self::vwv_subject();
-		if ( is_wp_error( $subject ) || ! self::vwv_digest( $id, 64 ) || ! is_callable( self::$vwv_bridge ) ) {
+		$initial = VWV_Admission::vwv_read();
+		$data    = is_wp_error( $initial ) ? $initial : self::vwv_namespace( $initial );
+		$row     = is_array( $data ) && self::vwv_digest( $id, 64 ) ? ( $data['receipts'][ $id ] ?? null ) : null;
+		if ( is_wp_error( $subject ) || ! self::vwv_digest( $id, 64 ) || ! is_callable( self::$vwv_bridge ) || ! self::vwv_receipt( $row, $subject, $data ) ) {
 			return self::vwv_error( 'bridge' );
 		}
-		$lease = bin2hex( random_bytes( 16 ) );
-		$saved = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $subject, $lease ) {
-				$data = self::vwv_namespace( $state );
-				$row  = is_array( $data ) ? ( $data['receipts'][ $id ] ?? null ) : null;
-				if ( ! self::vwv_receipt( $row, $subject, $data ) ) {
+		$actor    = array(
+			'user'    => $subject['user'],
+			'session' => $subject['session'],
+		);
+		$binding  = self::vwv_current_binding( $data, $row['provider'], $row['key'] );
+		$facts    = array( $id, $row, $subject, $binding );
+		$boundary = self::vwv_boundary( $initial, 'process', $facts, $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
+		$bridge   = self::$vwv_bridge;
+		$observer = self::$vwv_boundary;
+		$strict   = null !== $boundary;
+		$lease    = bin2hex( random_bytes( 16 ) );
+		$relink   = bin2hex( random_bytes( 16 ) );
+		$saved    = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $id, $subject, $lease, $row, $actor, $binding, $facts, $boundary, $strict, $bridge, $observer ) {
+				$before  = $state;
+				$data    = self::vwv_namespace( $state );
+				$current = is_array( $data ) ? ( $data['receipts'][ $id ] ?? null ) : null;
+				if ( self::$vwv_bridge !== $bridge || self::$vwv_boundary !== $observer || ! self::vwv_receipt( $current, $subject, $data ) || $current !== $row || self::vwv_subject() !== $subject || self::vwv_current_binding( $data, $row['provider'], $row['key'] ) !== $binding || self::vwv_boundary( $state, 'process', $facts, $actor ) !== $boundary ) {
 					return self::vwv_error( 'receipt' );
 				}
 				if ( 'complete' === $row['status'] ) {
-					return $state;
+					return self::vwv_privacy_publish( $before, $state );
 				}
-				if ( $row['until'] > time() ) {
+				if ( $row['until'] > time() || ( $strict && isset( $row['effect'] ) ) ) {
 					return self::vwv_error( 'busy' );
 				}
-				$mapped = $data['identities'][ $row['key'] ] ?? 0;
-				if ( ! is_int( $mapped ) || 0 > $mapped ) {
-					return self::vwv_error( 'identity_conflict' );
-				}
+				$mapped = $binding['user'];
 				foreach ( $data['receipts'] as $other_id => $other ) {
-					if ( $other_id !== $id && is_array( $other ) && ( $other['key'] ?? null ) === $row['key'] && is_int( $other['until'] ?? null ) && $other['until'] > time() ) {
+					if ( $other_id !== $id && is_array( $other ) && ( $other['key'] ?? null ) === $row['key'] && ( ( is_int( $other['until'] ?? null ) && $other['until'] > time() ) || ( $strict && isset( $other['effect'] ) && ( ! is_array( $other['effect'] ) || 'complete' !== ( $other['effect']['status'] ?? null ) || ! in_array( $other['status'] ?? null, array( 'complete', 'revoked' ), true ) ) ) ) ) {
 						return self::vwv_error( 'busy' );
 					}
 				}
 				if ( ( 'login' === $row['intent'] && ! $mapped ) || ( 'register' === $row['intent'] && $mapped ) || ( 'link' === $row['intent'] && $mapped && $mapped !== $row['user'] ) ) {
 					return self::vwv_error( 'account_intent' );
 				}
-				$row['lease']            = $lease;
-				$row['until']            = time() + 30;
-				$data['receipts'][ $id ] = $row;
+				$current['lease'] = $lease;
+				$current['until'] = time() + 30;
+				if ( $strict ) {
+					$current['effect'] = array(
+						'id'      => self::vwv_effect_id( $row ),
+						'status'  => 'started',
+						'binding' => $binding,
+					);
+				}
+				$data['receipts'][ $id ] = $current;
 				$state['social']         = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		if ( is_wp_error( $saved ) ) {
@@ -372,32 +405,50 @@ final class VWV_Social {
 				'return' => $row['return'],
 			);
 		}
-		$row['mapped_user']     = $saved['social']['identities'][ $row['key'] ] ?? 0;
-		$row['idempotency_key'] = hash( 'sha256', 'social:' . $row['key'] . ':' . $row['intent'] . ':' . ( 'login' === $row['intent'] ? $row['session'] : $row['user'] ) );
-		$result                 = call_user_func( self::$vwv_bridge, $row );
-		$user                   = is_array( $result ) ? ( $result['user'] ?? 0 ) : 0;
-		$valid                  = is_int( $user ) && 0 < $user && get_userdata( $user ) && ( 'link' !== $row['intent'] || $user === $row['user'] ) && ( ! $row['mapped_user'] || $user === $row['mapped_user'] ) && ( 'register' !== $row['intent'] || ! user_can( $user, 'manage_options' ) );
-		$updated                = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $row, $lease, $subject, $valid, $user ) {
+		$claimed = $row;
+		$guard   = self::vwv_boundary( $saved, 'fulfill', array( $id, $claimed, $binding ), $actor );
+		$fresh   = VWV_Admission::vwv_read();
+		if ( self::$vwv_bridge !== $bridge || self::$vwv_boundary !== $observer || is_wp_error( $guard ) || is_wp_error( $fresh ) || self::vwv_subject() !== $subject || self::vwv_boundary( $fresh, 'fulfill', array( $id, $claimed, $binding ), $actor ) !== $guard ) {
+			return self::vwv_error( 'subject' );
+		}
+		$row['mapped_user']     = $binding['user'];
+		$row['idempotency_key'] = self::vwv_effect_id( $row );
+		try {
+			$result = call_user_func( $bridge, $row );
+		} catch ( Throwable $exception ) {
+			$result = self::vwv_error( 'account' );
+		}
+		$user    = is_array( $result ) ? ( $result['user'] ?? 0 ) : 0;
+		$valid   = is_int( $user ) && 0 < $user && get_userdata( $user ) && ( 'link' !== $row['intent'] || $user === $row['user'] ) && ( ! $row['mapped_user'] || $user === $row['mapped_user'] ) && ( 'register' !== $row['intent'] || ! user_can( $user, 'manage_options' ) );
+		$updated = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $id, $row, $claimed, $lease, $subject, $valid, $user, $binding, $actor, $guard, $strict, $relink, $bridge, $observer ) {
+				$before  = $state;
 				$data    = self::vwv_namespace( $state );
 				$current = is_array( $data ) ? ( $data['receipts'][ $id ] ?? null ) : null;
-				if ( ! self::vwv_receipt( $current, $subject, $data ) || $current['lease'] !== $lease || $current['until'] <= time() ) {
+				if ( self::$vwv_bridge !== $bridge || self::$vwv_boundary !== $observer || ! self::vwv_receipt( $current, $subject, $data ) || $current !== $claimed || $current['lease'] !== $lease || $current['until'] <= time() || self::vwv_subject() !== $subject || self::vwv_current_binding( $data, $row['provider'], $row['key'] ) !== $binding || self::vwv_boundary( $state, 'fulfill', array( $id, $claimed, $binding ), $actor ) !== $guard ) {
 					return self::vwv_error( 'receipt' );
+				}
+				if ( $valid && ( ! get_userdata( $user ) || ( 'register' === $row['intent'] && user_can( $user, 'manage_options' ) ) ) ) {
+					return self::vwv_error( 'account' );
 				}
 				$current['lease'] = '';
 				$current['until'] = 0;
+				if ( $strict ) {
+					$current['effect']['status'] = $valid ? 'complete' : 'uncertain';
+				}
 				if ( $valid ) {
-					$mapped = $data['identities'][ $row['key'] ] ?? 0;
-					if ( $mapped && $mapped !== $user ) {
-						return self::vwv_error( 'identity_conflict' );
-					}
 					$data['identities'][ $row['key'] ] = $user;
 					$current['local_user']             = $user;
 					$current['status']                 = 'complete';
+					if ( true === ( $binding['retirement']['active'] ?? false ) ) {
+						$retired_id                                  = hash( 'sha256', 'retired:' . $row['key'] );
+						$data['receipts'][ $retired_id ]['active']   = false;
+						$data['receipts'][ $retired_id ]['revision'] = $relink;
+					}
 				}
 				$data['receipts'][ $id ] = $current;
 				$state['social']         = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		return is_wp_error( $updated ) ? $updated : ( $valid ? array(
@@ -645,6 +696,16 @@ final class VWV_Social {
 		if ( ! is_array( $row ) || ! is_array( $data ) || ! self::vwv_provider( $row['provider'] ?? null ) || ! is_array( $row['config'] ?? null ) || ! self::vwv_identifier( $row['config']['client'] ?? null ) || ! is_array( $row['config']['returns'] ?? null ) || ! self::vwv_path( $row['return'] ?? null ) || ! in_array( $row['return'], $row['config']['returns'], true ) || ! self::vwv_digest( $row['id'] ?? null, 64 ) || ! is_array( $row['identity'] ?? null ) || ! is_bool( $row['identity']['email_verified'] ?? null ) || is_wp_error( self::vwv_identity( $row['identity']['sub'] ?? null, $row['identity']['name'] ?? null, $row['identity']['email'] ?? null, $row['identity']['email_verified'] ) ) ) {
 			return false;
 		}
+		if ( ! self::vwv_digest( $row['key'] ?? null, 64 ) || ! self::vwv_intent( $row['intent'] ?? null, $subject ) ) {
+			return false;
+		}
+		if ( isset( $row['effect'] ) && ( ! is_array( $row['effect'] ) || array_keys( $row['effect'] ) !== array( 'id', 'status', 'binding' ) || self::vwv_effect_id( $row ) !== $row['effect']['id'] || ! in_array( $row['effect']['status'], array( 'started', 'complete', 'uncertain' ), true ) || ! is_array( $row['effect']['binding'] ) || array_keys( $row['effect']['binding'] ) !== array( 'key', 'provider', 'client', 'user', 'retirement' ) || $row['effect']['binding']['key'] !== $row['key'] || $row['effect']['binding']['provider'] !== $row['provider'] || $row['effect']['binding']['client'] !== $row['config']['client'] || ! is_int( $row['effect']['binding']['user'] ) || $row['effect']['binding']['user'] < 0 || ( 'complete' === $row['status'] && 'complete' !== $row['effect']['status'] ) ) ) {
+			return false;
+		}
+		$binding = self::vwv_current_binding( $data, $row['provider'], $row['key'] ?? '' );
+		if ( is_wp_error( $binding ) || ( 'complete' === ( $row['status'] ?? null ) && ( $binding['user'] < 1 || ( $row['local_user'] ?? null ) !== $binding['user'] || true === ( $binding['retirement']['active'] ?? false ) ) ) || ( true === ( $binding['retirement']['active'] ?? false ) && ( 'link' !== ( $row['intent'] ?? null ) || $binding['user'] !== $subject['user'] ) ) ) {
+			return false;
+		}
 		return ( $data['providers'][ $row['provider'] ] ?? null ) === $row['config'] && true === ( $row['config']['enabled'] ?? null ) && ( $row['user'] ?? null ) === $subject['user'] && ( $row['session'] ?? null ) === $subject['session'] && ( $row['key'] ?? null ) === hash( 'sha256', $row['provider'] . ':' . $row['config']['client'] . ':' . $row['identity']['sub'] ) && is_int( $row['expires'] ?? null ) && $row['expires'] > time() && is_int( $row['until'] ?? null ) && is_string( $row['lease'] ?? null ) && is_int( $row['local_user'] ?? null ) && in_array( $row['status'] ?? null, array( 'verified', 'complete' ), true ) && self::vwv_intent( $row['intent'] ?? null, $subject );
 	}
 
@@ -822,5 +883,361 @@ final class VWV_Social {
 	 */
 	private static function vwv_error( $code ) {
 		return new WP_Error( 'vwv_social_' . $code, __( 'Social sign-in was not completed. Check the app setup or restart the intended sign-in action.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Installs the pure current setup and privacy observation bridge.
+	 *
+	 * @since 1.0.0
+	 * @param callable $bridge Receives candidate state, operation and exact binding.
+	 */
+	public static function vwv_set_boundary( callable $bridge ) {
+		self::$vwv_boundary = $bridge;
+	}
+
+	/**
+	 * Captures the actual management account and native session.
+	 *
+	 * @since 1.0.0
+	 * @return array Current account and session digest, or an empty legacy session.
+	 */
+	private static function vwv_actor() {
+		$token = function_exists( 'wp_get_session_token' ) ? wp_get_session_token() : '';
+		return array(
+			'user'    => get_current_user_id(),
+			'session' => '' === $token ? '' : hash( 'sha256', $token ),
+		);
+	}
+
+	/**
+	 * Checks the actual current actor without replacing native identity.
+	 *
+	 * @since 1.0.0
+	 * @param array $actor Previously observed account and session.
+	 * @return bool Whether the actual actor still matches.
+	 */
+	private static function vwv_actor_current( array $actor ) {
+		if ( array_keys( $actor ) !== array( 'user', 'session' ) || ! is_int( $actor['user'] ) || $actor['user'] < 0 || ! is_string( $actor['session'] ) || get_current_user_id() !== $actor['user'] ) {
+			return false;
+		}
+		if ( $actor['user'] ) {
+			return get_userdata( $actor['user'] ) && ( null === self::$vwv_boundary || self::vwv_actor() === $actor );
+		}
+		$subject = self::vwv_subject();
+		return ! is_wp_error( $subject ) && $actor['session'] === $subject['session'];
+	}
+
+	/**
+	 * Validates a typed pure observation of this exact candidate and operation.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Candidate admission state.
+	 * @param string $operation Exact operation name.
+	 * @param array  $binding Immutable operation facts.
+	 * @param array  $actor Actual account and session snapshot.
+	 * @return array|null|WP_Error Typed observation, legacy absence or rejection.
+	 */
+	private static function vwv_boundary( array $state, $operation, array $binding, array $actor ) {
+		if ( ! self::vwv_actor_current( $actor ) ) {
+			return self::vwv_error( 'subject' );
+		}
+		if ( null === self::$vwv_boundary ) {
+			return null;
+		}
+		$data = self::vwv_namespace( $state );
+		if ( is_wp_error( $data ) || ! preg_match( '/^[a-f0-9]{64}$/D', $actor['session'] ) ) {
+			return self::vwv_error( 'boundary' );
+		}
+		try {
+			$observation = call_user_func( self::$vwv_boundary, $state, $operation, $binding );
+		} catch ( Throwable $exception ) {
+			return self::vwv_error( 'boundary' );
+		}
+		$namespace = hash( 'sha256', wp_json_encode( $data ) );
+		$digest    = hash( 'sha256', wp_json_encode( $binding ) );
+		if ( is_wp_error( $observation ) ) {
+			return $observation;
+		}
+		if ( ! is_array( $observation ) || array_diff( array_keys( $observation ), array( 'schema', 'namespace', 'epoch', 'binding', 'actor', 'session' ) ) || 1 !== ( $observation['schema'] ?? null ) || ! is_int( $observation['epoch'] ?? null ) || $observation['epoch'] < 0 || ( $observation['namespace'] ?? null ) !== $namespace || ( $observation['binding'] ?? null ) !== $digest || ( $observation['actor'] ?? null ) !== $actor['user'] || ( $observation['session'] ?? null ) !== $actor['session'] ) {
+			return self::vwv_error( 'boundary' );
+		}
+		return $observation;
+	}
+
+
+	/**
+	 * Applies an exact prepared configuration inside the caller's existing CAS.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Candidate admission state.
+	 * @param string     $provider Selected provider identifier.
+	 * @param array      $settings Validated public configuration with prepared revision.
+	 * @param array|null $expected Exact old configuration, or null for an absent row.
+	 * @param array      $actor Actual native account and session snapshot.
+	 * @return array|WP_Error Next whole state or rejection; no persistence is performed.
+	 */
+	public static function vwv_configure_state( array $state, $provider, array $settings, $expected, array $actor ) {
+		return self::vwv_configure_candidate( $state, $provider, $settings, $expected, $actor, true );
+	}
+
+	/**
+	 * Shares configuration validation with the unchanged public wrapper contract.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Candidate admission state.
+	 * @param string     $provider Selected provider.
+	 * @param array      $settings Prepared configuration including revision.
+	 * @param array|null $expected Exact previous row or absence.
+	 * @param array      $actor Actual initiating actor.
+	 * @param bool       $required Whether the runtime boundary is mandatory.
+	 * @return array|WP_Error Next whole candidate or rejection.
+	 */
+	private static function vwv_configure_candidate( array $state, $provider, array $settings, $expected, array $actor, $required ) {
+		$before = $state;
+		if ( ! self::vwv_actor_current( $actor ) || $actor['user'] < 1 || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && ! is_array( $expected ) ) || ! is_string( $settings['revision'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $settings['revision'] ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		if ( ! self::vwv_provider( $provider ) || array_diff( array_keys( $settings ), array( 'enabled', 'client', 'redirect', 'returns', 'version', 'revision' ) ) || ! is_bool( $settings['enabled'] ?? null ) || ! self::vwv_identifier( $settings['client'] ?? null ) || ! self::vwv_redirect( $settings['redirect'] ?? null ) || ! is_array( $settings['returns'] ?? null ) || ! array_is_list( $settings['returns'] ) || ! $settings['returns'] || count( $settings['returns'] ) > 20 || ! is_string( $settings['version'] ?? null ) ) {
+			return self::vwv_error( 'configuration' );
+		}
+
+		foreach ( $settings['returns'] as $path ) {
+			if ( ! self::vwv_path( $path ) ) {
+				return self::vwv_error( 'redirect' );
+			}
+		}
+		if ( ( 'facebook' === $provider && ! preg_match( '/^v[1-9][0-9]{0,2}\.[0-9]{1,2}$/D', $settings['version'] ) ) || ( 'facebook' !== $provider && '' !== $settings['version'] ) ) {
+			return self::vwv_error( 'version' );
+		}
+		$data = self::vwv_namespace( $state );
+		if ( is_wp_error( $data ) || ( $data['providers'][ $provider ] ?? null ) !== $expected ) {
+			return self::vwv_error( 'configuration' );
+		}
+		$observation = self::vwv_boundary( $state, 'configure', array( $provider, $expected, $settings ), $actor );
+		if ( is_wp_error( $observation ) || ( $required && null === $observation ) ) {
+			return is_wp_error( $observation ) ? $observation : self::vwv_error( 'boundary' );
+		}
+		$data['providers'][ $provider ] = $settings;
+		$state['social']                = $data;
+		return self::vwv_privacy_publish( $before, $state );
+	}
+
+
+	/**
+	 * Reads an exact owned native identity binding for a subsequent unlink.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Selected provider.
+	 * @param string $key Hashed provider identity key.
+	 * @return array|WP_Error Current positive ownership and retirement generation.
+	 */
+	public static function vwv_binding( $provider, $key ) {
+		$subject = self::vwv_subject();
+		$state   = VWV_Admission::vwv_read();
+		$data    = is_wp_error( $state ) ? $state : self::vwv_namespace( $state );
+		$binding = is_wp_error( $data ) ? $data : self::vwv_current_binding( $data, $provider, $key );
+		return is_wp_error( $subject ) || is_wp_error( $binding ) || $subject['user'] < 1 || $binding['user'] !== $subject['user'] ? self::vwv_error( 'identity_conflict' ) : $binding;
+	}
+
+	/**
+	 * Validates positive identity provenance without inferring an email owner.
+	 *
+	 * @since 1.0.0
+	 * @param array  $data Current native namespace.
+	 * @param string $provider Selected provider.
+	 * @param string $key Hashed provider identity key.
+	 * @return array|WP_Error Exact current mapping and retirement row.
+	 */
+	private static function vwv_current_binding( array $data, $provider, $key ) {
+		if ( ! self::vwv_provider( $provider ) || ! self::vwv_digest( $key, 64 ) ) {
+			return self::vwv_error( 'identity_conflict' );
+		}
+		$config  = $data['providers'][ $provider ] ?? null;
+		$user    = $data['identities'][ $key ] ?? 0;
+		$retired = $data['receipts'][ hash( 'sha256', 'retired:' . $key ) ] ?? null;
+		if ( ! self::vwv_provider( $provider ) || ! self::vwv_digest( $key, 64 ) || ! is_array( $config ) || ! self::vwv_identifier( $config['client'] ?? null ) || ! is_int( $user ) || $user < 0 || ( $user && ! get_userdata( $user ) ) ) {
+			return self::vwv_error( 'identity_conflict' );
+		}
+		if ( null !== $retired && ( ! is_array( $retired ) || array_diff( array_keys( $retired ), array( 'kind', 'key', 'provider', 'client', 'user', 'revision', 'active', 'retired_at' ) ) || 'retirement' !== ( $retired['kind'] ?? null ) || ( $retired['key'] ?? null ) !== $key || ( $retired['provider'] ?? null ) !== $provider || ( $retired['client'] ?? null ) !== $config['client'] || ! is_int( $retired['user'] ?? null ) || $retired['user'] < 1 || $retired['user'] !== $user || ! self::vwv_digest( $retired['revision'] ?? null, 32 ) || ! is_bool( $retired['active'] ?? null ) || ! is_int( $retired['retired_at'] ?? null ) || $retired['retired_at'] < 1 || $retired['retired_at'] > time() ) ) {
+			return self::vwv_error( 'identity_conflict' );
+		}
+		return array(
+			'key'        => $key,
+			'provider'   => $provider,
+			'client'     => $config['client'],
+			'user'       => $user,
+			'retirement' => $retired,
+		);
+	}
+
+	/**
+	 * Retires an explicitly reauthenticated account link without losing its owner.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Selected provider.
+	 * @param string $key Hashed provider identity key.
+	 * @param array  $expected Previously displayed exact binding.
+	 * @return array|WP_Error Saved state or current authority failure.
+	 */
+	public static function vwv_unlink( $provider, $key, array $expected ) {
+		$subject = self::vwv_subject();
+		$initial = VWV_Admission::vwv_read();
+		if ( is_wp_error( $subject ) || is_wp_error( $initial ) || ! self::vwv_intent( 'link', $subject ) || null === self::$vwv_boundary ) {
+			return self::vwv_error( 'reauthentication' );
+		}
+		$actor    = array(
+			'user'    => $subject['user'],
+			'session' => $subject['session'],
+		);
+		$binding  = array( $provider, $key, $expected, $subject );
+		$boundary = self::vwv_boundary( $initial, 'unlink', $binding, $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
+		$revision = bin2hex( random_bytes( 16 ) );
+		$now      = time();
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $provider, $key, $expected, $subject, $actor, $binding, $boundary, $revision, $now ) {
+				$before  = $state;
+				$data    = self::vwv_namespace( $state );
+				$current = is_wp_error( $data ) ? $data : self::vwv_current_binding( $data, $provider, $key );
+				if ( is_wp_error( $current ) || $current !== $expected || $current['user'] !== $subject['user'] || self::vwv_subject() !== $subject || ! self::vwv_intent( 'link', $subject ) || self::vwv_boundary( $state, 'unlink', $binding, $actor ) !== $boundary ) {
+					return self::vwv_error( 'identity_conflict' );
+				}
+				if ( ! isset( $data['receipts'][ hash( 'sha256', 'retired:' . $key ) ] ) && count( $data['receipts'] ) >= 10000 ) {
+					return self::vwv_error( 'capacity' );
+				}
+				$data            = self::vwv_retire_projection( $data, $provider, $key, $subject['user'], $current['client'], $revision, $now, false );
+				$state['social'] = $data;
+				return self::vwv_privacy_publish( $before, $state );
+			}
+		);
+	}
+
+
+	/**
+	 * Derives a stable account-effect identifier without provider secrets.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Verified native receipt.
+	 * @return string SHA256 identifier shared by retries of the same intent.
+	 */
+	private static function vwv_effect_id( array $row ) {
+		return hash( 'sha256', 'social:' . $row['key'] . ':' . $row['intent'] . ':' . ( 'login' === $row['intent'] ? $row['session'] : $row['user'] ) );
+	}
+	/**
+	 * Publishes a strict candidate through the genuine privacy barrier.
+	 *
+	 * @since 1.0.0
+	 * @param array $before Original candidate.
+	 * @param array $next Authorized domain candidate.
+	 * @return array|WP_Error Candidate or unavailable privacy integration.
+	 */
+	private static function vwv_privacy_publish( array $before, array $next ) {
+		if ( null === self::$vwv_boundary ) {
+			return $next;
+		}
+		if ( ! is_callable( array( 'VWV_Reports', 'vwv_audience_write' ) ) ) {
+			return self::vwv_error( 'boundary' );
+		}
+		return VWV_Reports::vwv_audience_write( $before, $next, 'social' );
+	}
+
+	/**
+	 * Projects a typed identity retirement without persistence or authority.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact supplied candidate.
+	 * @param array $expected Exact existing identity aggregate.
+	 * @param array $prepared Fixed plan-bound retirement facts.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	public static function vwv_privacy_project( array $state, array $expected, array $prepared ) {
+		$data = self::vwv_namespace( $state );
+		if ( is_wp_error( $data ) || array( 'schema', 'key', 'provider', 'client', 'user', 'identity', 'retirement', 'receipts' ) !== array_keys( $expected ) || array( 'schema', 'locator', 'run', 'plan_time', 'revision', 'user', 'before', 'after' ) !== array_keys( $prepared ) || 1 !== $expected['schema'] || 1 !== $prepared['schema'] || ! self::vwv_digest( $expected['key'], 64 ) || ! self::vwv_provider( $expected['provider'] ) || ! self::vwv_identifier( $expected['client'] ) || ! is_int( $expected['user'] ) || $expected['user'] < 1 || $expected['identity'] !== $expected['user'] || $prepared['user'] !== $expected['user'] || ( $data['identities'][ $expected['key'] ] ?? null ) !== $expected['identity'] || ! is_array( $expected['receipts'] ) || ! self::vwv_digest( $prepared['run'], 64 ) || ! self::vwv_digest( $prepared['revision'], 32 ) || ! self::vwv_digest( $prepared['before'], 64 ) || ! self::vwv_digest( $prepared['after'], 64 ) || 'socialidentity:' . $expected['key'] !== $prepared['locator'] || ! is_int( $prepared['plan_time'] ) || $prepared['plan_time'] < 1 ) {
+			return self::vwv_error( 'privacy' );
+		}
+		$retired = $data['receipts'][ hash( 'sha256', 'retired:' . $expected['key'] ) ] ?? null;
+		if ( $retired !== $expected['retirement'] || ( null !== $retired && ( ( $retired['user'] ?? null ) !== $expected['user'] || ( $retired['provider'] ?? null ) !== $expected['provider'] || ( $retired['client'] ?? null ) !== $expected['client'] ) ) ) {
+			return self::vwv_error( 'privacy' );
+		}
+		$receipts = array();
+		foreach ( $data['receipts'] as $id => $row ) {
+			if ( is_array( $row ) && ! isset( $row['kind'] ) && ( $row['key'] ?? null ) === $expected['key'] ) {
+				if ( ( $row['provider'] ?? null ) !== $expected['provider'] || ( $row['config']['client'] ?? null ) !== $expected['client'] || ! is_array( $row['identity'] ?? null ) || hash( 'sha256', $row['provider'] . ':' . $row['config']['client'] . ':' . ( $row['identity']['sub'] ?? '' ) ) !== $expected['key'] ) {
+					return self::vwv_error( 'privacy' );
+				}
+				$receipts[ $id ] = $row;
+			}
+		}
+		if ( $receipts !== $expected['receipts'] || ( null === $retired && count( $data['receipts'] ) >= 10000 ) ) {
+			return self::vwv_error( 'privacy' );
+		}
+		$original = $data;
+		$data     = self::vwv_retire_projection( $data, $expected['provider'], $expected['key'], $expected['user'], $expected['client'], $prepared['revision'], $prepared['plan_time'], true );
+		if ( ( $retired['revision'] ?? null ) === $prepared['revision'] && $original !== $data ) {
+			return self::vwv_error( 'privacy' );
+		}
+		$state['social'] = $data;
+		return $state;
+	}
+
+	/**
+	 * Requires the actual native erasure claim before projecting retirement.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact supplied candidate.
+	 * @param array $expected Exact existing identity aggregate.
+	 * @param array $prepared Fixed plan-bound retirement facts.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	public static function vwv_privacy_retire_state( array $state, array $expected, array $prepared ) {
+		if ( ! is_callable( array( 'VWV_Reports', 'vwv_audience_erasure' ) ) ) {
+			return self::vwv_error( 'privacy' );
+		}
+		$claim = VWV_Reports::vwv_audience_erasure( $state, $prepared['locator'] ?? '', $expected, $prepared );
+		if ( is_wp_error( $claim ) ) {
+			return $claim;
+		}
+		return self::vwv_privacy_project( $state, $expected, $prepared );
+	}
+
+	/**
+	 * Shares ordinary unlink retirement and optional privacy minimization.
+	 *
+	 * @since 1.0.0
+	 * @param array  $data Exact domain namespace.
+	 * @param string $provider Approved provider identifier.
+	 * @param string $key Exact record or identity reference.
+	 * @param int    $user Original positive native owner.
+	 * @param string $client Exact original provider client.
+	 * @param string $revision Prepared retirement revision.
+	 * @param int    $now Fixed account-plan time.
+	 * @param bool   $redact Whether to minimize eligible profile fields.
+	 * @return array Domain projection.
+	 */
+	private static function vwv_retire_projection( array $data, string $provider, string $key, int $user, string $client, string $revision, int $now, bool $redact ) {
+		foreach ( $data['receipts'] as $id => $row ) {
+			if ( is_array( $row ) && ( $row['key'] ?? null ) === $key && ! isset( $row['kind'] ) ) {
+				$data['receipts'][ $id ]['status'] = 'revoked';
+				if ( $redact ) {
+					$data['receipts'][ $id ]['identity']['name']           = '';
+					$data['receipts'][ $id ]['identity']['email']          = '';
+					$data['receipts'][ $id ]['identity']['email_verified'] = false;
+					$data['receipts'][ $id ]['session']                    = '';
+				}
+			}
+		}
+		$data['receipts'][ hash( 'sha256', 'retired:' . $key ) ] = array(
+			'kind'       => 'retirement',
+			'key'        => $key,
+			'provider'   => $provider,
+			'client'     => $client,
+			'user'       => $user,
+			'revision'   => $revision,
+			'active'     => true,
+			'retired_at' => $now,
+		);
+		return $data;
 	}
 }

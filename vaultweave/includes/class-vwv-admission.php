@@ -16,6 +16,131 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Admission {
 
 	/**
+	 * Exact successful settlement facts. No factory accepts caller-provided proof.
+	 *
+	 * @var array
+	 */
+	private readonly array $vwv_completion;
+
+	/**
+	 * Prevents reuse of an already inspected completion.
+	 *
+	 * @var bool
+	 */
+	private bool $vwv_completion_used = false;
+
+	/**
+	 * Retains only facts from an actual successful settlement CAS.
+	 *
+	 * @param array $facts Private original settlement facts.
+	 */
+	private function __construct( array $facts ) {
+		$this->vwv_completion = $facts;
+	}
+
+	/** Prevents cloning a completion object. */
+	private function __clone() {}
+
+	/**
+	 * Rejects serialization of request-local completion authority.
+	 *
+	 * @return array Never returns.
+	 * @throws RuntimeException Always, because completion is request-local.
+	 */
+	public function __serialize(): array {
+		return throw new RuntimeException( 'Private delivery completion cannot be serialized.' );
+	}
+
+	/**
+	 * Rejects reconstitution of completion authority.
+	 *
+	 * @param array $data Untrusted serialized input.
+	 * @return void Never returns.
+	 * @throws RuntimeException Always, because no serialized proof is valid.
+	 */
+	public function __unserialize( array $data ): void {
+		throw new RuntimeException( 'Private delivery completion cannot be restored.' );
+	}
+
+	/**
+	 * Projects exactly the completed transfer's own password uses locally.
+	 *
+	 * This does not grant access. The caller must evaluate the current Policy
+	 * under a fresh entitlement observation and retain every physical check.
+	 *
+	 * @param mixed $completion Actual native successful settlement object.
+	 * @param array $state Fresh current Admission state.
+	 * @param mixed $binding Exact original outer callback object identity.
+	 * @param int   $file Original native file.
+	 * @param int   $user_id Original actual actor.
+	 * @return array|WP_Error Local candidate projection or denial.
+	 */
+	public static function vwv_completion_state( $completion, array $state, $binding, $file, $user_id ) {
+		if ( ! $completion instanceof self || ! isset( $completion->vwv_completion ) || $completion->vwv_completion_used ) {
+			return self::vwv_completion_error();
+		}
+		$facts = $completion->vwv_completion;
+		if ( $facts['binding'] !== $binding || $facts['session']['file'] !== $file || $facts['session']['user'] !== $user_id ) {
+			return self::vwv_completion_error();
+		}
+		$completion->vwv_completion_used = true;
+		if ( ! self::vwv_valid( $state ) || $state['revision'] < $facts['revision'] || array_key_exists( $facts['request'], $state['sessions'] ) || ! self::vwv_completion_accounting( $state, $facts['session'] ) || $facts['emitted'] !== $facts['session']['bytes'] ) {
+			return self::vwv_completion_error();
+		}
+		foreach ( $facts['session']['passwords'] as $password ) {
+			--$state['usage']['passwords'][ $password['scope'] ][ $password['id'] ]['uses'];
+		}
+		return $state;
+	}
+
+	/**
+	 * Checks that exact original allocations remain charged in their generations.
+	 *
+	 * @param array $state Current candidate or post-settlement state.
+	 * @param array $session Exact native original reservation.
+	 * @return bool Whether a full completed transfer has intact accounting.
+	 */
+	private static function vwv_completion_accounting( array $state, array $session ) {
+		foreach ( array( 'file', 'user', 'bytes', 'started', 'rate' ) as $field ) {
+			if ( ! is_int( $session[ $field ] ?? null ) || $session[ $field ] < 0 ) {
+				return false;
+			}
+		}
+		if ( $session['file'] < 1 || ! is_string( $session['grant'] ?? null ) || ! is_array( $session['scopes'] ?? null ) || ! is_array( $session['passwords'] ?? null ) || isset( $session['kind'] ) ) {
+			return false;
+		}
+		foreach ( $session['scopes'] as $key => $identity ) {
+			$usage = $state['usage']['scopes'][ $key ] ?? null;
+			if ( ! is_array( $identity ) || ! is_array( $usage ) || ! is_int( $identity['generation'] ?? null ) || $identity['generation'] < 1 || ( $usage['generation'] ?? null ) !== $identity['generation'] || ( $usage['started'] ?? null ) !== ( $identity['started'] ?? null ) || ! is_int( $usage['count'] ?? null ) || $usage['count'] < 1 || ! is_int( $usage['bytes'] ?? null ) || $usage['bytes'] < $session['bytes'] ) {
+				return false;
+			}
+		}
+		$seen = array();
+		foreach ( $session['passwords'] as $password ) {
+			if ( ! is_array( $password ) || ! is_string( $password['scope'] ?? null ) || ! is_string( $password['id'] ?? null ) || ! is_int( $password['generation'] ?? null ) || $password['generation'] < 1 ) {
+				return false;
+			}
+			$key   = $password['scope'] . ':' . $password['id'];
+			$usage = $state['usage']['passwords'][ $password['scope'] ][ $password['id'] ] ?? null;
+			if ( isset( $seen[ $key ] ) || ! is_array( $usage ) || ( $usage['generation'] ?? null ) !== $password['generation'] || ! is_int( $usage['uses'] ?? null ) || $usage['uses'] < 1 ) {
+				return false;
+			}
+			$seen[ $key ] = true;
+		}
+		return true;
+	}
+
+	/**
+	 * Reports invalid or uncertain completion without exposing private facts.
+	 *
+	 * @return WP_Error Current completion denial.
+	 */
+	private static function vwv_completion_error() {
+		return new WP_Error( 'vwv_completion_invalid', __( 'The completed transfer could not be verified safely.', 'vaultweave' ) );
+	}
+
+
+	/**
 	 * Reads exactly one valid existing state, never initializes during admission.
 	 *
 	 * @since 1.0.0
@@ -102,123 +227,60 @@ final class VWV_Admission {
 		if ( ! is_int( $bytes ) || $bytes < 0 || ! preg_match( '/^[a-f0-9]{32}$/D', $request_id ) ) {
 			return new WP_Error( 'vwv_reservation', __( 'The transfer reservation is invalid.', 'vaultweave' ) );
 		}
-		return self::vwv_change(
-			static function ( $state ) use ( $id, $user_id, $bytes, $grant_id, $context, $request_id ) {
-				$permission = VWV_Policy::vwv_check_state( $state, $id, $user_id, $context );
-				if ( is_wp_error( $permission ) ) {
-					return $permission;
-				}
-				$rate = VWV_Policy::vwv_rate( $state, $id );
-				if ( is_wp_error( $rate ) ) {
-					return $rate;
-				}
-				$limits = VWV_Policy::vwv_limits( $state, $id, $user_id, $context );
-				if ( is_wp_error( $limits ) ) {
-					return $limits;
-				}
-				if ( $grant_id ) {
-					$grant = $state['grants'][ $grant_id ] ?? null;
-					if ( ! is_array( $grant ) || ! is_int( $grant['max_uses'] ?? null ) || $grant['max_uses'] < 0 ) {
-						return new WP_Error( 'vwv_grant_state', __( 'The private link is unavailable.', 'vaultweave' ) );
-					}
-					$limits[] = array(
-						'key'        => 'link:' . $grant_id,
-						'count'      => $grant['max_uses'],
-						'bytes'      => 0,
-						'period'     => 0,
-						'concurrent' => 0,
-					);
-				}
-				if ( isset( $state['sessions'][ $request_id ] ) ) {
-					return new WP_Error( 'vwv_duplicate_transfer', __( 'This transfer has already started.', 'vaultweave' ) );
-				}
-				$now       = time();
-				$scopes    = array();
-				$passwords = array();
-				foreach ( $limits as $limit ) {
-					if ( ! is_array( $limit ) || ! is_string( $limit['key'] ?? null ) || ! preg_match( '/^[a-z0-9:_-]{1,160}$/D', $limit['key'] ) ) {
-						return new WP_Error( 'vwv_budget_state', __( 'A delivery allowance is invalid.', 'vaultweave' ) );
-					}
-					foreach ( array( 'count', 'bytes', 'period', 'concurrent' ) as $number ) {
-						if ( ! is_int( $limit[ $number ] ?? null ) || $limit[ $number ] < 0 ) {
-							return new WP_Error( 'vwv_budget_state', __( 'A delivery allowance is invalid.', 'vaultweave' ) );
+		$state = self::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		return VWV_Policy::vwv_with_entitlements(
+			$state,
+			array(
+				array(
+					'file' => $id,
+					'user' => $user_id,
+				),
+			),
+			static function () use ( $id, $user_id, $bytes, $grant_id, $context, $request_id ) {
+				return self::vwv_change(
+					static function ( $state ) use ( $id, $user_id, $bytes, $grant_id, $context, $request_id ) {
+						$permission = VWV_Policy::vwv_check_state( $state, $id, $user_id, $context );
+						if ( is_wp_error( $permission ) ) {
+							return $permission;
 						}
-					}
-					$key = $limit['key'];
-					if ( isset( $limit['password_scope'], $limit['password_id'] ) ) {
-						$password_scope = $limit['password_scope'];
-						$password_id    = $limit['password_id'];
-						$password_key   = $password_scope . ':' . $password_id;
-						if ( ! isset( $passwords[ $password_key ] ) ) {
-							$password_usage = $state['usage']['passwords'][ $password_scope ][ $password_id ] ?? array( 'uses' => 0 );
-							if ( ! is_array( $password_usage ) || ! is_int( $password_usage['uses'] ?? null ) || $password_usage['uses'] < 0 || $password_usage['uses'] >= PHP_INT_MAX - 1 ) {
-								return new WP_Error( 'vwv_password_usage', __( 'The password allowance needs recovery.', 'vaultweave' ) );
+						$rate = VWV_Policy::vwv_rate( $state, $id );
+						if ( is_wp_error( $rate ) ) {
+							return $rate;
+						}
+						$limits = VWV_Policy::vwv_limits( $state, $id, $user_id, $context );
+						if ( is_wp_error( $limits ) ) {
+							return $limits;
+						}
+						if ( $grant_id ) {
+							$grant = $state['grants'][ $grant_id ] ?? null;
+							if ( ! is_array( $grant ) || ! is_int( $grant['max_uses'] ?? null ) || $grant['max_uses'] < 0 ) {
+								return new WP_Error( 'vwv_grant_state', __( 'The private link is unavailable.', 'vaultweave' ) );
 							}
-							++$password_usage['uses'];
-							$state['usage']['passwords'][ $password_scope ][ $password_id ] = $password_usage;
-							$passwords[ $password_key ]                                     = array(
-								'scope' => $password_scope,
-								'id'    => $password_id,
+							$limits[] = array(
+								'key'        => 'link:' . $grant_id,
+								'count'      => $grant['max_uses'],
+								'bytes'      => 0,
+								'period'     => 0,
+								'concurrent' => 0,
 							);
 						}
-					}
-					$usage = $state['usage']['scopes'][ $key ] ?? array(
-						'count'      => 0,
-						'bytes'      => 0,
-						'started'    => $now,
-						'period'     => $limit['period'],
-						'generation' => $state['revision'] + 1,
-					);
-					if ( ! is_array( $usage ) || ! is_int( $usage['count'] ?? null ) || ! is_int( $usage['bytes'] ?? null ) || ! is_int( $usage['started'] ?? null ) || $usage['count'] < 0 || $usage['bytes'] < 0 || $usage['period'] !== $limit['period'] ) {
-						return new WP_Error( 'vwv_budget_state', __( 'The saved delivery allowance needs recovery.', 'vaultweave' ) );
-					}
-					if ( $limit['period'] && $now - $usage['started'] >= $limit['period'] ) {
-						$usage = array(
-							'count'      => 0,
-							'bytes'      => 0,
-							'started'    => $now,
-							'period'     => $limit['period'],
-							'generation' => $state['revision'] + 1,
+						return self::vwv_charge_state(
+							$state,
+							array(
+								'file'   => $id,
+								'user'   => $user_id,
+								'grant'  => $grant_id,
+								'bytes'  => $bytes,
+								'rate'   => $rate,
+								'limits' => $limits,
+							),
+							$request_id
 						);
 					}
-					if ( ! isset( $usage['generation'] ) ) {
-						// Legacy outstanding transfers retain conservative charges on migration.
-						$usage['generation'] = $state['revision'] + 1;
-					}
-					if ( ! is_int( $usage['generation'] ) || $usage['generation'] < 1 ) {
-						return new WP_Error( 'vwv_budget_generation', __( 'The delivery allowance generation needs recovery.', 'vaultweave' ) );
-					}
-					if ( $usage['count'] >= PHP_INT_MAX - 1 || $bytes > PHP_INT_MAX - $usage['bytes'] || ( $limit['count'] && $usage['count'] >= $limit['count'] ) || ( $limit['bytes'] && ( $bytes > $limit['bytes'] || $usage['bytes'] > $limit['bytes'] - $bytes ) ) ) {
-						return new WP_Error( 'vwv_allowance_exhausted', __( 'The download allowance is exhausted.', 'vaultweave' ) );
-					}
-					$active = 0;
-					foreach ( $state['sessions'] as $session ) {
-						if ( isset( $session['scopes'][ $key ] ) ) {
-							++$active;
-						}
-					}
-					if ( $limit['concurrent'] && $active >= $limit['concurrent'] ) {
-						return new WP_Error( 'vwv_transfer_limit', __( 'The active download limit has been reached.', 'vaultweave' ) );
-					}
-					++$usage['count'];
-					$usage['bytes']                  += $bytes;
-					$state['usage']['scopes'][ $key ] = $usage;
-					$scopes[ $key ]                   = array(
-						'generation' => $usage['generation'],
-						'started'    => $usage['started'],
-					);
-				}
-				$state['sessions'][ $request_id ] = array(
-					'file'      => (int) $id,
-					'user'      => (int) $user_id,
-					'grant'     => (string) $grant_id,
-					'bytes'     => $bytes,
-					'started'   => $now,
-					'scopes'    => $scopes,
-					'passwords' => $passwords,
-					'rate'      => $rate,
 				);
-				return $state;
 			}
 		);
 	}
@@ -230,26 +292,39 @@ final class VWV_Admission {
 	 * @param string $request_id Internal transfer identifier.
 	 * @param int    $emitted Bytes known written to the response stream.
 	 * @param bool   $known_finished Whether this worker has stopped emitting.
-	 * @return array|WP_Error
+	 * @param array  $completion Optional exact outer binding and original session.
+	 * @return array|self|WP_Error Original state, verified completion or denial.
 	 */
-	public static function vwv_finish( $request_id, $emitted, $known_finished = true ) {
+	public static function vwv_finish( $request_id, $emitted, $known_finished = true, array $completion = array() ) {
 		if ( ! $known_finished || ! is_int( $emitted ) || $emitted < 0 ) {
 			return new WP_Error( 'vwv_uncertain_transfer', __( 'The unfinished transfer remains reserved safely.', 'vaultweave' ) );
 		}
-		return self::vwv_change(
-			static function ( $state ) use ( $request_id, $emitted ) {
+		if ( $completion && ( array_keys( $completion ) !== array( 'binding', 'session' ) || ! $completion['binding'] instanceof stdClass || get_object_vars( $completion['binding'] ) || ! is_array( $completion['session'] ) ) ) {
+			return self::vwv_completion_error();
+		}
+		$facts  = null;
+		$result = self::vwv_change(
+			static function ( $state ) use ( $request_id, $emitted, $completion, &$facts ) {
+				$facts   = null;
 				$session = $state['sessions'][ $request_id ] ?? null;
+				if ( $completion && ( $session !== $completion['session'] || ! is_array( $session ) || ! self::vwv_completion_accounting( $state, $session ) || $emitted !== $session['bytes'] ) ) {
+					return self::vwv_completion_error();
+				}
 				if ( ! is_array( $session ) ) {
 					return $state;
 				}
 				if ( $emitted > $session['bytes'] ) {
 					return new WP_Error( 'vwv_transfer_bytes', __( 'The transfer byte report is invalid.', 'vaultweave' ) );
 				}
+				$refunds = self::vwv_refunds( $session, $emitted );
+				if ( is_wp_error( $refunds ) ) {
+					return $refunds;
+				}
 				foreach ( $session['scopes'] as $key => $identity ) {
 					$usage           = $state['usage']['scopes'][ $key ] ?? null;
 					$same_generation = is_array( $identity ) ? ( $usage['generation'] ?? null ) === $identity['generation'] : ! isset( $usage['generation'] ) && ( $usage['started'] ?? null ) === $identity;
 					if ( is_array( $usage ) && $same_generation ) {
-						$usage['bytes'] = max( 0, $usage['bytes'] - ( $session['bytes'] - $emitted ) );
+						$usage['bytes'] = max( 0, $usage['bytes'] - $refunds[ $key ] );
 						if ( 0 === $emitted && $session['bytes'] > 0 ) {
 							$usage['count'] = max( 0, $usage['count'] - 1 );
 						}
@@ -260,15 +335,32 @@ final class VWV_Admission {
 					foreach ( $session['passwords'] ?? array() as $password ) {
 						$scope = $password['scope'];
 						$id    = $password['id'];
-						if ( isset( $state['usage']['passwords'][ $scope ][ $id ]['uses'] ) ) {
+						if ( isset( $state['usage']['passwords'][ $scope ][ $id ]['uses'] ) && ( $state['usage']['passwords'][ $scope ][ $id ]['generation'] ?? null ) === ( $password['generation'] ?? null ) ) {
 							$state['usage']['passwords'][ $scope ][ $id ]['uses'] = max( 0, $state['usage']['passwords'][ $scope ][ $id ]['uses'] - 1 );
 						}
 					}
 				}
 				unset( $state['sessions'][ $request_id ] );
+				if ( $completion ) {
+					$facts = array(
+						'request' => $request_id,
+						'session' => $session,
+						'emitted' => $emitted,
+						'binding' => $completion['binding'],
+					);
+				}
 				return $state;
 			}
 		);
+
+		if ( ! $completion || is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( ! is_array( $facts ) ) {
+			return self::vwv_completion_error();
+		}
+		$facts['revision'] = $result['revision'];
+		return new self( $facts );
 	}
 
 	/**
@@ -303,5 +395,256 @@ final class VWV_Admission {
 				return $state;
 			}
 		);
+	}
+
+	/**
+	 * Reserves one current package and all selected child budgets atomically.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Native package ID.
+	 * @param int    $actor Actual current user.
+	 * @param array  $proof Request-local package proof.
+	 * @param array  $range Normalized response offset and length.
+	 * @param string $request_id Unique internal transfer ID.
+	 * @return array|WP_Error Updated admission state or safe denial.
+	 */
+	public static function vwv_reserve_package( $package, $actor, array $proof, array $range, $request_id ) {
+		if ( ! is_int( $package ) || $package < 1 || ! is_int( $actor ) || get_current_user_id() !== $actor || ! is_string( $request_id ) || ! preg_match( '/^[a-f0-9]{32}$/D', $request_id ) ) {
+			return self::vwv_accounting_error();
+		}
+		return VWV_Packages::vwv_with_entitlements(
+			$proof,
+			$actor,
+			static function () use ( $package, $actor, $proof, $range, $request_id ) {
+				return self::vwv_change(
+					static function ( $state ) use ( $package, $actor, $proof, $range, $request_id ) {
+						$plan = VWV_Packages::vwv_admission( $proof, $state, $actor, $range );
+						if ( is_wp_error( $plan ) || $plan['file'] !== $package ) {
+							return is_wp_error( $plan ) ? $plan : self::vwv_accounting_error();
+						}
+						return self::vwv_charge_state( $state, $plan, $request_id );
+					}
+				);
+			}
+		);
+	}
+
+	/**
+	 * Validates and unions bounded half-open response byte intervals.
+	 *
+	 * @since 1.0.0
+	 * @param array $rows Two-integer half-open intervals.
+	 * @param int   $start Lower inclusive clipping boundary.
+	 * @param int   $end Upper exclusive clipping boundary.
+	 * @return array|WP_Error Ordered disjoint intervals or malformed input.
+	 */
+	private static function vwv_intervals( array $rows, $start, $end ) {
+		if ( ! is_int( $start ) || ! is_int( $end ) || $start < 0 || $end < $start || count( $rows ) > 101 ) {
+			return self::vwv_accounting_error();
+		}
+		$valid = array();
+		foreach ( $rows as $row ) {
+			if ( ! is_array( $row ) || array_keys( $row ) !== array( 0, 1 ) || ! is_int( $row[0] ) || ! is_int( $row[1] ) || $row[0] < 0 || $row[1] < $row[0] ) {
+				return self::vwv_accounting_error();
+			}
+			$left  = max( $start, $row[0] );
+			$right = min( $end, $row[1] );
+			if ( $left < $right ) {
+				$valid[] = array( $left, $right );
+			}
+		}
+		usort(
+			$valid,
+			static function ( $first, $second ) {
+				return $first[0] <=> $second[0];
+			}
+		);
+		$union = array();
+		foreach ( $valid as $row ) {
+			$last = count( $union ) - 1;
+			if ( $last >= 0 && $row[0] <= $union[ $last ][1] ) {
+				$union[ $last ][1] = max( $union[ $last ][1], $row[1] );
+			} else {
+				$union[] = $row;
+			}
+		}
+		return $union;
+	}
+
+	/**
+	 * Applies the existing allowance machinery once to a complete current plan.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact candidate state.
+	 * @param array  $plan Authorized single-file or package plan.
+	 * @param string $request_id Internal transfer ID.
+	 * @return array|WP_Error Updated candidate or denial without persistence.
+	 */
+	private static function vwv_charge_state( array $state, array $plan, $request_id ) {
+		if ( isset( $state['sessions'][ $request_id ] ) ) {
+			return new WP_Error( 'vwv_duplicate_transfer', __( 'This transfer has already started.', 'vaultweave' ) );
+		}
+		$package = 'package' === ( $plan['kind'] ?? '' );
+		$bytes   = $plan['bytes'];
+		if ( ! is_int( $bytes ) || $bytes < 0 || ( $package && count( $plan['limits'] ) > 2048 ) ) {
+			return self::vwv_accounting_error();
+		}
+		$now       = time();
+		$scopes    = array();
+		$passwords = array();
+		foreach ( $plan['limits'] as $limit ) {
+			if ( ! is_array( $limit ) || ! is_string( $limit['key'] ?? null ) || ! preg_match( '/^[a-z0-9:_-]{1,160}$/D', $limit['key'] ) || isset( $scopes[ $limit['key'] ] ) ) {
+				return self::vwv_accounting_error();
+			}
+			foreach ( array( 'count', 'bytes', 'period', 'concurrent' ) as $field ) {
+				if ( ! is_int( $limit[ $field ] ?? null ) || $limit[ $field ] < 0 ) {
+					return self::vwv_accounting_error();
+				}
+			}
+			$key       = $limit['key'];
+			$intervals = $package ? self::vwv_intervals( $limit['intervals'], 0, $bytes ) : array( array( 0, $bytes ) );
+			if ( is_wp_error( $intervals ) ) {
+				return $intervals;
+			}
+			$reserved = 0;
+			foreach ( $intervals as $interval ) {
+				$reserved += $interval[1] - $interval[0];
+			}
+			if ( isset( $limit['password_scope'], $limit['password_id'] ) ) {
+				$scope        = $limit['password_scope'];
+				$password_id  = $limit['password_id'];
+				$password_key = $scope . ':' . $password_id;
+				if ( ! isset( $passwords[ $password_key ] ) ) {
+					$usage = $state['usage']['passwords'][ $scope ][ $password_id ] ?? array( 'uses' => 0 );
+					if ( ! is_array( $usage ) || ! is_int( $usage['uses'] ?? null ) || $usage['uses'] < 0 || $usage['uses'] >= PHP_INT_MAX - 1 ) {
+						return self::vwv_accounting_error();
+					}
+					$usage['generation'] = $usage['generation'] ?? $state['revision'] + 1;
+					if ( ! is_int( $usage['generation'] ) || $usage['generation'] < 1 ) {
+						return self::vwv_accounting_error();
+					}
+					++$usage['uses'];
+					$state['usage']['passwords'][ $scope ][ $password_id ] = $usage;
+					$passwords[ $password_key ]                            = array(
+						'scope'      => $scope,
+						'id'         => $password_id,
+						'generation' => $usage['generation'],
+					);
+				}
+			}
+			$usage = $state['usage']['scopes'][ $key ] ?? array(
+				'count'      => 0,
+				'bytes'      => 0,
+				'started'    => $now,
+				'period'     => $limit['period'],
+				'generation' => $state['revision'] + 1,
+			);
+			if ( ! is_array( $usage ) || ! is_int( $usage['count'] ?? null ) || ! is_int( $usage['bytes'] ?? null ) || ! is_int( $usage['started'] ?? null ) || $usage['count'] < 0 || $usage['bytes'] < 0 || ( $usage['period'] ?? null ) !== $limit['period'] ) {
+				return self::vwv_accounting_error();
+			}
+			if ( $limit['period'] && $now - $usage['started'] >= $limit['period'] ) {
+				$usage = array(
+					'count'      => 0,
+					'bytes'      => 0,
+					'started'    => $now,
+					'period'     => $limit['period'],
+					'generation' => $state['revision'] + 1,
+				);
+			}
+			if ( ! isset( $usage['generation'] ) ) {
+				$usage['generation'] = $state['revision'] + 1;
+			}
+			if ( ! is_int( $usage['generation'] ) || $usage['generation'] < 1 ) {
+				return new WP_Error( 'vwv_budget_generation', __( 'The delivery allowance generation needs recovery.', 'vaultweave' ) );
+			}
+			if ( $usage['count'] >= PHP_INT_MAX - 1 || $reserved > PHP_INT_MAX - $usage['bytes'] || ( $limit['count'] && $usage['count'] >= $limit['count'] ) || ( $limit['bytes'] && ( $reserved > $limit['bytes'] || $usage['bytes'] > $limit['bytes'] - $reserved ) ) ) {
+				return new WP_Error( 'vwv_allowance_exhausted', __( 'The download allowance is exhausted.', 'vaultweave' ) );
+			}
+			$active = 0;
+			foreach ( $state['sessions'] as $session ) {
+				if ( isset( $session['scopes'][ $key ] ) ) {
+					++$active;
+				}
+			}
+			if ( $limit['concurrent'] && $active >= $limit['concurrent'] ) {
+				return new WP_Error( 'vwv_transfer_limit', __( 'The active download limit has been reached.', 'vaultweave' ) );
+			}
+			++$usage['count'];
+			$usage['bytes']                  += $reserved;
+			$state['usage']['scopes'][ $key ] = $usage;
+			$scopes[ $key ]                   = array(
+				'generation' => $usage['generation'],
+				'started'    => $usage['started'],
+			);
+			if ( $package ) {
+				$scopes[ $key ]['bytes']     = $reserved;
+				$scopes[ $key ]['intervals'] = $intervals;
+			}
+		}
+		$session = array(
+			'file'      => (int) $plan['file'],
+			'user'      => (int) $plan['user'],
+			'grant'     => (string) $plan['grant'],
+			'bytes'     => $bytes,
+			'started'   => $now,
+			'scopes'    => $scopes,
+			'passwords' => $passwords,
+			'rate'      => $plan['rate'],
+		);
+		if ( $package ) {
+			$session['kind']        = 'package';
+			$session['fingerprint'] = $plan['fingerprint'];
+			if ( strlen( maybe_serialize( $session ) ) > 262144 ) {
+				return self::vwv_accounting_error();
+			}
+		}
+		$state['sessions'][ $request_id ] = $session;
+		return $state;
+	}
+
+	/**
+	 * Reports malformed accounting without disclosing private identities.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Safe recovery-required failure.
+	 */
+	private static function vwv_accounting_error() {
+		return new WP_Error( 'vwv_budget_state', __( 'The delivery allowance needs recovery. Access was denied safely.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Computes exact per-scope byte refunds without mutating counters.
+	 *
+	 * @since 1.0.0
+	 * @param array $session Existing unique transfer session.
+	 * @param int   $emitted Known written response prefix length.
+	 * @return array|WP_Error Refund by scope or conservative recovery failure.
+	 */
+	private static function vwv_refunds( array $session, $emitted ) {
+		$refunds = array();
+		foreach ( $session['scopes'] as $key => $identity ) {
+			if ( 'package' !== ( $session['kind'] ?? '' ) ) {
+				$refunds[ $key ] = $session['bytes'] - $emitted;
+				continue;
+			}
+			if ( ! is_array( $identity ) || ! is_int( $identity['bytes'] ?? null ) || $identity['bytes'] < 0 || ! is_array( $identity['intervals'] ?? null ) ) {
+				return self::vwv_accounting_error();
+			}
+			$union = self::vwv_intervals( $identity['intervals'], 0, $session['bytes'] );
+			if ( is_wp_error( $union ) || $union !== $identity['intervals'] ) {
+				return self::vwv_accounting_error();
+			}
+			$planned = 0;
+			$actual  = 0;
+			foreach ( $union as $span ) {
+				$planned += $span[1] - $span[0];
+				$actual  += max( 0, min( $span[1], $emitted ) - $span[0] );
+			}
+			if ( $planned !== $identity['bytes'] ) {
+				return self::vwv_accounting_error();
+			}
+			$refunds[ $key ] = $planned - $actual;
+		}
+		return $refunds;
 	}
 }

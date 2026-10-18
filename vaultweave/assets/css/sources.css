@@ -1,0 +1,52 @@
+.vwv-sources {
+	background: #fff;
+	color: #17243b;
+	font: 14px/1.5 "-apple-system", "BlinkMacSystemFont", "Segoe UI", sans-serif;
+	max-width: 1100px;
+}
+.vwv-sources .vwv-source-panel, .vwv-sources .vwv-source-receipt {
+	background: #fff;
+	color: #17243b;
+	border: 1px solid #d8e0ed;
+	border-radius: 4px;
+	margin: 16px 0;
+	padding: 12px;
+}
+.vwv-sources h2 { font-size: 22px; margin: 0 0 16px; }
+.vwv-sources h3 { font-size: 18px; margin: 0 0 12px; }
+.vwv-sources form { border-top: 1px solid #d8e0ed; margin: 16px 0; padding-top: 16px; }
+.vwv-sources label { display: block; font-weight: 600; margin: 10px 0 6px; }
+.vwv-sources input[type="text"], .vwv-sources select, .vwv-sources textarea {
+	background: #fff;
+	border: 1px solid #526176;
+	border-radius: 3px;
+	box-sizing: border-box;
+	color: #17243b;
+	font: inherit;
+	max-width: 100%;
+	min-height: 40px;
+	padding: 8px;
+	width: 420px;
+}
+.vwv-sources input[type="file"] { max-width: 100%; padding: 8px 0; }
+.vwv-sources input[type="checkbox"] { margin: 0 8px 0 0; }
+.vwv-sources button {
+	background: #1047dc;
+	border: 1px solid #1047dc;
+	border-radius: 3px;
+	color: #fff;
+	cursor: pointer;
+	font: inherit;
+	min-height: 40px;
+	padding: 8px 16px;
+}
+.vwv-sources button:hover { background: #0d3ab5; color: #fff; }
+.vwv-sources button:disabled { cursor: wait; opacity: .7; }
+.vwv-sources input:focus, .vwv-sources select:focus, .vwv-sources textarea:focus, .vwv-sources button:focus, .vwv-sources a:focus { outline: 2px solid #1047dc; outline-offset: 2px; }
+.vwv-sources .vwv-source-feedback { background: #fff; color: #526176; margin: 8px 0; }
+.vwv-sources .vwv-source-error { background: #fff; color: #a22020; }
+.vwv-sources code, .vwv-sources pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+.vwv-sources [hidden] { display: none; }
+@media (max-width: 600px) {
+	.vwv-sources button { width: 100%; }
+}

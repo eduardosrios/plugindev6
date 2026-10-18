@@ -26,6 +26,40 @@ final class VWV_Reports {
 	}
 
 	/**
+	 * Certifies notice writes against this actual registered privacy composition.
+	 *
+	 * This pure request-local certificate grants no browser permission. The same
+	 * subject projection and eraser are consumed by the native privacy pipeline.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact proposed Admission candidate.
+	 * @param array  $subjects Exact affected native account IDs.
+	 * @param string $operation Internal producer operation label.
+	 * @return array|WP_Error Bound certificate or unavailable privacy integration.
+	 */
+	public static function vwv_notice_privacy( array $state, array $subjects, string $operation ) {
+		$work = self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || null !== $work['lease'] || '' === $operation || strlen( $operation ) > 128 || ! array_is_list( $subjects ) || count( $subjects ) > 5000 || count( array_unique( $subjects, SORT_REGULAR ) ) !== count( $subjects ) || false === has_filter( 'wp_privacy_personal_data_exporters', array( __CLASS__, 'vwv_exporters' ) ) || false === has_filter( 'wp_privacy_personal_data_erasers', array( __CLASS__, 'vwv_erasers' ) ) || ! is_callable( array( 'VWV_Workflows', 'vwv_notice_erase' ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( $subjects as $subject ) {
+			if ( ! is_int( $subject ) || $subject < 1 ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			$record = self::vwv_privacy_notice_record( $state, $subject );
+			if ( is_wp_error( $record ) ) {
+				return $record;
+			}
+		}
+		return array(
+			'schema'    => 1,
+			'epoch'     => $work['epoch'],
+			'namespace' => hash( 'sha256', maybe_serialize( $state['workflows']['notices'] ?? array() ) ),
+			'subjects'  => $subjects,
+		);
+	}
+
+	/**
 	 * Produces one consistent safe module error.
 	 *
 	 * @since 1.0.0
@@ -315,7 +349,10 @@ final class VWV_Reports {
 		if ( is_wp_error( $interval ) ) {
 			return $interval;
 		}
-		$rows = array();
+		$rows       = array();
+		$candidates = array();
+		$session    = $personal && $user > 0 ? wp_get_session_token() : '';
+		$selected   = array();
 		for ( $page = 1; $page <= 21; ++$page ) {
 			$ids = self::vwv_ids( $page, 500 );
 			if ( 21 === $page && $ids ) {
@@ -328,9 +365,6 @@ final class VWV_Reports {
 				}
 				if ( $personal ) {
 					if ( $row['actor'] !== $user && $row['recipient'] !== $user ) {
-						continue;
-					}
-					if ( $row['file'] && ! VWV_Policy::vwv_visible( $row['file'], $user ) ) {
 						continue;
 					}
 				} elseif ( ! $manager && ( ! $row['file'] || 'vwv_file' !== get_post_type( $row['file'] ) || (int) get_post_field( 'post_author', $row['file'] ) !== $user ) ) {
@@ -346,26 +380,54 @@ final class VWV_Reports {
 					}
 				}
 				if ( $matches ) {
-					$row['file_title'] = 'vwv_file' === get_post_type( $row['file'] ) ? sanitize_text_field( get_the_title( $row['file'] ) ) : __( 'Unavailable file', 'vaultweave' );
-					if ( $personal ) {
-						if ( $row['actor'] !== $user ) {
-							$row['actor']    = 0;
-							$row['ip']       = '';
-							$row['browser']  = '';
-							$row['referrer'] = '';
+					$selected[] = $row;
+					if ( $personal && $user > 0 && $row['file'] > 0 && 'vwv_file' === get_post_type( $row['file'] ) ) {
+						$candidates[ $row['file'] ] = $row['file'];
+						if ( count( $candidates ) > 5000 ) {
+							return self::vwv_error( 'limit' );
 						}
-						if ( $row['recipient'] !== $user ) {
-							$row['recipient'] = 0;
-						}
-						$row['link'] = 0;
 					}
-					$rows[] = $row;
 				}
 			}
 			if ( count( $ids ) < 500 ) {
 				break;
 			}
 		}
+		if ( $personal && $user > 0 && $candidates ) {
+			if ( get_current_user_id() !== $user || wp_get_session_token() !== $session ) {
+				return self::vwv_error( 'forbidden' );
+			}
+			if ( ! is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ) {
+				return self::vwv_error( 'commerce_unavailable' );
+			}
+			$prepared = VWV_Commerce_Runtime::vwv_prepare_consumer( array_values( $candidates ) );
+			if ( is_wp_error( $prepared ) ) {
+				return $prepared;
+			}
+			if ( true !== $prepared || get_current_user_id() !== $user || wp_get_session_token() !== $session ) {
+				return self::vwv_error( 'forbidden' );
+			}
+		}
+		foreach ( $selected as $row ) {
+			if ( $personal && $row['file'] && ! VWV_Policy::vwv_visible( $row['file'], $user ) ) {
+				continue;
+			}
+			$row['file_title'] = 'vwv_file' === get_post_type( $row['file'] ) ? sanitize_text_field( get_the_title( $row['file'] ) ) : __( 'Unavailable file', 'vaultweave' );
+			if ( $personal ) {
+				if ( $row['actor'] !== $user ) {
+					$row['actor']    = 0;
+					$row['ip']       = '';
+					$row['browser']  = '';
+					$row['referrer'] = '';
+				}
+				if ( $row['recipient'] !== $user ) {
+					$row['recipient'] = 0;
+				}
+				$row['link'] = 0;
+			}
+			$rows[] = $row;
+		}
+
 		return array(
 			'rows'            => $rows,
 			'interval'        => $interval,
@@ -908,6 +970,14 @@ final class VWV_Reports {
 	}
 
 	/**
+	 * Current request-local owned privacy subject, never a browser authority.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_privacy_active = array();
+
+	/**
 	 * Validates the bounded privacy coordination namespace.
 	 *
 	 * @since 1.0.0
@@ -928,7 +998,7 @@ final class VWV_Reports {
 		if ( ! is_array( $work ) || 1 !== ( $work['schema'] ?? null ) || ! isset( $work['epoch'], $work['runs'] ) || ! is_int( $work['epoch'] ) || $work['epoch'] < 0 || $work['epoch'] >= PHP_INT_MAX - 1 || ! is_array( $work['runs'] ) || count( $work['runs'] ) > 8 || ! array_key_exists( 'lease', $work ) ) {
 			return self::vwv_error( 'privacy_state' );
 		}
-		if ( null !== $work['lease'] && ( ! is_array( $work['lease'] ) || ! is_string( $work['lease']['id'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $work['lease']['id'] ) || ! is_string( $work['lease']['run'] ?? null ) || ! isset( $work['runs'][ $work['lease']['run'] ] ) || ! is_int( $work['lease']['started'] ?? null ) || $work['lease']['started'] < 0 ) ) {
+		if ( null !== $work['lease'] && ( ! is_array( $work['lease'] ) || ! is_string( $work['lease']['id'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $work['lease']['id'] ) || ! is_string( $work['lease']['run'] ?? null ) || ( 'collections' !== $work['lease']['run'] && ! isset( $work['runs'][ $work['lease']['run'] ] ) ) || ! is_int( $work['lease']['started'] ?? null ) || $work['lease']['started'] < 0 ) ) {
 			return self::vwv_error( 'privacy_state' );
 		}
 		foreach ( $work['runs'] as $key => $run ) {
@@ -936,19 +1006,66 @@ final class VWV_Reports {
 				return self::vwv_error( 'privacy_state' );
 			}
 			foreach ( array( 'cursor', 'high', 'page', 'epoch', 'cutoff', 'days' ) as $field ) {
-				if ( ! isset( $run[ $field ] ) || ! is_int( $run[ $field ] ) || $run[ $field ] < 0 || $run[ $field ] >= PHP_INT_MAX - 1 ) {
+				if ( ! isset( $run[ $field ] ) || ! is_int( $run[ $field ] ) || $run[ $field ] < 0 || $run[ $field ] >= PHP_INT_MAX - 1 || ( 'page' === $field && $run[ $field ] > intdiv( PHP_INT_MAX, 100 ) - 1 ) ) {
 					return self::vwv_error( 'privacy_state' );
 				}
 			}
 			if ( $run['cursor'] > $run['high'] || ! array_key_exists( 'pending', $run ) || ! array_key_exists( 'receipt', $run ) ) {
 				return self::vwv_error( 'privacy_state' );
 			}
+			$collections = $run['collections'] ?? null;
+			if ( null !== $collections && ( ! is_array( $collections ) || array( 'before', 'after' ) !== array_keys( $collections ) || ! is_string( $collections['before'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $collections['before'] ) || ! is_string( $collections['after'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $collections['after'] ) ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			$account = $run['account'] ?? null;
+			if ( null !== $account ) {
+				if ( ! is_array( $account ) || 1 !== ( $account['schema'] ?? null ) || ! is_int( $account['time'] ?? null ) || $account['time'] < 1 || ! is_array( $account['records'] ?? null ) || count( $account['records'] ) > 10000 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				foreach ( $account['records'] as $locator => $record ) {
+					if ( ! is_string( $locator ) || ! preg_match( '/^(reader|key|audit|usage|subscription|challenge|proof|factor|grant|setup|notice|forms|demo|audience|socialtx|socialreceipt|socialidentity|audiencesession|audiencecookie|audienceoauth):[a-z0-9_]{1,64}$/D', $locator ) || ! is_array( $record ) || array( 'path', 'before', 'after', 'retained' ) !== array_keys( $record ) || ! is_array( $record['path'] ) || ! array_is_list( $record['path'] ) || count( $record['path'] ) < 2 || count( $record['path'] ) > 4 || ! is_string( $record['before'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $record['before'] ) || ! is_string( $record['after'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $record['after'] ) || ! is_bool( $record['retained'] ) ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+					foreach ( $record['path'] as $part ) {
+						if ( ( is_int( $part ) && $part < 0 ) || ( ! is_int( $part ) && ( ! is_string( $part ) || ! preg_match( '/^[a-z0-9_]{1,64}$/D', $part ) ) ) ) {
+							return self::vwv_error( 'privacy_state' );
+						}
+					}
+					$parts  = explode( ':', $locator, 2 );
+					$native = in_array( $parts[0], array( 'reader', 'usage', 'factor', 'grant', 'setup', 'notice' ), true ) ? (int) $parts[1] : $parts[1];
+					$paths  = array(
+						'reader'          => array( 'reader', 'users', $native ),
+						'key'             => array( 'operators', 'keys', $native ),
+						'audit'           => array( 'operators', 'audit', $native ),
+						'usage'           => array( 'operators', 'usage', $native ),
+						'subscription'    => array( 'workflows', 'subscriptions', $native ),
+						'challenge'       => array( 'workflows', 'challenges', $native ),
+						'proof'           => array( 'workflows', 'proofs', $native ),
+						'factor'          => array( 'workflows', 'factors', $native ),
+						'grant'           => array( 'grants', $native ),
+						'setup'           => array( 'operator_ui', 'webhooks', $native, 'config' ),
+						'notice'          => array( 'workflows', 'notices', $native ),
+						'forms'           => array( 'forms', 'subjects', $native ),
+						'demo'            => array( 'demos', 'rows', $native ),
+						'audience'        => array( 'audience', 'receipts', $native ),
+						'socialtx'        => array( 'social', 'transactions', $native ),
+						'socialreceipt'   => array( 'social', 'receipts', $native ),
+						'socialidentity'  => array( 'social', 'identities', $native ),
+						'audiencesession' => array( 'audience_ui', 'sessions', $native ),
+						'audiencecookie'  => array( 'audience_ui', 'cookies', $native ),
+						'audienceoauth'   => array( 'audience_ui', 'oauth', $native ),
+					);
+					if ( ( 'demo' !== $parts[0] && str_contains( $parts[1], '_' ) ) || ( 'demo' === $parts[0] && ! isset( VWV_Demos::vwv_catalog()[ $parts[1] ] ) ) || $record['path'] !== $paths[ $parts[0] ] || ( in_array( $parts[0], array( 'forms', 'audience', 'socialtx', 'socialreceipt', 'socialidentity', 'audiencesession', 'audiencecookie' ), true ) && ! preg_match( '/^[a-f0-9]{64}$/D', $parts[1] ) ) || ( 'audienceoauth' === $parts[0] && ! in_array( $parts[1], array( 'kit', 'zoho' ), true ) && ! preg_match( '/^[a-f0-9]{64}$/D', $parts[1] ) ) || ( 'notice' === $parts[0] && ( $native < 1 || (string) $native !== $parts[1] ) ) ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+				}
+			}
 			foreach ( array( 'pending', 'receipt' ) as $field ) {
 				$batch = $run[ $field ];
 				if ( null === $batch ) {
 					continue;
 				}
-				if ( ! is_array( $batch ) || ! is_int( $batch['page'] ?? null ) || $batch['page'] < 1 || ! is_array( $batch['ids'] ?? null ) || count( $batch['ids'] ) > 100 || ! is_bool( $batch['done'] ?? null ) || ! is_array( $batch['hashes'] ?? null ) || count( $batch['hashes'] ) > 100 || ! is_array( $batch['removed'] ?? null ) || count( $batch['removed'] ) > 100 || ! is_bool( $batch['changed'] ?? null ) ) {
+				if ( ! is_array( $batch ) || ! is_int( $batch['page'] ?? null ) || $batch['page'] < 1 || $batch['page'] > intdiv( PHP_INT_MAX, 100 ) - 1 || ! is_array( $batch['ids'] ?? null ) || count( $batch['ids'] ) > 100 || ! is_bool( $batch['done'] ?? null ) || ! is_array( $batch['hashes'] ?? null ) || count( $batch['hashes'] ) > 100 || ! is_array( $batch['removed'] ?? null ) || count( $batch['removed'] ) > 100 || ! is_bool( $batch['changed'] ?? null ) ) {
 					return self::vwv_error( 'privacy_state' );
 				}
 				$previous = 0;
@@ -968,7 +1085,14 @@ final class VWV_Reports {
 						return self::vwv_error( 'privacy_state' );
 					}
 				}
-				$expected_done = count( $batch['ids'] ) < 100;
+				if ( null !== $account ) {
+					$account_keys = array_keys( array_slice( $account['records'], ( $batch['page'] - 1 ) * 100, 100, true ) );
+					$account_done = $batch['page'] * 100 >= count( $account['records'] );
+					if ( ! is_bool( $batch['account_done'] ?? null ) || ! is_bool( $batch['retained'] ?? null ) || ! is_array( $batch['account_keys'] ?? null ) || $batch['account_keys'] !== $account_keys || $batch['account_done'] !== $account_done ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+				}
+				$expected_done = count( $batch['ids'] ) < 100 && ( $batch['account_done'] ?? true );
 				if ( $expected_done !== $batch['done'] || ( 'receipt' === $field && ( $batch['page'] !== $run['page'] || $batch['done'] !== $run['done'] || ( 'export' === $run['mode'] && count( $batch['hashes'] ) !== count( $batch['ids'] ) ) ) ) || ( 'pending' === $field && ( $batch['page'] !== $run['page'] + 1 || $run['done'] || ( $batch['ids'] && min( $batch['ids'] ) <= $run['cursor'] ) ) ) ) {
 					return self::vwv_error( 'privacy_state' );
 				}
@@ -978,6 +1102,26 @@ final class VWV_Reports {
 			}
 		}
 		return $work;
+	}
+
+	/**
+	 * Serializes a demo receipt mutation with the existing privacy claim.
+	 *
+	 * This pure candidate helper adds no permission or independent state engine.
+	 * The Demos caller must validate its actual actor and exact previous receipt.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Proposed current Admission candidate.
+	 * @return array|WP_Error Candidate with advanced epoch or held-claim failure.
+	 */
+	public static function vwv_demos_write( array $state ) {
+		$work = self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || null !== $work['lease'] ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		++$work['epoch'];
+		$state['reports']['privacy_work'] = $work;
+		return $state;
 	}
 
 	/**
@@ -1006,6 +1150,69 @@ final class VWV_Reports {
 	}
 
 	/**
+	 * Serializes a current user's bounded collection mutation with privacy work.
+	 *
+	 * Unexpected interruption retains the nonexpiring claim for reviewed recovery.
+	 *
+	 * @since 1.0.0
+	 * @param int      $subject Exact current user, never a browser-selected owner.
+	 * @param callable $operation Trusted bounded collection persistence callback.
+	 * @return mixed|WP_Error Callback result or explicit coordination failure.
+	 */
+	public static function vwv_collection_write( int $subject, callable $operation ) {
+		if ( $subject < 1 || get_current_user_id() !== $subject ) {
+			return self::vwv_error( 'privacy_permission' );
+		}
+		$lease = bin2hex( random_bytes( 32 ) );
+		$now   = time();
+		$claim = self::vwv_privacy_change(
+			static function ( $work ) use ( $lease, $now ) {
+				if ( null !== $work['lease'] ) {
+					return self::vwv_error( 'privacy_busy' );
+				}
+				++$work['epoch'];
+				$work['lease'] = array(
+					'id'      => $lease,
+					'run'     => 'collections',
+					'started' => $now,
+				);
+				return $work;
+			}
+		);
+		if ( is_wp_error( $claim ) ) {
+			return $claim;
+		}
+		try {
+			$result = $operation();
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'privacy_uncertain' );
+		}
+		$released = self::vwv_privacy_commit( $lease, null, true );
+		return is_wp_error( $released ) ? self::vwv_error( 'privacy_uncertain' ) : $result;
+	}
+
+	/**
+	 * Authorizes a privacy bridge from the genuine current request-local claim.
+	 *
+	 * @since 1.0.0
+	 * @param int    $subject Exact active privacy subject.
+	 * @param string $mode Optional. Required erase mode, or either privacy mode.
+	 * @return true|WP_Error Current claim authorization, or permission failure.
+	 */
+	public static function vwv_privacy_subject( int $subject, string $mode = '' ) {
+		$active = self::$vwv_privacy_active;
+		if ( ! $active || $subject < 1 || $active['subject'] !== $subject || ! in_array( $active['mode'], array( 'export', 'erase' ), true ) || ( '' !== $mode && $active['mode'] !== $mode ) ) {
+			return self::vwv_error( 'privacy_permission' );
+		}
+		$state = VWV_Admission::vwv_read();
+		$work  = is_wp_error( $state ) ? $state : self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || null === $work['lease'] || ! hash_equals( $active['lease'], $work['lease']['id'] ) || $active['binding'] !== $work['lease']['run'] ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		return true;
+	}
+
+	/**
 	 * Rejects legacy own accumulation unless core will reset the entire export.
 	 *
 	 * String keys make core's native array_merge replace a repeated own item.
@@ -1027,6 +1234,9 @@ final class VWV_Reports {
 			return self::vwv_error( 'privacy_restart' );
 		}
 		foreach ( $values ? $values[0] : array() as $key => $item ) {
+			if ( is_array( $item ) && 'vwv-personal-services' === ( $item['group_id'] ?? '' ) && ( ! is_string( $item['item_id'] ?? null ) || 'vwv-personal:' . $item['item_id'] !== $key ) ) {
+				return self::vwv_error( 'privacy_restart' );
+			}
 			if ( is_array( $item ) && 'vwv-activity' === ( $item['group_id'] ?? '' ) && is_string( $item['item_id'] ?? null ) && str_starts_with( $item['item_id'], 'vwv-event-' ) && 'vwv-events:' . $item['item_id'] !== $key ) {
 				return self::vwv_error( 'privacy_restart' );
 			}
@@ -1054,6 +1264,7 @@ final class VWV_Reports {
 			return self::vwv_error( 'privacy_permission' );
 		}
 		$request_id = 0;
+		$exporter   = 0;
 		if ( wp_doing_ajax() ) {
 			// Core uses exactly these request-specific actions and capability checks.
 			$request_id = isset( $_POST['id'] ) && is_scalar( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
@@ -1075,14 +1286,73 @@ final class VWV_Reports {
 		$user    = get_user_by( 'email', $email );
 		$subject = $user ? (int) $user->ID : 0;
 		$binding = hash_hmac( 'sha256', wp_json_encode( array( $mode, strtolower( $email ), $subject, get_current_user_id(), wp_get_session_token(), $request_id, $cli ) ), wp_salt( 'auth' ) );
+		if ( $export && $request_id > 0 && ! ( 1 === $exporter && 1 === $page ) && ! get_post_meta( $request_id, '_export_data_raw', false ) ) {
+			$state = VWV_Admission::vwv_read();
+			$work  = is_wp_error( $state ) ? $state : self::vwv_privacy_work( $state );
+			if ( is_wp_error( $work ) ) {
+				return $work;
+			}
+			$run = $work['runs'][ $binding ] ?? null;
+			if ( null !== $run && ( $run['page'] > 0 || null !== $run['pending'] ) ) {
+				// Core removes raw accumulation before final export-file generation.
+				return self::vwv_error( 'privacy_restart' );
+			}
+		}
 		return array(
-			'key'     => $binding,
-			'binding' => $binding,
-			'subject' => $subject,
-			'mode'    => $mode,
-			'days'    => 0,
-			'cutoff'  => 0,
+			'email'    => strtolower( $email ),
+			'key'      => $binding,
+			'binding'  => $binding,
+			'subject'  => $subject,
+			'mode'     => $mode,
+			'days'     => 0,
+			'cutoff'   => 0,
+			'request'  => $request_id,
+			'exporter' => $exporter,
 		);
+	}
+
+	/**
+	 * Releases only the exact native export after core accumulation returns.
+	 *
+	 * The installed core accumulator runs at priority 10 with seven arguments.
+	 * Earlier termination deliberately retains the reviewed nonexpiring claim.
+	 *
+	 * @since 1.0.0
+	 * @param mixed  $response Native response passed through core accumulation.
+	 * @param int    $exporter_index Verified native exporter index.
+	 * @param string $email Native subject email.
+	 * @param int    $page Verified native page.
+	 * @param int    $request_id Verified native request ID.
+	 * @param bool   $send_as_email Native destination flag, not authorization.
+	 * @param string $exporter_key Native registered exporter key.
+	 * @return mixed|WP_Error Original response, or honest uncertain-work failure.
+	 */
+	public static function vwv_privacy_export_accumulated( $response, $exporter_index, $email, $page, $request_id, $send_as_email, $exporter_key ) {
+		global $wp_filter;
+		$active = self::$vwv_privacy_active;
+		if ( ! isset( $active['accumulation'] ) ) {
+			return $response;
+		}
+		$expected = $active['accumulation'];
+		if ( 'wp_privacy_personal_data_export_page' !== current_filter() || ! isset( $wp_filter['wp_privacy_personal_data_export_page'] ) || PHP_INT_MAX !== $wp_filter['wp_privacy_personal_data_export_page']->current_priority() || ! wp_doing_ajax() || 10 !== has_filter( 'wp_privacy_personal_data_export_page', 'wp_privacy_process_personal_data_export_page' ) || $expected['request'] !== $request_id || $expected['exporter'] !== $exporter_index || $expected['page'] !== $page || ! is_string( $email ) || strtolower( $email ) !== $expected['email'] || 'vwv-events' !== $exporter_key || get_current_user_id() !== $expected['actor'] || wp_get_session_token() !== $expected['session'] ) {
+			return self::vwv_error( 'privacy_uncertain' );
+		}
+		$state = VWV_Admission::vwv_read();
+		$work  = is_wp_error( $state ) ? $state : self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || null === $work['lease'] || ! hash_equals( $active['lease'], $work['lease']['id'] ) || $active['binding'] !== $work['lease']['run'] || ! is_array( $response ) || ! isset( $response['data'], $response['done'] ) ) {
+			return self::vwv_error( 'privacy_uncertain' );
+		}
+		$json = wp_json_encode( array( $response['data'], $response['done'] ) );
+		if ( ! is_string( $json ) || ! hash_equals( $expected['response'], hash_hmac( 'sha256', $json, wp_salt( 'auth' ) ) ) ) {
+			return self::vwv_error( 'privacy_uncertain' );
+		}
+		$released = self::vwv_privacy_commit( $active['lease'], null, true );
+		if ( is_wp_error( $released ) ) {
+			return self::vwv_error( 'privacy_uncertain' );
+		}
+		self::$vwv_privacy_active = array();
+		remove_filter( 'wp_privacy_personal_data_export_page', array( __CLASS__, 'vwv_privacy_export_accumulated' ), PHP_INT_MAX );
+		return $response;
 	}
 
 	/**
@@ -1092,9 +1362,10 @@ final class VWV_Reports {
 	 * @param int  $cursor Exclusive lower ID.
 	 * @param int  $high Inclusive high-water ID.
 	 * @param bool $maximum Optional. Read the current maximum only. Default false.
+	 * @param bool $personal Optional. Include private requests outside retention. Default false.
 	 * @return array|WP_Error Strict ascending event IDs, or a query failure.
 	 */
-	private static function vwv_privacy_ids( int $cursor, int $high, bool $maximum = false ) {
+	private static function vwv_privacy_ids( int $cursor, int $high, bool $maximum = false, bool $personal = false ) {
 		global $wpdb;
 		$marker = wp_generate_uuid4();
 		$where  = static function ( $sql, $query ) use ( $cursor, $high, $marker, $wpdb ) {
@@ -1107,7 +1378,7 @@ final class VWV_Reports {
 		try {
 			$query = new WP_Query(
 				array(
-					'post_type'        => 'vwv_event',
+					'post_type'        => $personal ? array( 'vwv_event', 'vwv_request' ) : 'vwv_event',
 					'post_status'      => 'private',
 					'fields'           => 'ids',
 					'posts_per_page'   => $maximum ? 1 : 100,
@@ -1355,6 +1626,715 @@ final class VWV_Reports {
 	}
 
 	/**
+	 * Reads bounded saved definitions and an exact non-reversible fingerprint.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Current owned privacy context.
+	 * @return array|WP_Error Runtime-only snapshot and fingerprint, or failure.
+	 */
+	private static function vwv_privacy_collection_snapshot( array $context ) {
+		$state = array();
+		if ( $context['subject'] > 0 ) {
+			if ( ! class_exists( 'VWV_Semantic' ) ) {
+				return self::vwv_error( 'privacy_dependency' );
+			}
+			$state = VWV_Semantic::vwv_privacy_collections( $context['subject'] );
+			if ( is_wp_error( $state ) ) {
+				return $state;
+			}
+		}
+		$json = wp_json_encode( $state );
+		if ( ! is_string( $json ) || strlen( $json ) > 4194304 ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		return array(
+			'state' => $state,
+			'hash'  => hash_hmac( 'sha256', $json, wp_salt( 'auth' ) ),
+		);
+	}
+
+	/**
+	 * Exports saved queries without opening files, executing queries or calling AI.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact subject-owned validated collection state.
+	 * @return array Stable string-keyed native privacy items.
+	 */
+	private static function vwv_privacy_collection_items( array $state ) {
+		$data = array();
+		foreach ( $state['items'] ?? array() as $key => $item ) {
+			$data[ 'vwv-semantic:' . $key ] = array(
+				'group_id'    => 'vwv-semantic-collections',
+				'group_label' => __( 'Saved file collections', 'vaultweave' ),
+				'item_id'     => 'vwv-collection-' . $key,
+				'data'        => array(
+					array(
+						'name'  => __( 'Name', 'vaultweave' ),
+						'value' => $item['name'],
+					),
+					array(
+						'name'  => __( 'Saved question', 'vaultweave' ),
+						'value' => $item['question'],
+					),
+					array(
+						'name'  => __( 'Source file IDs', 'vaultweave' ),
+						'value' => implode( ', ', array_map( 'strval', $item['ids'] ) ),
+					),
+					array(
+						'name'  => __( 'Minimum similarity', 'vaultweave' ),
+						'value' => (string) $item['threshold'],
+					),
+				),
+			);
+		}
+		return $data;
+	}
+
+	/**
+	 * Fingerprints one exact value without persisting a second personal payload.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Current native value, or null for an absent leaf.
+	 * @return string Non-reversible keyed fingerprint.
+	 */
+	private static function vwv_privacy_account_hash( $value ): string {
+		return hash_hmac( 'sha256', (string) wp_json_encode( $value ), wp_salt( 'auth' ) );
+	}
+
+	/**
+	 * Projects only one account's notice inventory into the existing privacy plan.
+	 *
+	 * Suppression fingerprints record presence because genuine page claims advance
+	 * the monotonic privacy epoch. The actual floor remains validated and exported.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current Admission candidate.
+	 * @param int   $subject Genuine registered privacy subject.
+	 * @return array|WP_Error Runtime-only subject leaf or invalid namespace.
+	 */
+	private static function vwv_privacy_notice_record( array $state, int $subject ) {
+		if ( $subject < 1 || ! is_callable( array( 'VWV_Workflows', 'vwv_notice_inventory' ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$inventory = VWV_Workflows::vwv_notice_inventory( $state, $subject );
+		if ( is_wp_error( $inventory ) ) {
+			return $inventory;
+		}
+		$raw           = $inventory;
+		$raw['erased'] = null !== $inventory['erased'];
+		$public_rows   = array();
+		foreach ( $inventory['rows'] as $key => $row ) {
+			$public_rows[ $key ] = array_intersect_key( $row, array_flip( array( 'key', 'kind', 'file', 'time', 'user', 'fact', 'generation', 'mailed' ) ) );
+		}
+		return array(
+			'kind'     => 'notice',
+			'path'     => array( 'workflows', 'notices', $subject ),
+			'raw'      => $raw,
+			'next'     => array(
+				'rows'   => array(),
+				'facts'  => array(),
+				'rate'   => null,
+				'erased' => true,
+			),
+			'fields'   => array(
+				'Notices'                  => $public_rows,
+				'Notice associations'      => $inventory['facts'],
+				'Notice rate'              => $inventory['rate'],
+				'Notice suppression epoch' => $inventory['erased'],
+			),
+			'retained' => true,
+		);
+	}
+
+	/**
+	 * Prepares a typed subject leaf and a valid, deterministic privacy transition.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Fixed native personal record kind.
+	 * @param mixed  $key Native locator, never a credential.
+	 * @param array  $value Exact current record.
+	 * @param array  $context Genuine native privacy context.
+	 * @param int    $now Frozen preparation time for revocation evidence.
+	 * @return array|WP_Error Runtime-only native record, or corrupt-data failure.
+	 */
+	private static function vwv_privacy_account_record( string $kind, $key, array $value, array $context, int $now ) {
+		if ( in_array( $kind, array( 'audiencesession', 'audiencecookie', 'audienceoauth' ), true ) ) {
+			return self::vwv_audience_ui_record( $kind, $key, $value );
+		}
+		if ( in_array( $kind, array( 'audience', 'socialtx', 'socialreceipt' ), true ) ) {
+			return self::vwv_audience_record( $kind, $key, $value, $context );
+		}
+		$next     = $value;
+		$retained = true;
+		$fields   = array();
+		$path     = array();
+		switch ( $kind ) {
+			case 'reader':
+				$path = array( 'reader', 'users', $context['subject'] );
+				if ( array_diff( array_keys( $value ), array( 'favorites', 'seen', 'dismissed' ) ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				foreach ( array(
+					'favorites' => 200,
+					'seen'      => 500,
+					'dismissed' => 200,
+				) as $field => $limit ) {
+					if ( ! is_array( $value[ $field ] ?? null ) || count( $value[ $field ] ) > $limit ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+					foreach ( $value[ $field ] as $id => $number ) {
+						$valid = 'dismissed' === $field ? is_string( $id ) && preg_match( '/^[a-f0-9]{32,128}$/D', $id ) : is_int( $id ) && $id > 0;
+						if ( ! $valid || ! is_int( $number ) || $number < 1 ) {
+							return self::vwv_error( 'privacy_state' );
+						}
+					}
+					$fields[ $field ] = wp_json_encode( $value[ $field ] );
+					$next[ $field ]   = array();
+				}
+				$retained = false;
+				break;
+			case 'key':
+				if ( ! is_string( $key ) || ! preg_match( '/^[a-f0-9]{32}$/D', $key ) || ! is_string( $value['label'] ?? null ) || strlen( $value['label'] ) > 100 || ! is_bool( $value['revoked'] ?? null ) || ! is_int( $value['revoked_at'] ?? null ) || ! is_array( $value['scopes'] ?? null ) || ! is_array( $value['files'] ?? null ) || ! is_int( $value['created'] ?? null ) || ! is_int( $value['expires'] ?? null ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$path               = array( 'operators', 'keys', $key );
+				$fields             = array_intersect_key( $value, array_flip( array( 'label', 'scopes', 'files', 'created', 'expires', 'revoked', 'revoked_at' ) ) );
+				$next['label']      = '';
+				$next['revoked']    = true;
+				$next['revoked_at'] = $value['revoked'] ? $value['revoked_at'] : $now;
+				break;
+			case 'audit':
+				if ( ! is_string( $key ) || ! preg_match( '/^[a-f0-9]{64}$/D', $key ) || ! is_string( $value['operation'] ?? null ) || ! is_int( $value['file'] ?? null ) || ! is_int( $value['time'] ?? null ) || ! in_array( $value['outcome'] ?? null, array( 'pending', 'completed', 'failed_or_uncertain', 'authorization_changed' ), true ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$path   = array( 'operators', 'audit', $key );
+				$fields = array_intersect_key( $value, array_flip( array( 'operation', 'file', 'time', 'outcome' ) ) );
+				break;
+			case 'usage':
+				foreach ( array( 'started', 'read', 'write', 'email' ) as $field ) {
+					if ( ! is_int( $value[ $field ] ?? null ) || $value[ $field ] < 0 ) {
+						return self::vwv_error( 'privacy_state' );
+					}
+					$fields[ $field ] = $value[ $field ];
+				}
+				$path = array( 'operators', 'usage', $context['subject'] );
+				break;
+			case 'subscription':
+				if ( ! is_string( $key ) || ! preg_match( '/^[a-f0-9]{64}$/D', $key ) || ! is_string( $value['email'] ?? null ) || ! in_array( $value['status'] ?? null, array( 'pending', 'active', 'unsubscribed' ), true ) || ! in_array( $value['kind'] ?? null, array( 'file', 'category' ), true ) || ! is_int( $value['target'] ?? null ) || ! in_array( $value['frequency'] ?? null, array( 'daily', 'weekly' ), true ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$path           = array( 'workflows', 'subscriptions', $key );
+				$fields         = array_intersect_key( $value, array_flip( array( 'kind', 'target', 'frequency', 'email', 'status', 'cursor', 'next_due' ) ) );
+				$next['status'] = 'unsubscribed';
+				$next['email']  = '';
+				break;
+			case 'challenge':
+			case 'proof':
+				if ( ! is_string( $key ) || ! preg_match( '/^[a-f0-9]{32,64}$/D', $key ) || ! is_string( $value['kind'] ?? null ) || ! is_int( $value['file'] ?? null ) || ! is_string( $value['email'] ?? null ) || ! is_int( $value['expires'] ?? null ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$path   = array( 'workflows', 'challenge' === $kind ? 'challenges' : 'proofs', $key );
+				$fields = array_intersect_key( $value, array_flip( array( 'kind', 'file', 'email', 'expires', 'accepted', 'verified', 'approved', 'declined', 'attempts', 'resends' ) ) );
+				if ( 'proof' === $kind ) {
+					$next     = null;
+					$retained = false;
+				} else {
+					$next['expires']  = 0;
+					$next['declined'] = true;
+					$next['approved'] = false;
+					$next['verified'] = false;
+					$next['email']    = '';
+					$next['session']  = '';
+					$next['hash']     = str_repeat( '0', 64 );
+				}
+				break;
+			case 'factor':
+				$path     = array( 'workflows', 'factors', $context['subject'] );
+				$fields   = array(
+					'Enrolled'           => isset( $value['seed'] ),
+					'Pending enrollment' => isset( $value['pending'] ),
+					'attempts'           => $value['attempts'] ?? 0,
+				);
+				$next     = null;
+				$retained = false;
+				break;
+			case 'grant':
+				if ( ! is_int( $key ) || $key < 1 || ! is_int( $value['file'] ?? null ) || ! is_int( $value['user'] ?? null ) || $value['user'] < 0 || ! in_array( $value['mode'] ?? null, array( 'recipient', 'bearer' ), true ) || ! is_bool( $value['revoked'] ?? null ) || ! is_int( $value['expires'] ?? null ) || ! is_int( $value['starts'] ?? null ) || ! is_int( $value['max_uses'] ?? null ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$path            = array( 'grants', $key );
+				$fields          = array_intersect_key( $value, array_flip( array( 'file', 'mode', 'created', 'starts', 'expires', 'max_uses', 'revoked' ) ) );
+				$next['revoked'] = true;
+				break;
+			case 'demo':
+				$inventory = is_string( $key ) ? VWV_Demos::vwv_privacy_inventory(
+					array(
+						'demos' => array(
+							'schema' => 1,
+							'rows'   => array( $key => $value ),
+						),
+					),
+					$context['subject']
+				) : self::vwv_error( 'privacy_state' );
+				if ( is_wp_error( $inventory ) || ! isset( $inventory[ $key ] ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$path            = array( 'demos', 'rows', $key );
+				$fields          = array(
+					'Example'                 => VWV_Demos::vwv_catalog()[ $key ]['title'],
+					'File'                    => $value['file'],
+					'Status'                  => $value['status'],
+					'Session binding present' => str_repeat( '0', 64 ) !== $value['session'],
+					'Retained recovery data'  => 'Signed example ownership and operation records are retained to preserve existing files and prevent duplicate or uncertain recovery actions.',
+				);
+				$next['session'] = str_repeat( '0', 64 );
+				break;
+			case 'setup':
+				$path   = array( 'operator_ui', 'webhooks', $key, 'config' );
+				$fields = array(
+					'Provider'     => $key,
+					'Enabled'      => $value['enabled'] ?? false,
+					'Relationship' => 'Configured webhook subject',
+				);
+				break;
+			default:
+				return self::vwv_error( 'privacy_state' );
+		}
+		$json = wp_json_encode( array( $value, $next, $fields ) );
+		if ( ! is_string( $json ) || strlen( $json ) > 262144 ) {
+			return self::vwv_error( 'privacy_capacity' );
+		}
+		return array(
+			'kind'     => $kind,
+			'path'     => $path,
+			'raw'      => $value,
+			'next'     => $next,
+			'fields'   => $fields,
+			'retained' => $retained,
+		);
+	}
+
+	/**
+	 * Reads bounded current personal leaves without opening files or credentials.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Genuine subject/email context.
+	 * @param array $state Actual current Admission state.
+	 * @param int   $now Frozen preparation time.
+	 * @return array|WP_Error Sorted runtime-only records.
+	 */
+	private static function vwv_privacy_account_snapshot( array $context, array $state, int $now ) {
+		$rows    = array();
+		$subject = $context['subject'];
+		if ( $subject > 0 && is_array( $state['workflows'] ?? null ) && array_key_exists( 'notices', $state['workflows'] ) ) {
+			$rows[ 'notice:' . $subject ] = self::vwv_privacy_notice_record( $state, $subject );
+		}
+		foreach ( array( 'reader', 'operators', 'workflows', 'operator_ui' ) as $namespace ) {
+			if ( array_key_exists( $namespace, $state ) && ! is_array( $state[ $namespace ] ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+		}
+		if ( isset( $state['operators'] ) && ( 1 !== ( $state['operators']['schema'] ?? null ) || ! isset( $state['operators']['keys'], $state['operators']['usage'], $state['operators']['audit'] ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		if ( isset( $state['reader'] ) && ( ! is_array( $state['reader'] ) || ! is_array( $state['reader']['users'] ?? null ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( array(
+			'reader' => array( 'reader', 'users' ),
+			'usage'  => array( 'operators', 'usage' ),
+			'factor' => array( 'workflows', 'factors' ),
+		) as $kind => $path ) {
+			$map = $state[ $path[0] ][ $path[1] ] ?? array();
+			if ( ! is_array( $map ) || count( $map ) > 10000 ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			if ( $subject > 0 && array_key_exists( $subject, $map ) ) {
+				if ( ! is_array( $map[ $subject ] ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$rows[ $kind . ':' . $subject ] = self::vwv_privacy_account_record( $kind, $subject, $map[ $subject ], $context, $now );
+			}
+		}
+		foreach ( array(
+			'key'          => array( 'operators', 'keys' ),
+			'audit'        => array( 'operators', 'audit' ),
+			'subscription' => array( 'workflows', 'subscriptions' ),
+			'challenge'    => array( 'workflows', 'challenges' ),
+			'proof'        => array( 'workflows', 'proofs' ),
+			'grant'        => array( 'grants' ),
+		) as $kind => $path ) {
+			$map = 1 === count( $path ) ? ( $state[ $path[0] ] ?? array() ) : ( $state[ $path[0] ][ $path[1] ] ?? array() );
+			if ( ! is_array( $map ) || count( $map ) > 10000 ) {
+				return self::vwv_error( 'privacy_capacity' );
+			}
+			foreach ( $map as $key => $value ) {
+				if ( ! is_array( $value ) || ! is_int( $value['user'] ?? null ) || $value['user'] < 0 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$email_match = 0 === $value['user'] && in_array( $kind, array( 'subscription', 'challenge', 'proof' ), true ) && is_string( $value['email'] ?? null ) && '' !== $context['email'] && strtolower( $value['email'] ) === $context['email'];
+				if ( ( $subject > 0 && $value['user'] === $subject ) || $email_match ) {
+					$rows[ $kind . ':' . $key ] = self::vwv_privacy_account_record( $kind, $key, $value, $context, $now );
+				}
+			}
+		}
+		foreach ( $state['grants'] ?? array() as $key => $value ) {
+			if ( 0 !== ( $value['user'] ?? null ) || 'bearer' !== ( $value['mode'] ?? null ) || ! is_string( $value['access']['challenge'] ?? null ) ) {
+				continue;
+			}
+			$challenge = $rows[ 'challenge:' . $value['access']['challenge'] ] ?? null;
+			if ( is_array( $challenge ) && 0 === $challenge['raw']['user'] && ( $value['file'] ?? null ) === $challenge['raw']['file'] ) {
+				$rows[ 'grant:' . $key ] = self::vwv_privacy_account_record( 'grant', $key, $value, $context, $now );
+			}
+		}
+		$webhooks = $state['operator_ui']['webhooks'] ?? array();
+		if ( ! is_array( $webhooks ) || count( $webhooks ) > 3 ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( $webhooks as $provider => $value ) {
+			if ( ! is_array( $value ) || ! is_array( $value['config'] ?? null ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			if ( $subject > 0 && ( $value['config']['subject'] ?? null ) === $subject ) {
+				$rows[ 'setup:' . $provider ] = self::vwv_privacy_account_record( 'setup', $provider, $value['config'], $context, $now );
+			}
+		}
+		if ( array_key_exists( 'demos', $state ) ) {
+			$inventory = VWV_Demos::vwv_privacy_inventory( $state, $subject );
+			if ( is_wp_error( $inventory ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			if ( $subject > 0 ) {
+				foreach ( $inventory as $key => $value ) {
+					$rows[ 'demo:' . $key ] = self::vwv_privacy_account_record( 'demo', $key, $value, $context, $now );
+				}
+			}
+		}
+		$forms_rows = array();
+		if ( array_key_exists( 'forms', $state ) ) {
+			$subjects = self::vwv_privacy_forms_subjects( $context, $state );
+			if ( is_wp_error( $subjects ) ) {
+				return $subjects;
+			}
+			foreach ( $subjects as $forms_subject ) {
+				$forms_rows[ 'forms:' . $forms_subject ] = self::vwv_privacy_forms_record( $state, $forms_subject );
+				if ( is_wp_error( $forms_rows[ 'forms:' . $forms_subject ] ) ) {
+					return $forms_rows[ 'forms:' . $forms_subject ];
+				}
+			}
+			$grants = self::vwv_privacy_forms_grants( $state, $context, $now );
+			if ( is_wp_error( $grants ) ) {
+				return $grants;
+			}
+			$rows = array_replace( $rows, $grants );
+		}
+		$audience_rows = self::vwv_audience_records( $context, $state, $now );
+		if ( is_wp_error( $audience_rows ) ) {
+			return $audience_rows;
+		}
+		$rows     = array_replace( $rows, $audience_rows );
+		$metadata = self::vwv_audience_ui_records( $context, $state, $rows );
+		if ( is_wp_error( $metadata ) ) {
+			return $metadata;
+		}
+		$rows = array_replace( $rows, $metadata );
+		foreach ( $rows as $row ) {
+			if ( is_wp_error( $row ) ) {
+				return $row;
+			}
+		}
+		$json = wp_json_encode( array_merge( $rows, $forms_rows ) );
+		if ( count( $rows ) + count( $forms_rows ) > 10000 || ! is_string( $json ) || strlen( $json ) > 4194304 ) {
+			return self::vwv_error( 'privacy_capacity' );
+		}
+		ksort( $rows, SORT_STRING );
+		return array_merge( $rows, $forms_rows );
+	}
+
+	/**
+	 * Builds a stable native personal item from an explicit safe field allowlist.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Stable opaque locator.
+	 * @param array  $record Current validated runtime-only record.
+	 * @return array Native item without authentication or request secrets.
+	 */
+	private static function vwv_privacy_account_item( string $key, array $record ): array {
+		$data = array();
+		foreach ( $record['fields'] as $name => $value ) {
+			$data[] = array(
+				'name'  => (string) $name,
+				'value' => is_array( $value ) || is_bool( $value ) ? wp_json_encode( $value ) : (string) $value,
+			);
+		}
+		return array(
+			'group_id'    => 'vwv-personal-services',
+			'group_label' => __( 'Reader preferences and private access', 'vaultweave' ),
+			'item_id'     => 'vwv-personal-' . hash( 'sha256', $key ),
+			'data'        => $data,
+		);
+	}
+
+	/**
+	 * Rejects new/changed leaves while recognizing only exact planned redactions.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Genuine privacy context.
+	 * @param array $plan Durable locator/fingerprint plan without personal payloads.
+	 * @param array $state Current Admission state.
+	 * @param int   $offset First locator in the current native page.
+	 * @return array|WP_Error Current sorted records, or explicit restart.
+	 */
+	private static function vwv_privacy_account_check( array $context, array $plan, array $state, int $offset ) {
+		$rows = self::vwv_privacy_account_snapshot( $context, $state, $plan['time'] );
+		if ( is_wp_error( $rows ) ) {
+			return $rows;
+		}
+		if ( array_diff( array_keys( $rows ), array_keys( $plan['records'] ) ) ) {
+			return self::vwv_error( 'privacy_restart' );
+		}
+		$index = 0;
+		foreach ( $plan['records'] as $key => $record ) {
+			$value = $state;
+			if ( str_starts_with( $key, 'audiencesession:' ) || str_starts_with( $key, 'audiencecookie:' ) || str_starts_with( $key, 'audienceoauth:' ) ) {
+				$metadata = self::vwv_audience_ui_planned( $key, $record, $state );
+				if ( is_wp_error( $metadata ) ) {
+					return $metadata;
+				}
+				if ( null !== $metadata ) {
+					$rows[ $key ] = $metadata;
+				}
+			}
+			if ( str_starts_with( $key, 'socialidentity:' ) ) {
+				$aggregate = self::vwv_social_record( $state, $context, substr( $key, 15 ), $plan['time'] );
+				if ( is_wp_error( $aggregate ) ) {
+					return $aggregate;
+				}
+				$rows[ $key ] = $aggregate;
+				$value        = $aggregate['raw'];
+			} elseif ( 'notice:' . $context['subject'] === $key || str_starts_with( $key, 'forms:' ) ) {
+				if ( str_starts_with( $key, 'forms:' ) && ! isset( $rows[ $key ] ) ) {
+					$subject = substr( $key, 6 );
+					$owned   = self::vwv_privacy_forms_claim( $state, $context, $subject, $record, $plan['time'], $state['reports']['privacy_work']['lease']['id'] ?? '' );
+					$leaf    = is_wp_error( $owned ) ? $owned : self::vwv_privacy_forms_record( $state, $subject );
+					if ( is_wp_error( $leaf ) || ! $leaf['raw']['floor'] || $leaf['raw']['contexts'] || $leaf['raw']['receipts'] || ! hash_equals( $record['after'], self::vwv_privacy_account_hash( $leaf['raw'] ) ) ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+					$rows[ $key ] = $leaf;
+				}
+				$value = $rows[ $key ]['raw'] ?? null;
+			} else {
+				foreach ( $record['path'] as $part ) {
+					$value = is_array( $value ) && array_key_exists( $part, $value ) ? $value[ $part ] : null;
+				}
+			}
+			$hash  = self::vwv_privacy_account_hash( $value );
+			$erase = 'erase' === $context['mode'];
+			$valid = $erase && $index < $offset ? hash_equals( $record['after'], $hash ) : hash_equals( $record['before'], $hash );
+			if ( $erase && $index >= $offset && $index < $offset + 100 ) {
+				$valid = $valid || hash_equals( $record['after'], $hash );
+			}
+			if ( ! $valid ) {
+				return self::vwv_error( 'privacy_restart' );
+			}
+			++$index;
+		}
+		return $rows;
+	}
+
+	/**
+	 * Applies at most 100 exact current subject leaves inside pure Admission CAS.
+	 *
+	 * @since 1.0.0
+	 * @param array  $context Current genuine privacy context.
+	 * @param array  $plan Prepared locator/fingerprint plan.
+	 * @param int    $offset Current page's first locator.
+	 * @param string $lease Exact owned nonexpiring privacy claim.
+	 * @return array|WP_Error Actual state after bounded redaction/revocation.
+	 */
+	private static function vwv_privacy_account_erase( array $context, array $plan, int $offset, string $lease ) {
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $context, $plan, $offset, $lease ) {
+				$work = self::vwv_privacy_work( $state );
+				if ( is_wp_error( $work ) || null === $work['lease'] || $work['lease']['id'] !== $lease || $work['lease']['run'] !== $context['key'] ) {
+					return self::vwv_error( 'privacy_stale' );
+				}
+				foreach ( array_keys( $plan['records'] ) as $locator ) {
+					if ( ( str_starts_with( $locator, 'audiencesession:' ) || str_starts_with( $locator, 'audiencecookie:' ) || str_starts_with( $locator, 'audienceoauth:' ) ) && ( $work['runs'][ $context['key'] ]['account'] ?? null ) !== $plan ) {
+						return self::vwv_error( 'privacy_stale' );
+					}
+				}
+				$rows = self::vwv_privacy_account_check( $context, $plan, $state, $offset );
+				if ( is_wp_error( $rows ) ) {
+					return $rows;
+				}
+				foreach ( array_slice( $plan['records'], $offset, 100, true ) as $key => $record ) {
+					if ( str_starts_with( $key, 'socialidentity:' ) ) {
+						$next = self::vwv_social_erase( $state, $context, substr( $key, 15 ), $record, $plan['time'] );
+						if ( is_wp_error( $next ) ) {
+							return $next;
+						}
+						$state = $next;
+						continue;
+					}
+					if ( str_starts_with( $key, 'forms:' ) ) {
+						$next = self::vwv_privacy_forms_erase( $state, $context, substr( $key, 6 ), $lease, $record, $plan['time'] );
+						if ( is_wp_error( $next ) ) {
+							return $next;
+						}
+						$state = $next;
+						continue;
+					}
+					if ( 'notice:' . $context['subject'] === $key ) {
+						$current = $rows[ $key ]['raw'] ?? null;
+						$hash    = self::vwv_privacy_account_hash( $current );
+						if ( ! hash_equals( $record['before'], $hash ) && ! hash_equals( $record['after'], $hash ) ) {
+							return self::vwv_error( 'privacy_restart' );
+						}
+						$next = VWV_Workflows::vwv_notice_erase( $state, $context['subject'] );
+						if ( is_wp_error( $next ) ) {
+							return $next;
+						}
+						$leaf = self::vwv_privacy_notice_record( $next, $context['subject'] );
+						if ( is_wp_error( $leaf ) || ! hash_equals( $record['after'], self::vwv_privacy_account_hash( $leaf['raw'] ) ) ) {
+							return self::vwv_error( 'privacy_restart' );
+						}
+						++$next['reports']['privacy_work']['epoch'];
+						$state = $next;
+						continue;
+					}
+					$value = &$state;
+					$path  = $record['path'];
+					$last  = array_pop( $path );
+					foreach ( $path as $part ) {
+						if ( ! is_array( $value ) || ! array_key_exists( $part, $value ) ) {
+							return self::vwv_error( 'privacy_restart' );
+						}
+						$value = &$value[ $part ];
+					}
+					$current = $value[ $last ] ?? null;
+					if ( hash_equals( $record['after'], self::vwv_privacy_account_hash( $current ) ) ) {
+						unset( $value );
+						continue;
+					}
+					if ( ! isset( $rows[ $key ] ) || ! hash_equals( $record['before'], self::vwv_privacy_account_hash( $current ) ) || ! hash_equals( $record['after'], self::vwv_privacy_account_hash( $rows[ $key ]['next'] ) ) ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+					if ( null === $rows[ $key ]['next'] ) {
+						unset( $value[ $last ] );
+					} else {
+						$value[ $last ] = $rows[ $key ]['next'];
+					}
+					unset( $value );
+				}
+				return $state;
+			}
+		);
+	}
+
+	/**
+	 * Reads exact private request data without exporting its secrets or other users.
+	 *
+	 * @since 1.0.0
+	 * @param int $id Fixed current private request ID.
+	 * @return array|WP_Error Current request snapshot and keyed fingerprint.
+	 */
+	private static function vwv_privacy_request( int $id ) {
+		clean_post_cache( $id );
+		wp_cache_delete( $id, 'post_meta' );
+		$post = get_post( $id );
+		$rows = get_post_meta( $id, '_vwv_access', false );
+		$raw  = is_array( $rows ) && 1 === count( $rows ) ? $rows[0] : null;
+		if ( ! $post || 'vwv_request' !== $post->post_type || 'private' !== $post->post_status || ! is_array( $raw ) || 1 !== ( $raw['schema'] ?? null ) || ! is_int( $raw['revision'] ?? null ) || $raw['revision'] < 1 || $raw['revision'] >= PHP_INT_MAX - 1 || ! in_array( $raw['kind'] ?? null, array( 'intake', 'access' ), true ) || ! in_array( $raw['status'] ?? null, array( 'open', 'closed' ), true ) || ! is_int( $raw['recipient'] ?? null ) || $raw['recipient'] < 0 || ! is_int( $raw['deadline'] ?? null ) || ! is_array( $raw['comments'] ?? null ) || count( $raw['comments'] ) > 100 || ! is_array( $raw['effects'] ?? null ) || count( $raw['effects'] ) > 20 ) {
+			return self::vwv_error( 'privacy_request' );
+		}
+		foreach ( $raw['comments'] as $comment ) {
+			if ( ! is_array( $comment ) || ! is_int( $comment['user'] ?? null ) || $comment['user'] < 0 || ! is_int( $comment['time'] ?? null ) || ! is_string( $comment['text'] ?? null ) || strlen( $comment['text'] ) > 4000 ) {
+				return self::vwv_error( 'privacy_request' );
+			}
+		}
+		foreach ( $raw['effects'] as $effect ) {
+			if ( ! is_array( $effect ) || ! is_int( $effect['actor'] ?? null ) || $effect['actor'] < 0 || ! in_array( $effect['status'] ?? null, array( 'pending', 'stored', 'issued', 'not_applied' ), true ) ) {
+				return self::vwv_error( 'privacy_request' );
+			}
+		}
+		$json = wp_json_encode( array( $raw, (int) $post->post_author, $post->post_title ) );
+		if ( ! is_string( $json ) || strlen( $json ) > 262144 ) {
+			return self::vwv_error( 'privacy_capacity' );
+		}
+		return array(
+			'raw'   => $raw,
+			'owner' => (int) $post->post_author,
+			'hash'  => self::vwv_privacy_account_hash( $json ),
+		);
+	}
+
+	/**
+	 * Exports only the verified subject's request relationship and own comments.
+	 *
+	 * @since 1.0.0
+	 * @param int   $id Exact private request.
+	 * @param array $row Current validated snapshot.
+	 * @param array $context Native subject and frozen challenge locator context.
+	 * @return array|null Safe item, or no subject association.
+	 */
+	private static function vwv_privacy_request_item( int $id, array $row, array $context ): ?array {
+		$raw     = $row['raw'];
+		$subject = $context['subject'];
+		$related = ( $subject > 0 && in_array( $subject, array( $row['owner'], $raw['recipient'] ), true ) ) || in_array( 'challenge:' . ( $raw['challenge'] ?? '' ), $context['account_keys'], true );
+		$fields  = array();
+		foreach ( $raw['comments'] as $index => $comment ) {
+			if ( $subject > 0 && $comment['user'] === $subject ) {
+				$related                               = true;
+				$fields[ 'Comment ' . ( $index + 1 ) ] = $comment['text'];
+			}
+		}
+		foreach ( $raw['effects'] as $effect ) {
+			if ( $subject > 0 && $effect['actor'] === $subject ) {
+				$related = true;
+			}
+		}
+		if ( ! $related ) {
+			return null;
+		}
+		$fields = array_merge( array_intersect_key( $raw, array_flip( array( 'kind', 'status', 'deadline', 'file' ) ) ), $fields );
+		return self::vwv_privacy_account_item( 'request:' . $id, array( 'fields' => $fields ) );
+	}
+
+	/**
+	 * Closes affected requests and clears own comments without breaking receipts.
+	 *
+	 * @since 1.0.0
+	 * @param int   $id Exact private request.
+	 * @param array $row Fresh validated previous snapshot.
+	 * @param array $context Genuine current subject context.
+	 * @return bool|WP_Error Actual changed state, or strict conflict.
+	 */
+	private static function vwv_privacy_request_erase( int $id, array $row, array $context ) {
+		if ( null === self::vwv_privacy_request_item( $id, $row, $context ) ) {
+			return false;
+		}
+		$next           = $row['raw'];
+		$next['status'] = 'closed';
+		foreach ( $next['comments'] as &$comment ) {
+			if ( $context['subject'] > 0 && $comment['user'] === $context['subject'] ) {
+				$comment['user'] = 0;
+				$comment['text'] = '';
+			}
+		}
+		unset( $comment );
+		if ( $next === $row['raw'] ) {
+			return false;
+		}
+		++$next['revision'];
+		if ( ! VWV_Store::vwv_compare_metadata( $id, '_vwv_access', $next, $row['raw'] ) ) {
+			return self::vwv_error( 'privacy_retry' );
+		}
+		$check = self::vwv_privacy_request( $id );
+		return is_wp_error( $check ) || $check['raw'] !== $next || $check['owner'] !== $row['owner'] ? self::vwv_error( 'privacy_retry' ) : true;
+	}
+
+	/**
 	 * Executes a bounded page with prepared IDs and a durable retry receipt.
 	 *
 	 * @since 1.0.0
@@ -1363,7 +2343,7 @@ final class VWV_Reports {
 	 * @return array|WP_Error Native response or explicit interrupted/restart error.
 	 */
 	private static function vwv_privacy_execute( array $context, int $page ) {
-		$maximum = self::vwv_privacy_ids( 0, PHP_INT_MAX - 2, true );
+		$maximum = self::vwv_privacy_ids( 0, PHP_INT_MAX - 2, true, 'retention' !== $context['mode'] );
 		if ( is_wp_error( $maximum ) ) {
 			return $maximum;
 		}
@@ -1371,19 +2351,94 @@ final class VWV_Reports {
 		if ( is_wp_error( $claim ) ) {
 			return $claim;
 		}
-		$run    = $claim['run'];
-		$actual = $claim['page'];
-		$export = 'export' === $context['mode'];
-		$result = null;
+		$run                      = $claim['run'];
+		$actual                   = $claim['page'];
+		$export                   = 'export' === $context['mode'];
+		$result                   = null;
+		$hold                     = false;
+		self::$vwv_privacy_active = array(
+			'subject' => $context['subject'],
+			'mode'    => $context['mode'],
+			'binding' => $context['key'],
+			'lease'   => $claim['lease'],
+		);
 		try {
+			$collection = null;
+			if ( 'retention' !== $context['mode'] ) {
+				$collection = self::vwv_privacy_collection_snapshot( $context );
+				if ( is_wp_error( $collection ) ) {
+					return $collection;
+				}
+				if ( ! isset( $run['collections'] ) ) {
+					if ( 0 !== $run['page'] || null !== $run['pending'] ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+					$after = $collection['state'];
+					if ( ! $export && ! empty( $after['items'] ) ) {
+						if ( PHP_INT_MAX === $after['revision'] ) {
+							return self::vwv_error( 'privacy_restart' );
+						}
+						$after['items'] = array();
+						++$after['revision'];
+					}
+					$run['collections'] = array(
+						'before' => $collection['hash'],
+						'after'  => hash_hmac( 'sha256', wp_json_encode( $after ), wp_salt( 'auth' ) ),
+					);
+				}
+				$expected = $export ? $run['collections']['before'] : $run['collections']['after'];
+				if ( ! hash_equals( $expected, $collection['hash'] ) && ( $export || 1 !== $actual || ! hash_equals( $run['collections']['before'], $collection['hash'] ) ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+			}
+			$account_rows = array();
+			$offset       = ( $actual - 1 ) * 100;
+			if ( 'retention' !== $context['mode'] ) {
+				$state = VWV_Admission::vwv_read();
+				if ( is_wp_error( $state ) ) {
+					return $state;
+				}
+				if ( ! isset( $run['account'] ) ) {
+					if ( 0 !== $run['page'] || null !== $run['pending'] ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+					$now          = time();
+					$account_rows = self::vwv_privacy_account_snapshot( $context, $state, $now );
+					if ( is_wp_error( $account_rows ) ) {
+						return $account_rows;
+					}
+					$run['account'] = array(
+						'schema'  => 1,
+						'time'    => $now,
+						'records' => array(),
+					);
+					foreach ( $account_rows as $key => $record ) {
+						$run['account']['records'][ $key ] = array(
+							'path'     => $record['path'],
+							'before'   => self::vwv_privacy_account_hash( $record['raw'] ),
+							'after'    => self::vwv_privacy_account_hash( $record['next'] ),
+							'retained' => $record['retained'],
+						);
+					}
+					$prepared = self::vwv_privacy_commit( $claim['lease'], $run );
+					if ( is_wp_error( $prepared ) ) {
+						return $prepared;
+					}
+				}
+				$account_rows = self::vwv_privacy_account_check( $context, $run['account'], $state, $offset );
+				if ( is_wp_error( $account_rows ) ) {
+					return $account_rows;
+				}
+				$context['account_keys'] = array_keys( $run['account']['records'] );
+			}
 			$replay = null !== $run['receipt'] && $actual === $run['receipt']['page'];
 			$batch  = $replay ? $run['receipt'] : $run['pending'];
 			if ( null === $batch ) {
-				$ids = self::vwv_privacy_ids( $run['cursor'], $run['high'] );
+				$ids = self::vwv_privacy_ids( $run['cursor'], $run['high'], false, 'retention' !== $context['mode'] );
 				if ( is_wp_error( $ids ) ) {
 					return $ids;
 				}
-				$batch          = array(
+				$batch = array(
 					'page'    => $actual,
 					'ids'     => $ids,
 					'done'    => count( $ids ) < 100,
@@ -1391,6 +2446,12 @@ final class VWV_Reports {
 					'removed' => array(),
 					'changed' => false,
 				);
+				if ( isset( $run['account'] ) ) {
+					$batch['account_keys'] = array_keys( array_slice( $run['account']['records'], $offset, 100, true ) );
+					$batch['account_done'] = $actual * 100 >= count( $run['account']['records'] );
+					$batch['retained']     = false;
+					$batch['done']         = $batch['done'] && $batch['account_done'];
+				}
 				$run['pending'] = $batch;
 				$prepared       = self::vwv_privacy_commit( $claim['lease'], $run );
 				if ( is_wp_error( $prepared ) ) {
@@ -1398,11 +2459,64 @@ final class VWV_Reports {
 				}
 			}
 			$data = array();
+			if ( null !== $collection && 1 === $actual ) {
+				if ( $export ) {
+					$data = self::vwv_privacy_collection_items( $collection['state'] );
+				} elseif ( ! hash_equals( $run['collections']['before'], $run['collections']['after'] ) ) {
+					if ( hash_equals( $run['collections']['before'], $collection['hash'] ) ) {
+						$cleared = VWV_Semantic::vwv_privacy_clear_collections( $context['subject'], $collection['state'] );
+						if ( is_wp_error( $cleared ) ) {
+							return $cleared;
+						}
+					}
+					$check = self::vwv_privacy_collection_snapshot( $context );
+					if ( is_wp_error( $check ) || ! hash_equals( $run['collections']['after'], $check['hash'] ) ) {
+						return self::vwv_error( 'privacy_restart' );
+					}
+					$batch['changed'] = true;
+					if ( ! $replay ) {
+						$run['pending'] = $batch;
+						$progress       = self::vwv_privacy_commit( $claim['lease'], $run );
+						if ( is_wp_error( $progress ) ) {
+							return $progress;
+						}
+					}
+				}
+			}
+			if ( isset( $run['account'] ) ) {
+				if ( $export ) {
+					foreach ( $batch['account_keys'] as $key ) {
+						if ( ! isset( $account_rows[ $key ] ) ) {
+							return self::vwv_error( 'privacy_restart' );
+						}
+						$item                                       = self::vwv_privacy_account_item( $key, $account_rows[ $key ] );
+						$data[ 'vwv-personal:' . $item['item_id'] ] = $item;
+					}
+				} else {
+					$erased = self::vwv_privacy_account_erase( $context, $run['account'], $offset, $claim['lease'] );
+					if ( is_wp_error( $erased ) ) {
+						return $erased;
+					}
+					foreach ( $batch['account_keys'] as $key ) {
+						$record            = $run['account']['records'][ $key ];
+						$batch['changed']  = $batch['changed'] || ! hash_equals( $record['before'], $record['after'] );
+						$batch['retained'] = $batch['retained'] || $record['retained'];
+					}
+					if ( ! $replay ) {
+						$run['pending'] = $batch;
+						$progress       = self::vwv_privacy_commit( $claim['lease'], $run );
+						if ( is_wp_error( $progress ) ) {
+							return $progress;
+						}
+					}
+				}
+			}
 			foreach ( $batch['ids'] as $id ) {
 				if ( ! $export && ! get_post( $id ) ) {
 					continue;
 				}
-				$event = self::vwv_privacy_event( $id );
+				$request = 'vwv_request' === get_post_type( $id );
+				$event   = $request ? self::vwv_privacy_request( $id ) : self::vwv_privacy_event( $id );
 				if ( is_wp_error( $event ) ) {
 					return $event;
 				}
@@ -1411,13 +2525,16 @@ final class VWV_Reports {
 						return self::vwv_error( 'privacy_restart' );
 					}
 					$batch['hashes'][ $id ] = $event['hash'];
-					$item                   = self::vwv_privacy_item( $id, $event['row'], $context['subject'] );
+					$item                   = $request ? self::vwv_privacy_request_item( $id, $event, $context ) : self::vwv_privacy_item( $id, $event['row'], $context['subject'] );
 					if ( null !== $item ) {
 						// Core preserves string keys, so a retried page cannot append fields.
-						$data[ 'vwv-events:' . $item['item_id'] ] = $item;
+						$data[ ( $request ? 'vwv-personal:' : 'vwv-events:' ) . $item['item_id'] ] = $item;
 					}
 				} elseif ( 'erase' === $context['mode'] ) {
-					$erased = self::vwv_privacy_erase_event( $id, $event, $context['subject'] );
+					if ( $request && null !== self::vwv_privacy_request_item( $id, $event, $context ) ) {
+						$batch['retained'] = true;
+					}
+					$erased = $request ? self::vwv_privacy_request_erase( $id, $event, $context ) : self::vwv_privacy_erase_event( $id, $event, $context['subject'] );
 					if ( is_wp_error( $erased ) ) {
 						return $erased;
 					}
@@ -1438,11 +2555,22 @@ final class VWV_Reports {
 				}
 			}
 			if ( $export ) {
+				$check = self::vwv_privacy_collection_snapshot( $context );
+				if ( is_wp_error( $check ) || ! hash_equals( $run['collections']['before'], $check['hash'] ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
 				foreach ( $batch['hashes'] as $id => $hash ) {
-					$check = self::vwv_privacy_event( $id );
+					$check = 'vwv_request' === get_post_type( $id ) ? self::vwv_privacy_request( $id ) : self::vwv_privacy_event( $id );
 					if ( is_wp_error( $check ) || ! hash_equals( $hash, $check['hash'] ) ) {
 						return self::vwv_error( 'privacy_restart' );
 					}
+				}
+			}
+			if ( isset( $run['account'] ) ) {
+				$state = VWV_Admission::vwv_read();
+				$check = is_wp_error( $state ) ? $state : self::vwv_privacy_account_check( $context, $run['account'], $state, $export ? $offset : $offset + 100 );
+				if ( is_wp_error( $check ) ) {
+					return $check;
 				}
 			}
 			$run['receipt'] = $batch;
@@ -1459,11 +2587,27 @@ final class VWV_Reports {
 					'data' => $data,
 					'done' => $batch['done'],
 				);
+				if ( $context['request'] > 0 ) {
+					if ( 10 !== has_filter( 'wp_privacy_personal_data_export_page', 'wp_privacy_process_personal_data_export_page' ) ) {
+						return self::vwv_error( 'privacy_dependency' );
+					}
+					self::$vwv_privacy_active['accumulation'] = array(
+						'request'  => $context['request'],
+						'exporter' => $context['exporter'],
+						'page'     => $actual,
+						'email'    => strtolower( wp_get_user_request( $context['request'] )->email ),
+						'actor'    => get_current_user_id(),
+						'session'  => wp_get_session_token(),
+						'response' => hash_hmac( 'sha256', wp_json_encode( array( $data, $batch['done'] ) ), wp_salt( 'auth' ) ),
+					);
+					add_filter( 'wp_privacy_personal_data_export_page', array( __CLASS__, 'vwv_privacy_export_accumulated' ), PHP_INT_MAX, 7 );
+					$hold = true;
+				}
 			} elseif ( 'erase' === $context['mode'] ) {
 				$result = array(
 					'items_removed'  => $batch['changed'],
-					'items_retained' => false,
-					'messages'       => array(),
+					'items_retained' => $batch['retained'] ?? false,
+					'messages'       => ! empty( $batch['retained'] ) ? array( __( 'Private access has been closed or revoked where applicable. Operational account relationships, source ownership, allowance and rate facts, shared service settings, and pending or uncertain effect receipts are retained to preserve security and recovery. Existing workers or external effects are not claimed cancelled; retained records remain subject to their documented review and retention rules.', 'vaultweave' ) ) : array(),
 					'done'           => $batch['done'],
 				);
 			} else {
@@ -1473,9 +2617,12 @@ final class VWV_Reports {
 				);
 			}
 		} finally {
-			$released = self::vwv_privacy_commit( $claim['lease'], null, true );
-			if ( is_wp_error( $released ) ) {
-				return self::vwv_error( 'privacy_uncertain' );
+			if ( ! $hold ) {
+				self::$vwv_privacy_active = array();
+				$released                 = self::vwv_privacy_commit( $claim['lease'], null, true );
+				if ( is_wp_error( $released ) ) {
+					return self::vwv_error( 'privacy_uncertain' );
+				}
 			}
 		}
 		return $result;
@@ -1514,7 +2661,7 @@ final class VWV_Reports {
 			'lease'                             => null === $lease ? null : array(
 				'id'      => $lease['id'],
 				'started' => $lease['started'],
-				'mode'    => $work['runs'][ $lease['run'] ]['mode'],
+				'mode'    => 'collections' === $lease['run'] ? 'collections' : $work['runs'][ $lease['run'] ]['mode'],
 			),
 			'requires_stopped_worker_review'    => null !== $lease,
 			'runs'                              => $runs,
@@ -1642,7 +2789,7 @@ final class VWV_Reports {
 	 */
 	public static function vwv_exporters( array $exporters ) {
 		$exporters['vwv-events'] = array(
-			'exporter_friendly_name' => __( 'VaultWeave activity', 'vaultweave' ),
+			'exporter_friendly_name' => __( 'VaultWeave personal data and activity', 'vaultweave' ),
 			'callback'               => array( __CLASS__, 'vwv_export_personal' ),
 		);
 		return $exporters;
@@ -1657,7 +2804,7 @@ final class VWV_Reports {
 	 */
 	public static function vwv_erasers( array $erasers ) {
 		$erasers['vwv-events'] = array(
-			'eraser_friendly_name' => __( 'VaultWeave activity', 'vaultweave' ),
+			'eraser_friendly_name' => __( 'VaultWeave personal data and activity', 'vaultweave' ),
 			'callback'             => array( __CLASS__, 'vwv_erase_personal' ),
 		);
 		return $erasers;
@@ -1687,5 +2834,914 @@ final class VWV_Reports {
 	public static function vwv_erase_personal( $email, $page = 1 ) {
 		$context = self::vwv_privacy_context( 'erase', $email, $page );
 		return is_wp_error( $context ) ? $context : self::vwv_privacy_execute( $context, $page );
+	}
+	/**
+	 * Issues the exact privacy certificate required by the Forms foundation.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current complete Admission state.
+	 * @param array  $subjects Sorted unique account or address HMAC subjects.
+	 * @param string $operation Internal producer operation label.
+	 * @return array|WP_Error Bound certificate or unavailable integration.
+	 */
+	public static function vwv_forms_privacy( array $state, array $subjects, string $operation ) {
+		$work = self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || ! array_is_list( $subjects ) || count( $subjects ) > 102 ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( $subjects as $subject ) {
+			if ( ! is_string( $subject ) || ! preg_match( '/^[a-f0-9]{64}$/D', $subject ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+		}
+		$sorted = $subjects;
+		sort( $sorted, SORT_STRING );
+		if ( is_wp_error( $work ) || null !== $work['lease'] || ! array_is_list( $subjects ) || count( $subjects ) > 102 || $sorted !== $subjects || count( array_unique( $subjects, SORT_REGULAR ) ) !== count( $subjects ) || ! preg_match( '/^[a-z][a-z0-9_-]{0,127}$/D', $operation ) || false === has_filter( 'wp_privacy_personal_data_exporters', array( __CLASS__, 'vwv_exporters' ) ) || false === has_filter( 'wp_privacy_personal_data_erasers', array( __CLASS__, 'vwv_erasers' ) ) || ! is_callable( array( 'VWV_Forms', 'vwv_erase_state' ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$record = self::vwv_privacy_forms_record( $state, str_repeat( '0', 64 ) );
+		if ( is_wp_error( $record ) ) {
+			return $record;
+		}
+		foreach ( $subjects as $subject ) {
+			$record = self::vwv_privacy_forms_record( $state, $subject );
+			if ( is_wp_error( $record ) ) {
+				return $record;
+			}
+		}
+		return array(
+			'schema'    => 1,
+			'epoch'     => $work['epoch'],
+			'namespace' => hash( 'sha256', maybe_serialize( $state['forms'] ?? array() ) ),
+			'subjects'  => $subjects,
+		);
+	}
+
+	/**
+	 * Derives privacy scopes only from the genuine core callback context.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Existing authenticated Reports context.
+	 * @param array $state Complete current Forms namespace.
+	 * @return array|WP_Error Account, verified guest and last confirmed address scopes.
+	 */
+	private static function vwv_privacy_forms_subjects( array $context, array $state ) {
+		if ( ! is_int( $context['subject'] ?? null ) || $context['subject'] < 0 || ! is_string( $context['email'] ?? null ) || ! is_callable( array( 'VWV_Forms', 'vwv_account_subject' ) ) || ! is_callable( array( 'VWV_Forms', 'vwv_email_subject' ) ) || ! is_callable( array( 'VWV_Forms', 'vwv_inventory' ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$email     = '' !== $context['email'] ? VWV_Forms::vwv_email_subject( $context['email'] ) : '';
+		$inventory = self::vwv_privacy_forms_record( $state, '' !== $email ? $email : str_repeat( '0', 64 ) );
+		if ( is_wp_error( $inventory ) ) {
+			return $inventory;
+		}
+		$subjects = array();
+		if ( $context['subject'] > 0 ) {
+			$subjects[] = VWV_Forms::vwv_account_subject( $context['subject'] );
+		}
+		$guests = array();
+		foreach ( $state['forms']['receipts'] ?? array() as $row ) {
+			if ( '' === $email || ( $row['address_subject'] ?? null ) !== $email || 0 !== ( $row['user'] ?? null ) || '' === ( $row['subject'] ?? '' ) ) {
+				continue;
+			}
+			if ( ! is_string( $row['continuity'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $row['continuity'] ) || ! hash_equals( hash_hmac( 'sha256', 'forms-guest:' . $row['continuity'], wp_salt( 'auth' ) ), $row['subject'] ) ) {
+				return self::vwv_error( 'privacy_restart' );
+			}
+			$guests[] = $row['subject'];
+		}
+		$guests = array_values( array_unique( $guests ) );
+		sort( $guests, SORT_STRING );
+		$subjects = array_merge( $subjects, $guests );
+		if ( '' !== $email ) {
+			$subjects[] = $email;
+		}
+		foreach ( $subjects as $subject ) {
+			if ( ! is_string( $subject ) || ! preg_match( '/^[a-f0-9]{64}$/D', $subject ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+		}
+		return array_values( array_unique( $subjects ) );
+	}
+
+	/**
+	 * Projects one Forms subject without copying unrelated receipt identities.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Complete Admission state.
+	 * @param string $subject Exact account or address HMAC subject.
+	 * @return array|WP_Error Virtual leaf and bounded safe export fields.
+	 */
+	private static function vwv_privacy_forms_record( array $state, string $subject ) {
+		if ( ( array_key_exists( 'forms', $state ) && ! is_array( $state['forms'] ) ) || ! is_callable( array( 'VWV_Forms', 'vwv_inventory' ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( array( 'contexts', 'receipts' ) as $collection ) {
+			if ( array_key_exists( $collection, $state['forms'] ?? array() ) && ! is_array( $state['forms'][ $collection ] ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+		}
+		foreach ( $state['forms']['contexts'] ?? array() as $row ) {
+			if ( ! is_array( $row ) || ! is_string( $row['subject'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $row['subject'] ) || ! is_int( $row['privacy_epoch'] ?? null ) || $row['privacy_epoch'] < 0 ) {
+				return self::vwv_error( 'privacy_restart' );
+			}
+		}
+		foreach ( $state['forms']['receipts'] ?? array() as $row ) {
+			if ( ! is_array( $row ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			if ( 'suppression' === ( $row['kind'] ?? null ) ) {
+				continue;
+			}
+			foreach ( array( 'account_subject', 'address_subject', 'destination', 'subject' ) as $field ) {
+				if ( ! is_string( $row[ $field ] ?? null ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+			}
+			foreach ( array( 'privacy_epoch', 'suppressed_subject_epoch', 'suppressed_email_epoch', 'terminal' ) as $field ) {
+				if ( ! is_int( $row[ $field ] ?? null ) || $row[ $field ] < 0 ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+			}
+		}
+		$inventory = VWV_Forms::vwv_inventory( $state, $subject );
+		if ( is_wp_error( $inventory ) ) {
+			return $inventory;
+		}
+		$raw = $inventory;
+		unset( $raw['epoch'] );
+		$raw['floor'] = $inventory['floor'] > 0;
+		foreach ( $raw['receipts'] as &$row ) {
+			$opposite = 'account' === $row['binding']['kind'] ? 'suppressed_email_epoch' : 'suppressed_subject_epoch';
+			unset( $row[ $opposite ] );
+		}
+		unset( $row );
+		$next             = $raw;
+		$next['floor']    = true;
+		$next['contexts'] = array();
+		$next['receipts'] = array();
+		return array(
+			'kind'     => 'forms',
+			'path'     => array( 'forms', 'subjects', $subject ),
+			'raw'      => $raw,
+			'next'     => $next,
+			'fields'   => array(
+				'Forms scope'             => $subject,
+				'Forms contexts'          => $inventory['contexts'],
+				'Forms receipts'          => $raw['receipts'],
+				'Forms suppression epoch' => $inventory['floor'],
+				'Retained Forms data'     => __( 'Operational receipts, effect claims and issued-item references remain for recovery. Erasure cannot cancel an effect already running.', 'vaultweave' ),
+			),
+			'retained' => true,
+		);
+	}
+
+	/**
+	 * Selects only exact guest bearer grants issued for a matched address receipt.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Complete validated Forms state.
+	 * @param array $context Genuine native privacy callback context.
+	 * @param int   $now Frozen account-plan timestamp.
+	 * @return array|WP_Error Existing grant leaves, never another account's grants.
+	 */
+	private static function vwv_privacy_forms_grants( array $state, array $context, int $now ) {
+		$rows  = array();
+		$email = '' !== $context['email'] ? VWV_Forms::vwv_email_subject( $context['email'] ) : '';
+		foreach ( $state['forms']['receipts'] ?? array() as $row ) {
+			if ( '' === $email || ( $row['address_subject'] ?? null ) !== $email || 0 !== ( $row['user'] ?? null ) || null === ( $row['effect'] ?? null ) ) {
+				continue;
+			}
+			foreach ( $row['effect']['links'] as $link ) {
+				$id    = $link['grant'];
+				$grant = $state['grants'][ $id ] ?? null;
+				if ( is_array( $grant ) && is_int( $grant['user'] ?? null ) && $grant['user'] > 0 ) {
+					continue;
+				}
+				$forms     = is_array( $grant ) ? ( $grant['forms'] ?? null ) : null;
+				$operation = substr( hash( 'sha256', 'forms-grant:' . $row['id'] . ':' . $row['effect']['id'] . ':' . $link['file'] ), 0, 32 );
+				if ( ! is_string( $id ) || ! preg_match( '/^[1-9][0-9]{0,14}$/D', $id ) || ! is_array( $grant ) || 0 !== ( $grant['user'] ?? null ) || 'bearer' !== ( $grant['mode'] ?? null ) || ( $grant['file'] ?? null ) !== $link['file'] || ! is_array( $forms ) || 6 !== count( $forms ) || array_diff( array_keys( $forms ), array( 'receipt', 'effect', 'revision', 'operation', 'fingerprint', 'secret' ) ) || $forms['receipt'] !== $row['id'] || $forms['effect'] !== $row['effect']['id'] || $forms['revision'] !== $row['revision'] || $forms['operation'] !== $operation || ! is_string( $forms['fingerprint'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $forms['fingerprint'] ) || ! is_string( $forms['secret'] ) || strlen( $forms['secret'] ) < 82 || strlen( $forms['secret'] ) > 2048 || 0 !== strlen( $forms['secret'] ) % 2 || ! ctype_xdigit( $forms['secret'] ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+				$stable            = array_intersect_key( $grant, array_flip( array( 'file', 'user', 'mode', 'token_digest', 'revoked', 'starts', 'expires', 'max_uses', 'password_id' ) ) );
+				$stable['revoked'] = false;
+				if ( ! hash_equals( $forms['fingerprint'], hash( 'sha256', wp_json_encode( $stable ) ) ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+				if ( isset( $rows[ 'grant:' . $id ] ) ) {
+					return self::vwv_error( 'privacy_restart' );
+				}
+				$rows[ 'grant:' . $id ] = self::vwv_privacy_account_record( 'grant', (int) $id, $grant, $context, $now );
+			}
+		}
+		return $rows;
+	}
+
+	/**
+	 * Applies a Forms tombstone only inside the actual request-owned privacy lease.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current CAS candidate.
+	 * @param array  $context Genuine native privacy context.
+	 * @param string $subject Exact derived subject.
+	 * @param string $lease Actual nonexpiring privacy claim.
+	 * @param array  $record Frozen durable leaf fingerprints.
+	 * @param int    $time Exact durable plan timestamp.
+	 * @return array|WP_Error Pure complete next state or a conflict.
+	 */
+	private static function vwv_privacy_forms_erase( array $state, array $context, string $subject, string $lease, array $record, int $time ) {
+		$work     = self::vwv_privacy_forms_claim( $state, $context, $subject, $record, $time, $lease );
+		$subjects = self::vwv_privacy_forms_subjects( $context, $state );
+		if ( is_wp_error( $subjects ) || is_wp_error( $work ) || $work['epoch'] >= PHP_INT_MAX - 2 || ! is_callable( array( 'VWV_Forms', 'vwv_erase_state' ) ) ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		$leaf = self::vwv_privacy_forms_record( $state, $subject );
+		if ( is_wp_error( $leaf ) ) {
+			return $leaf;
+		}
+		$hash  = self::vwv_privacy_account_hash( $leaf['raw'] );
+		$after = hash_equals( $record['after'], $hash );
+		if ( ( ! hash_equals( $record['before'], $hash ) && ! $after ) || ( ! in_array( $subject, $subjects, true ) && ( ! $after || ! $leaf['raw']['floor'] || $leaf['raw']['contexts'] || $leaf['raw']['receipts'] ) ) ) {
+			return self::vwv_error( 'privacy_restart' );
+		}
+		$next = VWV_Forms::vwv_erase_state( $state, $subject );
+		if ( is_wp_error( $next ) ) {
+			return $next;
+		}
+		$leaf = self::vwv_privacy_forms_record( $next, $subject );
+		if ( is_wp_error( $leaf ) || ! hash_equals( $record['after'], self::vwv_privacy_account_hash( $leaf['raw'] ) ) || ( $next['forms']['receipts'][ 'subject:' . $subject ]['epoch'] ?? -1 ) < $work['epoch'] + 1 ) {
+			return self::vwv_error( 'privacy_restart' );
+		}
+		++$next['reports']['privacy_work']['epoch'];
+		return $next;
+	}
+
+	/**
+	 * Verifies the genuine request-local lease and exact already stored plan leaf.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current CAS or read candidate.
+	 * @param array  $context Genuine native callback context.
+	 * @param string $subject Frozen Forms subject.
+	 * @param array  $record Exact durable leaf receipt.
+	 * @param int    $time Frozen plan timestamp.
+	 * @param string $lease Current nonexpiring owned claim.
+	 * @return array|WP_Error Validated current privacy work or denial.
+	 */
+	private static function vwv_privacy_forms_claim( array $state, array $context, string $subject, array $record, int $time, string $lease ) {
+		$active = self::$vwv_privacy_active;
+		$work   = self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || 'erase' !== $context['mode'] || ( $active['subject'] ?? null ) !== $context['subject'] || ( $active['mode'] ?? null ) !== 'erase' || ( $active['binding'] ?? null ) !== $context['key'] || ( $active['lease'] ?? null ) !== $lease || ( $work['lease']['id'] ?? null ) !== $lease || ( $work['lease']['run'] ?? null ) !== $context['key'] || ( $work['runs'][ $context['key'] ]['account']['time'] ?? null ) !== $time || ( $work['runs'][ $context['key'] ]['account']['records'][ 'forms:' . $subject ] ?? null ) !== $record || array( 'forms', 'subjects', $subject ) !== $record['path'] ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		return $work;
+	}
+	/**
+	 * Binds domain privacy facts without authenticating the supplied actor.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param string $family Literal owned namespace.
+	 * @param string $operation Internal operation label.
+	 * @param array  $binding Exact domain operation facts.
+	 * @param array  $actor Actual subject and continuity snapshot.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	public static function vwv_audience_privacy( array $state, string $family, string $operation, array $binding, array $actor ) {
+		$work = self::vwv_audience_ready( $state, $family );
+		if ( is_wp_error( $work ) || ! preg_match( '/^[a-z][a-z0-9_-]{0,127}$/D', $operation ) || array( 'user', 'session' ) !== array_keys( $actor ) || ! is_int( $actor['user'] ) || $actor['user'] < 0 || ! self::vwv_audience_digest( $actor['session'] ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		return array(
+			'schema'    => 1,
+			'namespace' => hash( 'sha256', wp_json_encode( $state[ $family ] ?? self::vwv_audience_empty( $family ) ) ),
+			'epoch'     => $work['epoch'],
+			'binding'   => hash( 'sha256', wp_json_encode( $binding ) ),
+			'actor'     => $actor['user'],
+			'session'   => $actor['session'],
+		);
+	}
+
+	/**
+	 * Reads genuine privacy facts for the two separate email purposes.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param string $kind Literal purpose or record kind.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	public static function vwv_email_purpose_privacy( array $state, string $kind ) {
+		if ( ! in_array( $kind, array( 'audience_email', 'social_registration' ), true ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$work = self::vwv_audience_ready( $state, 'audience_email' === $kind ? 'audience' : 'social' );
+		if ( is_wp_error( $work ) || ( isset( $state['workflows'] ) && ! is_array( $state['workflows'] ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		return array(
+			'schema'    => 1,
+			'epoch'     => $work['epoch'],
+			'namespace' => hash( 'sha256', wp_json_encode( $state['workflows'] ?? array() ) ),
+		);
+	}
+
+	/**
+	 * Advances the genuine privacy epoch for an authorized domain candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array  $before Original authorized candidate.
+	 * @param array  $next Next authorized candidate.
+	 * @param string $family Literal owned namespace.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	public static function vwv_audience_write( array $before, array $next, string $family ) {
+		$work = self::vwv_audience_ready( $before, $family );
+		if ( is_wp_error( $work ) || is_wp_error( self::vwv_audience_namespace( $next, $family ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$left  = $before;
+		$right = $next;
+		unset( $left[ $family ], $right[ $family ] );
+		if ( $left !== $right ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		if ( ( $before[ $family ] ?? null ) === ( $next[ $family ] ?? null ) ) {
+			return $next;
+		}
+		if ( $work['epoch'] >= PHP_INT_MAX - 2 ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		++$work['epoch'];
+		$next['reports']['privacy_work'] = $work;
+		return $next;
+	}
+
+	/**
+	 * Validates genuine privacy work and installed native inventory hooks.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param string $family Literal owned namespace.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_audience_ready( array $state, string $family ) {
+		$work = self::vwv_privacy_work( $state );
+		if ( is_wp_error( $work ) || null !== $work['lease'] || false === has_filter( 'wp_privacy_personal_data_exporters', array( __CLASS__, 'vwv_exporters' ) ) || false === has_filter( 'wp_privacy_personal_data_erasers', array( __CLASS__, 'vwv_erasers' ) ) || is_wp_error( self::vwv_audience_namespace( $state, $family ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		return $work;
+	}
+
+	/**
+	 * Returns the unchanged empty domain namespace shape.
+	 *
+	 * @since 1.0.0
+	 * @param string $family Literal owned namespace.
+	 * @return array Domain projection.
+	 */
+	private static function vwv_audience_empty( string $family ) {
+		return 'audience' === $family ? array(
+			'providers' => array(),
+			'files'     => array(),
+			'consents'  => array(),
+			'receipts'  => array(),
+		) : array(
+			'providers'    => array(),
+			'transactions' => array(),
+			'identities'   => array(),
+			'receipts'     => array(),
+		);
+	}
+
+	/**
+	 * Checks a canonical SHA256 reference.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Current native record or digest.
+	 * @return bool Canonical digest.
+	 */
+	private static function vwv_audience_digest( $value ) {
+		return is_string( $value ) && 1 === preg_match( '/^[a-f0-9]{64}$/D', $value );
+	}
+
+	/**
+	 * Validates privacy-relevant domain records without making them usable.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param string $family Literal owned namespace.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_audience_namespace( array $state, string $family ) {
+		if ( ! in_array( $family, array( 'audience', 'social' ), true ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$data  = $state[ $family ] ?? self::vwv_audience_empty( $family );
+		$empty = self::vwv_audience_empty( $family );
+		if ( ! is_array( $data ) || array_diff( array_keys( $data ), array_keys( $empty ) ) || array_diff( array_keys( $empty ), array_keys( $data ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( $data as $map ) {
+			if ( ! is_array( $map ) || count( $map ) > 10000 ) {
+				return self::vwv_error( 'privacy_capacity' );
+			}
+		}
+		foreach ( $data['receipts'] as $id => $row ) {
+			if ( ! self::vwv_audience_digest( $id ) || ! is_array( $row ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			if ( 'audience' === $family ) {
+				if ( array_diff( array_keys( $row ), array( 'id', 'file', 'subject', 'assignment', 'scope', 'created', 'confirmed', 'withdrawn', 'deliveries' ) ) || ( $row['id'] ?? null ) !== $id || ! is_int( $row['file'] ?? null ) || $row['file'] < 1 || ! is_array( $row['subject'] ?? null ) || ! is_array( $row['assignment'] ?? null ) || ! self::vwv_audience_digest( $row['scope'] ?? null ) || ! is_int( $row['created'] ?? null ) || ! is_int( $row['confirmed'] ?? null ) || ! is_bool( $row['withdrawn'] ?? null ) || ! is_array( $row['deliveries'] ?? null ) || count( $row['deliveries'] ) > 7 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$person = $row['subject'];
+				if ( array( 'user', 'session', 'email', 'first', 'last' ) !== array_keys( $person ) || ! is_int( $person['user'] ) || $person['user'] < 0 || ! self::vwv_audience_digest( $person['session'] ) || ! is_string( $person['email'] ) || ( '' !== $person['email'] && ( ! is_email( $person['email'] ) || strlen( $person['email'] ) > 254 ) ) || ! is_string( $person['first'] ) || ! is_string( $person['last'] ) || strlen( $person['first'] ) > 100 || strlen( $person['last'] ) > 100 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			} elseif ( isset( $row['kind'] ) ) {
+				if ( array( 'kind', 'key', 'provider', 'client', 'user', 'revision', 'active', 'retired_at' ) !== array_keys( $row ) || 'retirement' !== $row['kind'] || ! self::vwv_audience_digest( $row['key'] ) || hash( 'sha256', 'retired:' . $row['key'] ) !== $id || ! is_string( $row['provider'] ) || ! is_string( $row['client'] ) || ! is_int( $row['user'] ) || $row['user'] < 1 || ! is_string( $row['revision'] ) || ! preg_match( '/^[a-f0-9]{32}$/D', $row['revision'] ) || ! is_bool( $row['active'] ) || ! is_int( $row['retired_at'] ) || $row['retired_at'] < 1 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			} elseif ( array_diff( array_keys( $row ), array( 'id', 'key', 'identity', 'provider', 'config', 'user', 'session', 'intent', 'return', 'expires', 'status', 'lease', 'until', 'local_user', 'effect' ) ) || ( $row['id'] ?? null ) !== $id || ! self::vwv_audience_digest( $row['key'] ?? null ) || ! is_array( $row['identity'] ?? null ) || array( 'sub', 'name', 'email', 'email_verified' ) !== array_keys( $row['identity'] ) || ! is_string( $row['identity']['sub'] ) || ! is_string( $row['identity']['name'] ) || ! is_string( $row['identity']['email'] ) || ! is_bool( $row['identity']['email_verified'] ) || ! is_string( $row['provider'] ?? null ) || ! is_array( $row['config'] ?? null ) || ! is_string( $row['config']['client'] ?? null ) || hash( 'sha256', $row['provider'] . ':' . $row['config']['client'] . ':' . $row['identity']['sub'] ) !== $row['key'] || ! is_int( $row['user'] ?? null ) || $row['user'] < 0 || ! is_int( $row['local_user'] ?? null ) || $row['local_user'] < 0 || ! is_string( $row['session'] ?? null ) || ( '' !== $row['session'] && ! self::vwv_audience_digest( $row['session'] ) ) || ! in_array( $row['status'] ?? null, array( 'verified', 'complete', 'revoked' ), true ) || ! is_int( $row['expires'] ?? null ) || ! is_string( $row['intent'] ?? null ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+		}
+		if ( 'social' === $family ) {
+			foreach ( $data['identities'] as $key => $user ) {
+				if ( ! self::vwv_audience_digest( $key ) || ! is_int( $user ) || $user < 0 ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			}
+			foreach ( $data['transactions'] as $id => $row ) {
+				if ( ! self::vwv_audience_digest( $id ) || ! is_array( $row ) || array_diff( array_keys( $row ), array( 'provider', 'config', 'user', 'session', 'intent', 'return', 'created', 'expires', 'used', 'verifier', 'nonce' ) ) || ! is_int( $row['user'] ?? null ) || $row['user'] < 0 || ! is_string( $row['session'] ?? null ) || ! is_string( $row['provider'] ?? null ) || ! is_string( $row['intent'] ?? null ) || ! is_int( $row['created'] ?? null ) || ! is_int( $row['expires'] ?? null ) || ! is_bool( $row['used'] ?? null ) || ! is_string( $row['verifier'] ?? null ) || ! is_string( $row['nonce'] ?? null ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			}
+		}
+		return $data;
+	}
+
+	/**
+	 * Collects bounded subject records without inferring account ownership.
+	 *
+	 * @since 1.0.0
+	 * @param array $context Confirmed native privacy request context.
+	 * @param array $state Exact supplied candidate.
+	 * @param int   $now Fixed account-plan time.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_audience_records( array $context, array $state, int $now ) {
+		$rows     = array();
+		$audience = self::vwv_audience_namespace( $state, 'audience' );
+		$social   = self::vwv_audience_namespace( $state, 'social' );
+		if ( is_wp_error( $audience ) || is_wp_error( $social ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( $audience['receipts'] as $id => $row ) {
+			if ( ( $context['subject'] > 0 && $row['subject']['user'] === $context['subject'] ) || ( 0 === $row['subject']['user'] && '' !== $context['email'] && strtolower( $row['subject']['email'] ) === $context['email'] ) ) {
+				$rows[ 'audience:' . $id ] = self::vwv_privacy_account_record( 'audience', $id, $row, $context, $now );
+			}
+		}
+		foreach ( $social['transactions'] as $id => $row ) {
+			if ( $context['subject'] > 0 && $row['user'] === $context['subject'] ) {
+				$rows[ 'socialtx:' . $id ] = self::vwv_privacy_account_record( 'socialtx', $id, $row, $context, $now );
+			}
+		}
+		$keys = array_keys(
+			array_filter(
+				$social['identities'],
+				static function ( $user ) use ( $context ) {
+					return $context['subject'] > 0 && $context['subject'] === $user;
+				}
+			)
+		);
+		foreach ( $social['receipts'] as $row ) {
+			if ( 'retirement' === ( $row['kind'] ?? null ) && $context['subject'] > 0 && $row['user'] === $context['subject'] && ! in_array( $row['key'], $keys, true ) ) {
+				$keys[] = $row['key'];
+			}
+		}
+		foreach ( $keys as $key ) {
+			$rows[ 'socialidentity:' . $key ] = self::vwv_social_record( $state, $context, $key, $now );
+		}
+		foreach ( $social['receipts'] as $id => $row ) {
+			if ( isset( $row['kind'] ) || in_array( $row['key'], $keys, true ) ) {
+				continue;
+			}
+			if ( ( $context['subject'] > 0 && in_array( $context['subject'], array( $row['user'], $row['local_user'] ), true ) ) || ( '' !== $context['email'] && strtolower( $row['identity']['email'] ) === $context['email'] ) ) {
+				$rows[ 'socialreceipt:' . $id ] = self::vwv_privacy_account_record( 'socialreceipt', $id, $row, $context, $now );
+			}
+		}
+		return $rows;
+	}
+
+	/**
+	 * Builds one safe export and deterministic local minimization projection.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Literal purpose or record kind.
+	 * @param string $key Exact record or identity reference.
+	 * @param array  $value Current native record or digest.
+	 * @param array  $context Confirmed native privacy request context.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_audience_record( string $kind, string $key, array $value, array $context ) {
+		if ( ! self::vwv_audience_digest( $key ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$next = $value;
+		if ( 'audience' === $kind ) {
+			$fields = array(
+				'File'            => $value['file'],
+				'Email'           => $value['subject']['email'],
+				'First name'      => $value['subject']['first'],
+				'Last name'       => $value['subject']['last'],
+				'Purpose'         => $value['assignment']['purpose'] ?? '',
+				'Consent created' => $value['created'],
+				'Confirmed'       => $value['confirmed'],
+				'Withdrawn'       => $value['withdrawn'],
+				'Provider status' => array(),
+			);
+			foreach ( $value['deliveries'] as $provider => $delivery ) {
+				if ( ! is_array( $delivery ) || ! is_string( $delivery['status'] ?? null ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+				$fields['Provider status'][ $provider ] = $delivery['status'];
+			}
+			$next['withdrawn']          = true;
+			$next['subject']['session'] = str_repeat( '0', 64 );
+			$next['subject']['email']   = '';
+			$next['subject']['first']   = '';
+			$next['subject']['last']    = '';
+			$path                       = array( 'audience', 'receipts', $key );
+		} elseif ( 'socialtx' === $kind ) {
+			$fields           = array_intersect_key( $value, array_flip( array( 'provider', 'intent', 'created', 'expires', 'used' ) ) );
+			$next['used']     = true;
+			$next['verifier'] = '';
+			$next['nonce']    = '';
+			$next['session']  = '';
+			$next['expires']  = 0;
+			$path             = array( 'social', 'transactions', $key );
+		} else {
+			$owned                              = $context['subject'] > 0 && in_array( $context['subject'], array( $value['user'], $value['local_user'] ), true );
+			$fields                             = array(
+				'Provider'                   => $value['provider'],
+				'Email assertion'            => $value['identity']['email'],
+				'Email verified by provider' => $value['identity']['email_verified'],
+				'Status'                     => $value['status'],
+			);
+			$next['identity']['email']          = '';
+			$next['identity']['email_verified'] = false;
+			if ( $owned ) {
+				$fields['Name']           = $value['identity']['name'];
+				$next['identity']['name'] = '';
+				$next['session']          = '';
+				$next['status']           = 'revoked';
+			}
+			$path = array( 'social', 'receipts', $key );
+		}
+		$fields['Retained recovery data'] = __( 'Operation references, original ownership and uncertain external effects remain for recovery. Local erasure does not delete provider data or a WordPress account.', 'vaultweave' );
+		$json                             = wp_json_encode( array( $value, $next, $fields ) );
+		if ( ! is_string( $json ) || strlen( $json ) > 262144 ) {
+			return self::vwv_error( 'privacy_capacity' );
+		}
+		return array(
+			'kind'     => $kind,
+			'path'     => $path,
+			'raw'      => $value,
+			'next'     => $next,
+			'fields'   => $fields,
+			'retained' => true,
+		);
+	}
+
+	/**
+	 * Reads one exact positive-owner identity aggregate.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param string $key Exact record or identity reference.
+	 * @param int    $user Original positive native owner.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_social_expected( array $state, string $key, int $user ) {
+		$data = self::vwv_audience_namespace( $state, 'social' );
+		if ( is_wp_error( $data ) || ! self::vwv_audience_digest( $key ) || $user < 1 ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$retirement = $data['receipts'][ hash( 'sha256', 'retired:' . $key ) ] ?? null;
+		$identity   = $data['identities'][ $key ] ?? 0;
+		if ( $identity !== $user || ( null !== $retirement && $retirement['user'] !== $user ) ) {
+			return self::vwv_error( 'privacy_retained' );
+		}
+		$provider = null !== $retirement ? $retirement['provider'] : '';
+		$client   = null !== $retirement ? $retirement['client'] : '';
+		$receipts = array();
+		foreach ( $data['receipts'] as $id => $row ) {
+			if ( isset( $row['kind'] ) || $row['key'] !== $key ) {
+				continue;
+			}
+			if ( ( '' !== $provider && $row['provider'] !== $provider ) || ( '' !== $client && $row['config']['client'] !== $client ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			$provider        = $row['provider'];
+			$client          = $row['config']['client'];
+			$receipts[ $id ] = $row;
+		}
+		if ( '' === $provider || '' === $client ) {
+			return self::vwv_error( 'privacy_retained' );
+		}
+		return array(
+			'schema'     => 1,
+			'key'        => $key,
+			'provider'   => $provider,
+			'client'     => $client,
+			'user'       => $user,
+			'identity'   => $identity,
+			'retirement' => $retirement,
+			'receipts'   => $receipts,
+		);
+	}
+
+	/**
+	 * Prepares a stable privacy-plan identity projection.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param array  $context Confirmed native privacy request context.
+	 * @param string $key Exact record or identity reference.
+	 * @param int    $now Fixed account-plan time.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_social_record( array $state, array $context, string $key, int $now ) {
+		$expected = self::vwv_social_expected( $state, $key, $context['subject'] );
+		if ( is_wp_error( $expected ) || ! is_callable( array( 'VWV_Social', 'vwv_privacy_project' ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$revision  = substr( hash_hmac( 'sha256', 'social-erasure:' . $context['key'] . ':' . $now . ':' . $key, wp_salt( 'auth' ) ), 0, 32 );
+		$prepared  = array(
+			'schema'    => 1,
+			'locator'   => 'socialidentity:' . $key,
+			'run'       => $context['key'],
+			'plan_time' => $now,
+			'revision'  => $revision,
+			'user'      => $context['subject'],
+			'before'    => self::vwv_privacy_account_hash( $expected ),
+			'after'     => str_repeat( '0', 64 ),
+		);
+		$projected = VWV_Social::vwv_privacy_project( $state, $expected, $prepared );
+		if ( is_wp_error( $projected ) ) {
+			return $projected;
+		}
+		$next = self::vwv_social_expected( $projected, $key, $context['subject'] );
+		if ( is_wp_error( $next ) ) {
+			return $next;
+		}
+		return array(
+			'kind'     => 'socialidentity',
+			'path'     => array( 'social', 'identities', $key ),
+			'raw'      => $expected,
+			'next'     => $next,
+			'fields'   => array(
+				'Provider'               => $expected['provider'],
+				'Linked account'         => $expected['user'],
+				'Retired'                => true === ( $expected['retirement']['active'] ?? false ),
+				'Retained recovery data' => __( 'The original positive account binding and uncertain registration effects remain to prevent identity migration and duplicate accounts.', 'vaultweave' ),
+			),
+			'retained' => true,
+		);
+	}
+
+	/**
+	 * Checks the actual active native erasure and exact retained account plan.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param string $locator Exact account-plan locator.
+	 * @param array  $expected Exact existing identity aggregate.
+	 * @param array  $prepared Fixed plan-bound retirement facts.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	public static function vwv_audience_erasure( array $state, string $locator, array $expected, array $prepared ) {
+		$work   = self::vwv_privacy_work( $state );
+		$active = self::$vwv_privacy_active;
+		$record = is_array( $work ) ? ( $work['runs'][ $prepared['run'] ?? '' ]['account']['records'][ $locator ] ?? null ) : null;
+		if ( is_wp_error( $work ) || 'erase' !== ( $active['mode'] ?? null ) || ( $active['subject'] ?? null ) !== ( $expected['user'] ?? null ) || ( $active['binding'] ?? null ) !== ( $prepared['run'] ?? null ) || ( $active['lease'] ?? null ) !== ( $work['lease']['id'] ?? null ) || ( $work['lease']['run'] ?? null ) !== ( $prepared['run'] ?? null ) || null === $record || array( 'social', 'identities', $expected['key'] ?? '' ) !== $record['path'] || ( $prepared['locator'] ?? null ) !== $locator || ( $prepared['before'] ?? null ) !== $record['before'] || ( $prepared['after'] ?? null ) !== $record['after'] || ( $work['runs'][ $prepared['run'] ]['account']['time'] ?? null ) !== ( $prepared['plan_time'] ?? null ) || ! hash_equals( $record['before'], self::vwv_privacy_account_hash( $expected ) ) ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		$projection = VWV_Social::vwv_privacy_project( $state, $expected, $prepared );
+		$after      = is_wp_error( $projection ) ? $projection : self::vwv_social_expected( $projection, $expected['key'], $expected['user'] );
+		if ( is_wp_error( $after ) || ! hash_equals( $record['after'], self::vwv_privacy_account_hash( $after ) ) ) {
+			return self::vwv_error( 'privacy_stale' );
+		}
+		return $prepared;
+	}
+
+	/**
+	 * Applies a claimed identity projection or accepts its exact replay.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact supplied candidate.
+	 * @param array  $context Confirmed native privacy request context.
+	 * @param string $key Exact record or identity reference.
+	 * @param array  $record Retained account-plan record.
+	 * @param int    $time Fixed account-plan time.
+	 * @return array|WP_Error Validated facts or unavailable operation.
+	 */
+	private static function vwv_social_erase( array $state, array $context, string $key, array $record, int $time ) {
+		$current = self::vwv_social_record( $state, $context, $key, $time );
+		if ( is_wp_error( $current ) ) {
+			return $current;
+		}
+		$hash = self::vwv_privacy_account_hash( $current['raw'] );
+		if ( hash_equals( $record['after'], $hash ) ) {
+			return $state;
+		}
+		if ( ! hash_equals( $record['before'], $hash ) || ! hash_equals( $record['after'], self::vwv_privacy_account_hash( $current['next'] ) ) ) {
+			return self::vwv_error( 'privacy_restart' );
+		}
+		$prepared = array(
+			'schema'    => 1,
+			'locator'   => 'socialidentity:' . $key,
+			'run'       => $context['key'],
+			'plan_time' => $time,
+			'revision'  => $current['next']['retirement']['revision'],
+			'user'      => $context['subject'],
+			'before'    => $record['before'],
+			'after'     => $record['after'],
+		);
+		return VWV_Social::vwv_privacy_retire_state( $state, $current['raw'], $prepared );
+	}
+
+	/**
+	 * Read bounded personal composition metadata without exposing credentials.
+	 *
+	 * @param array $state Current authoritative state.
+	 * @return array|WP_Error Valid raw composition namespace or an error.
+	 */
+	private static function vwv_audience_ui( $state ) {
+		$ui = $state['audience_ui'] ?? array(
+			'schema'      => 1,
+			'revision'    => 0,
+			'envelopes'   => array(),
+			'definitions' => array(),
+			'sessions'    => array(),
+			'cookies'     => array(),
+			'oauth'       => array(),
+		);
+		if ( ! is_array( $ui ) || array_keys( $ui ) !== array( 'schema', 'revision', 'envelopes', 'definitions', 'sessions', 'cookies', 'oauth' ) || 1 !== $ui['schema'] || ! is_int( $ui['revision'] ) || $ui['revision'] < 0 ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		foreach ( array(
+			'envelopes'   => 10,
+			'definitions' => 10000,
+			'sessions'    => 5000,
+			'cookies'     => 10000,
+			'oauth'       => 1000,
+		) as $key => $limit ) {
+			if ( ! is_array( $ui[ $key ] ) || count( $ui[ $key ] ) > $limit ) {
+				return self::vwv_error( 'privacy_capacity' );
+			}
+		}
+		foreach ( array(
+			'audiencesession' => 'sessions',
+			'audiencecookie'  => 'cookies',
+			'audienceoauth'   => 'oauth',
+		) as $kind => $map ) {
+			foreach ( $ui[ $map ] as $key => $value ) {
+				if ( is_wp_error( self::vwv_audience_ui_record( $kind, $key, $value ) ) ) {
+					return self::vwv_error( 'privacy_state' );
+				}
+			}
+		}
+		return $ui;
+	}
+
+	/**
+	 * Project one already attributed personal row; this grants no erasure authority.
+	 *
+	 * @param string $kind Exact composition record kind.
+	 * @param string $key Native digest or provider key.
+	 * @param array  $value Unmodified stored personal row.
+	 * @return array|WP_Error Safe fields and deterministic minimization.
+	 */
+	private static function vwv_audience_ui_record( $kind, $key, $value ) {
+		if ( ! is_array( $value ) || ( 'audienceoauth' !== $kind && ! self::vwv_audience_digest( $key ) ) ) {
+			return self::vwv_error( 'privacy_state' );
+		}
+		$next     = $value;
+		$retained = true;
+		if ( 'audiencesession' === $kind ) {
+			if ( array( 'expires' ) !== array_keys( $value ) || ! is_int( $value['expires'] ) || $value['expires'] < 1 ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			$path     = array( 'audience_ui', 'sessions', $key );
+			$fields   = array( 'Continuity expires' => $value['expires'] );
+			$next     = null;
+			$retained = false;
+		} elseif ( 'audiencecookie' === $kind ) {
+			if ( array( 'binding', 'status', 'expires' ) !== array_keys( $value ) || ! self::vwv_audience_digest( $value['binding'] ) || ! in_array( $value['status'], array( 'started', 'issued' ), true ) || ! is_int( $value['expires'] ) || $value['expires'] < 1 ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			$path            = array( 'audience_ui', 'cookies', $key );
+			$fields          = array(
+				'Cookie effect status' => $value['status'],
+				'Expires'              => $value['expires'],
+				'Retained'             => 'The effect tombstone prevents a duplicate or uncertain cookie issuance.',
+			);
+			$next['binding'] = str_repeat( '0', 64 );
+		} elseif ( 'audienceoauth' === $kind ) {
+			if ( ( ! in_array( $key, array( 'kit', 'zoho' ), true ) && ! self::vwv_audience_digest( $key ) ) || ! in_array( array_keys( $value ), array( array( 'binding', 'state', 'status', 'expires' ), array( 'binding', 'state', 'status', 'expires', 'owner' ) ), true ) || ! self::vwv_audience_digest( $value['binding'] ) || ! self::vwv_audience_digest( $value['state'] ) || ! in_array( $value['status'], array( 'pending', 'started', 'complete' ), true ) || ! is_int( $value['expires'] ) || $value['expires'] < 1 || ( array_key_exists( 'owner', $value ) && ( ! is_int( $value['owner'] ) || $value['owner'] < 0 ) ) ) {
+				return self::vwv_error( 'privacy_state' );
+			}
+			$path   = array( 'audience_ui', 'oauth', $key );
+			$fields = array(
+				'OAuth effect status' => $value['status'],
+				'Expires'             => $value['expires'],
+				'Original manager'    => $value['owner'] ?? 0,
+				'Retained'            => 'Original operation ownership and uncertainty are retained; configuration and credentials are not personal-account exports.',
+			);
+		} else {
+			return self::vwv_error( 'privacy_state' );
+		}
+		return array(
+			'kind'     => $kind,
+			'path'     => $path,
+			'raw'      => $value,
+			'next'     => $next,
+			'fields'   => $fields,
+			'retained' => $retained,
+		);
+	}
+
+	/**
+	 * Attribute metadata only through pre-redaction native domain records.
+	 *
+	 * @param array $context Genuine privacy subject context.
+	 * @param array $state Current authoritative state.
+	 * @param array $rows Already validated subject inventory.
+	 * @return array|WP_Error Additional personal metadata records.
+	 */
+	private static function vwv_audience_ui_records( $context, $state, $rows ) {
+		$ui = self::vwv_audience_ui( $state );
+		if ( is_wp_error( $ui ) ) {
+			return $ui;
+		}
+		$sessions = array();
+		$cookies  = array();
+		foreach ( $rows as $row ) {
+			if ( is_wp_error( $row ) ) {
+				return $row;
+			}
+			if ( 'audience' === $row['kind'] ) {
+				$sessions[ $row['raw']['subject']['session'] ] = true;
+			} elseif ( 'proof' === $row['kind'] && in_array( $row['raw']['kind'] ?? null, array( 'audience_email', 'social_registration' ), true ) && is_array( $row['raw']['purpose'] ?? null ) && is_int( $row['raw']['accepted'] ?? null ) && $row['raw']['accepted'] > 0 && self::vwv_audience_digest( $row['raw']['session'] ?? null ) ) {
+				$sessions[ $row['raw']['session'] ] = true;
+			} elseif ( 'socialidentity' === $row['kind'] ) {
+				foreach ( $row['raw']['receipts'] as $id => $receipt ) {
+					$cookies[ $id ] = true;
+					if ( self::vwv_audience_digest( $receipt['session'] ) ) {
+						$sessions[ $receipt['session'] ] = true;
+					}
+				}
+			}
+		}
+		unset( $sessions[ str_repeat( '0', 64 ) ] );
+		$result = array();
+		foreach ( array(
+			'audiencesession' => 'sessions',
+			'audiencecookie'  => 'cookies',
+			'audienceoauth'   => 'oauth',
+		) as $kind => $map ) {
+			foreach ( $ui[ $map ] as $key => $value ) {
+				$matches = ( 'audiencesession' === $kind && isset( $sessions[ $key ] ) ) || ( 'audiencecookie' === $kind && isset( $cookies[ $key ] ) ) || ( 'audienceoauth' === $kind && $context['subject'] > 0 && ( $value['owner'] ?? 0 ) === $context['subject'] );
+				if ( $matches ) {
+					$result[ $kind . ':' . $key ] = self::vwv_audience_ui_record( $kind, $key, $value );
+				}
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Reconstruct only an exact row already pinned by a genuine privacy plan.
+	 *
+	 * @param string $locator Stored exact locator.
+	 * @param array  $record Stored before/after/path plan entry.
+	 * @param array  $state Current authoritative state.
+	 * @return array|null|WP_Error Row, absent erased session, or an error.
+	 */
+	private static function vwv_audience_ui_planned( $locator, $record, $state ) {
+		$parts = explode( ':', $locator, 2 );
+		$maps  = array(
+			'audiencesession' => 'sessions',
+			'audiencecookie'  => 'cookies',
+			'audienceoauth'   => 'oauth',
+		);
+		if ( 2 !== count( $parts ) || ! isset( $maps[ $parts[0] ] ) || array( 'audience_ui', $maps[ $parts[0] ], $parts[1] ) !== $record['path'] ) {
+			return self::vwv_error( 'privacy_restart' );
+		}
+		$value = $state['audience_ui'][ $maps[ $parts[0] ] ][ $parts[1] ] ?? null;
+		if ( null === $value && 'audiencesession' === $parts[0] ) {
+			return null;
+		}
+		return self::vwv_audience_ui_record( $parts[0], $parts[1], $value );
 	}
 }

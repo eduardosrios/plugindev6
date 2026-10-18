@@ -8,8 +8,19 @@
 
 defined( 'ABSPATH' ) || exit;
 
+use WordPress\AiClient\AiClient;
+use WordPress\AiClient\Messages\DTO\MessagePart;
+use WordPress\AiClient\Messages\DTO\UserMessage;
+use WordPress\AiClient\Providers\Http\Contracts\HttpTransporterInterface;
+use WordPress\AiClient\Providers\Http\DTO\ApiKeyRequestAuthentication;
+use WordPress\AiClient\Providers\Http\DTO\Request;
+use WordPress\AiClient\Providers\Http\DTO\RequestOptions;
+use WordPress\AiClient\Providers\Http\DTO\Response;
+use WordPress\AiClient\Providers\Http\Enums\HttpMethodEnum;
+use WordPress\AiClient\Providers\Models\DTO\ModelConfig;
+
 /**
- * Keeps authorization, fixed endpoints and response validation together.
+ * Keeps current authorization and official AI Client operations together.
  *
  * @since 1.0.0
  */
@@ -87,7 +98,7 @@ final class VWV_AI {
 	}
 
 	/**
-	 * Returns truthful setup descriptors without resolving credentials.
+	 * Returns truthful setup descriptors without model discovery or service calls.
 	 *
 	 * @since 1.0.0
 	 * @return array|WP_Error Safe manager-only descriptors.
@@ -112,6 +123,13 @@ final class VWV_AI {
 				'mask'            => $config['mask'],
 				'outgoing_text'   => true,
 			);
+			if ( ! is_wp_error( $config ) && ( $config['drafts'] || $config['embeddings'] || $config['answers'] ) ) {
+				$framework = self::vwv_framework( $provider );
+				if ( is_wp_error( $framework ) ) {
+					$result[ $provider ]['state'] = substr( $framework->get_error_code(), strlen( 'vwv_ai_' ) );
+				}
+				$result[ $provider ]['warning'] = 'configured_unverified' !== $result[ $provider ]['state'];
+			}
 		}
 		return $result;
 	}
@@ -127,16 +145,39 @@ final class VWV_AI {
 	 */
 	public static function vwv_snapshot( $file, array $context = array(), $manage = false ) {
 		$user = get_current_user_id();
-		if ( ! is_int( $file ) || $file < 1 || ! $user || ! VWV_Policy::vwv_visible( $file, $user ) || true !== VWV_Policy::vwv_check( $file, $user, $context ) ) {
+		if ( ! is_int( $file ) || $file < 1 || ! $user ) {
 			return self::vwv_error( 'permission' );
 		}
-		$record   = VWV_Store::vwv_record( $file );
-		$manifest = VWV_Vault::vwv_current( $file );
-		if ( is_wp_error( $record ) || is_wp_error( $manifest ) || ( $manage && ! user_can( $user, 'manage_vwv' ) && ( $record['owner'] !== $user || ! user_can( $user, 'manage_own_vwv' ) ) ) ) {
+		$record = VWV_Store::vwv_record( $file );
+		if ( is_wp_error( $record ) || ( $manage && ! user_can( $user, 'manage_vwv' ) && ( $record['owner'] !== $user || ! user_can( $user, 'manage_own_vwv' ) ) ) ) {
 			return self::vwv_error( 'permission' );
+		}
+		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array( $file ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
+		if ( ! VWV_Policy::vwv_visible( $file, $user ) || true !== VWV_Policy::vwv_check( $file, $user, $context ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		$manifest = VWV_File_Runtime::vwv_identity( $file );
+		if ( is_wp_error( $manifest ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		$verified = $manifest['size'] > 16777216 ? self::vwv_error( 'source_limit' ) : VWV_File_Runtime::vwv_with_plaintext(
+			$file,
+			$manifest['version'],
+			$manifest['id'],
+			'extract',
+			$context,
+			static function ( $bytes ) {
+				return hash_file( 'sha256', $bytes['path'] );
+			}
+		);
+		if ( is_wp_error( $verified ) || ! hash_equals( $manifest['sha256'], $verified ) ) {
+			return self::vwv_error( 'source_integrity' );
 		}
 		$index = $record['index'] ?? array();
-		if ( 'ready' !== ( $index['status'] ?? '' ) || ( $index['version'] ?? null ) !== $manifest['id'] || ( $index['sha256'] ?? null ) !== $manifest['sha256'] || ! isset( $index['pages'], $index['format'], $index['location_kind'] ) || ! is_array( $index['pages'] ) || ! $index['pages'] || count( $index['pages'] ) > 4096 || ! in_array( $index['location_kind'], array( 'pdf_page', 'document_part' ), true ) || ! in_array( $index['format'], array( 'pdf', 'txt', 'csv', 'md', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp' ), true ) ) {
+		if ( 'ready' !== ( $index['status'] ?? '' ) || ( $index['version'] ?? null ) !== $manifest['version'] || ( $index['member_id'] ?? null ) !== $manifest['id'] || ( $index['sha256'] ?? null ) !== $manifest['sha256'] || ! isset( $index['pages'], $index['format'], $index['location_kind'] ) || ! is_array( $index['pages'] ) || ! $index['pages'] || count( $index['pages'] ) > 4096 || ! in_array( $index['format'], array( 'pdf-bounded', 'txt', 'csv', 'md', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp' ), true ) || ( 'pdf-bounded' === $index['format'] ? 'pdf_page' : 'document_part' ) !== $index['location_kind'] ) {
 			return self::vwv_error( 'needs_index' );
 		}
 		$total = 0;
@@ -152,14 +193,15 @@ final class VWV_AI {
 		$snapshot             = array(
 			'file'          => $file,
 			'user'          => $user,
-			'version'       => $manifest['id'],
+			'version'       => $manifest['version'],
+			'member_id'     => $manifest['id'],
 			'sha256'        => $manifest['sha256'],
 			'title'         => sanitize_text_field( $record['title'] ),
 			'pages'         => $index['pages'],
 			'format'        => $index['format'],
 			'location_kind' => $index['location_kind'],
 		);
-		$snapshot['identity'] = hash( 'sha256', wp_json_encode( array( $file, $snapshot['version'], $snapshot['sha256'], $snapshot['title'], $index ) ) );
+		$snapshot['identity'] = hash( 'sha256', wp_json_encode( array( $file, $snapshot['version'], $snapshot['member_id'], $snapshot['sha256'], $snapshot['title'], $index ) ) );
 		return $snapshot;
 	}
 
@@ -236,80 +278,216 @@ final class VWV_AI {
 	}
 
 	/**
-	 * Sends a single bounded request to an actual fixed provider route.
+	 * Resolves installed official providers without triggering model discovery.
+	 *
+	 * @since 1.0.0
+	 * @param int $provider Approved provider.
+	 * @return array|WP_Error Registry, official class and identifier, or setup error.
+	 */
+	private static function vwv_framework( $provider ) {
+		$providers = array(
+			51 => array( 'openai', 'WordPress\\OpenAiAiProvider\\Provider\\OpenAiProvider', 'ai-provider-for-openai' ),
+			52 => array( 'anthropic', 'WordPress\\AnthropicAiProvider\\Provider\\AnthropicProvider', 'ai-provider-for-anthropic' ),
+			53 => array( 'google', 'WordPress\\GoogleAiProvider\\Provider\\GoogleProvider', 'ai-provider-for-google' ),
+		);
+		if ( ! isset( $providers[ $provider ] ) || ! class_exists( AiClient::class ) || ! function_exists( 'wp_supports_ai' ) || ! wp_supports_ai() ) {
+			return self::vwv_error( 'missing_framework' );
+		}
+		list( $id, $class, $plugin ) = $providers[ $provider ];
+		try {
+			$registry = AiClient::defaultRegistry();
+			if ( ! class_exists( $class ) || ! $registry->hasProvider( $id ) || $registry->getProviderClassName( $id ) !== $class ) {
+				return self::vwv_error( 'missing_provider', array( 'plugin' => $plugin ) );
+			}
+			$authentication = $registry->getProviderRequestAuthentication( $id );
+			if ( ! $authentication instanceof ApiKeyRequestAuthentication || ! $authentication->getApiKey() || strlen( $authentication->getApiKey() ) > 512 || preg_match( '/[\x00-\x20\x7F]/', $authentication->getApiKey() ) ) {
+				return self::vwv_error( 'missing_credentials', array( 'plugin' => $plugin ) );
+			}
+			return array(
+				'id'             => $id,
+				'class'          => $class,
+				'registry'       => $registry,
+				'authentication' => $authentication,
+				'transporter'    => $registry->getHttpTransporter(),
+			);
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'missing_framework' );
+		}
+	}
+
+	/**
+	 * Executes through the official provider and native WordPress AI Client.
+	 *
+	 * Client 1.3 uses its public request/authentication/transport contracts for
+	 * embeddings, because it has no embedding builder. Generation remains owned
+	 * by the official model. The decorator preserves native citation metadata
+	 * that the provider's normalized text result does not currently expose.
 	 *
 	 * @since 1.0.0
 	 * @param int    $provider Approved provider.
 	 * @param string $route Internal operation selector.
-	 * @param array  $body Constructed request body.
+	 * @param array  $body Bounded operation input.
 	 * @param array  $config Validated private configuration.
-	 * @return array|WP_Error Strict JSON response or safe error.
+	 * @return array|WP_Error Strict native JSON response or safe failure.
 	 */
 	private static function vwv_request( $provider, $route, array $body, array $config ) {
 		$current = self::vwv_configuration( $provider );
 		if ( is_wp_error( $current ) || $current['generation'] !== $config['generation'] ) {
 			return self::vwv_error( 'configuration_changed' );
 		}
-		$urls = array(
-			51 => array(
-				'generate' => 'https://api.openai.com/v1/responses',
-				'embed'    => 'https://api.openai.com/v1/embeddings',
-			),
-			52 => array( 'generate' => 'https://api.anthropic.com/v1/messages' ),
-			53 => array( 'generate' => 'https://generativelanguage.googleapis.com/v1/models/' . rawurlencode( $config['model'] ) . ':generateContent' ),
-		);
-		if ( ! isset( $urls[ $provider ][ $route ] ) ) {
-			return self::vwv_error( 'provider' );
+		if ( ! $config['credential_configured'] ) {
+			return self::vwv_error( 'missing_credentials' );
 		}
-		$key = apply_filters( 'vwv_ai_credential', '', $provider );
-		if ( ! is_string( $key ) || ! $key || strlen( $key ) > 512 || preg_match( '/[\x00-\x20\x7F]/', $key ) ) {
-			return self::vwv_error( 'credentials' );
+		$framework = self::vwv_framework( $provider );
+		if ( is_wp_error( $framework ) ) {
+			return $framework;
 		}
-		$headers = array(
-			'Content-Type' => 'application/json',
-			'Accept'       => 'application/json',
-		);
-		$headers[ 53 === $provider ? 'x-goog-api-key' : 'Authorization' ] = 53 === $provider ? $key : 'Bearer ' . $key;
-		if ( 52 === $provider ) {
-			$headers['anthropic-version'] = '2023-06-01';
-			if ( $config['workspace'] ) {
-				$headers['anthropic-workspace-id'] = $config['workspace'];
-			}
-		}
-		$encoded = wp_json_encode( $body );
-		if ( ! is_string( $encoded ) || strlen( $encoded ) > 524288 ) {
+		if ( ! in_array( $route, array( 'embed', 'generate' ), true ) || ( 'embed' === $route && 51 !== $provider ) || strlen( wp_json_encode( $body ) ) > 524288 ) {
 			return self::vwv_error( 'request_limit' );
 		}
-		$response = wp_safe_remote_post(
-			$urls[ $provider ][ $route ],
+		$class       = $framework['class'];
+		$base        = $class::url();
+		$native      = null;
+		$failure     = null;
+		$sent        = false;
+		$http_count  = 0;
+		$options     = RequestOptions::fromArray(
 			array(
-				'headers'             => $headers,
-				'body'                => $encoded,
-				'timeout'             => 30,
-				'redirection'         => 0,
-				'sslverify'           => true,
-				'limit_response_size' => 1048577,
-				'data_format'         => 'body',
+				'timeout'      => 30.0,
+				'maxRedirects' => 0,
 			)
 		);
-		unset( $key, $headers );
-		if ( is_wp_error( $response ) ) {
-			return self::vwv_error(
-				'network',
-				array(
-					'provider'    => $provider,
-					'retryable'   => true,
-					'retry_after' => 30,
-				)
-			);
+		$http_bounds = static function ( $args, $url ) use ( $base ) {
+			if ( str_starts_with( $url, $base . '/' ) ) {
+				$args['timeout']             = 30;
+				$args['redirection']         = 0;
+				$args['sslverify']           = true;
+				$args['limit_response_size'] = 1048577;
+			}
+			return $args;
+		};
+		$http_guard  = static function ( $preempt, $args, $url ) use ( $base, &$http_count ) {
+			++$http_count;
+			if ( $http_count > 4 || ! str_starts_with( $url, $base . '/' ) || strlen( $args['body'] ?? '' ) > 524288 ) {
+				return self::vwv_error( 'transport_boundary' );
+			}
+			return $preempt;
+		};
+		$send        = static function ( Request $request ) use ( $framework, $provider, $route, $body, $config, $base, $options, &$native, &$failure, &$sent ) {
+			$data = $request->getData();
+			if ( $sent || ! str_starts_with( $request->getUri(), $base . '/' ) || ! $request->getMethod()->isPost() || ! is_array( $data ) || ! empty( $data['tools'] ) || ! empty( $data['tool_choice'] ) || ! empty( $data['functions'] ) || ! empty( $data['function_call'] ) ) {
+				$failure = self::vwv_error( 'transport_boundary' );
+				throw new RuntimeException( 'The AI transport boundary rejected the request.' );
+			}
+			$sent = true;
+			if ( 'generate' === $route && ( $data['model'] ?? $config['model'] ) !== $config['model'] ) {
+				$failure = self::vwv_error( 'model' );
+				throw new RuntimeException( 'The AI model changed.' );
+			}
+			if ( 52 === $provider ) {
+				// Preserve official routing/authentication, adding only bounded native documents.
+				$data['messages'][0]['content'] = $body['messages'][0]['content'];
+				if ( $config['workspace'] ) {
+					$request = $request->withHeader( 'anthropic-workspace-id', $config['workspace'] );
+				}
+				$request = $request->withData( $data );
+			}
+			if ( strlen( $request->getBody() ?? '' ) > 524288 ) {
+				$failure = self::vwv_error( 'request_limit' );
+				throw new RuntimeException( 'The AI request exceeded its limit.' );
+			}
+			$native  = $framework['transporter']->send( $request, $options );
+			$failure = self::vwv_response( $provider, $native );
+			if ( is_wp_error( $failure ) ) {
+				throw new RuntimeException( 'The AI response failed validation.' );
+			}
+			return $native;
+		};
+		add_filter( 'http_request_args', $http_bounds, PHP_INT_MAX, 2 );
+		add_filter( 'pre_http_request', $http_guard, PHP_INT_MAX, 3 );
+		try {
+			if ( 'embed' === $route ) {
+				$request = new Request( HttpMethodEnum::POST(), $class::url( 'embeddings' ), array( 'Content-Type' => 'application/json' ), $body, $options );
+				$send( $framework['authentication']->authenticateRequest( $request ) );
+			} else {
+				$model_config = ModelConfig::fromArray(
+					array(
+						'systemInstruction' => 51 === $provider ? $body['instructions'] : ( 52 === $provider ? $body['system'] : $body['systemInstruction']['parts'][0]['text'] ),
+						'maxTokens'         => $config['max_tokens'],
+						'candidateCount'    => 1,
+						'customOptions'     => 51 === $provider ? array( 'store' => false ) : array(),
+					)
+				);
+				$model        = $framework['registry']->getProviderModel( $framework['id'], $config['model'], $model_config );
+				$model->setRequestOptions( $options );
+				$model->setHttpTransporter(
+					new class( $send ) implements HttpTransporterInterface {
+						/**
+						 * Request-local native transport decorator.
+						 *
+						 * @var Closure
+						 */
+						private Closure $vwv_send;
+
+						/**
+						 * Binds the request-local decorator.
+						 *
+						 * @param Closure $send Validated native send operation.
+						 */
+						public function __construct( Closure $send ) {
+							$this->vwv_send = $send;
+						}
+
+						/**
+						 * Implements the native mandatory transport contract.
+						 *
+						 * @param Request             $request Official provider request.
+						 * @param RequestOptions|null $options Native provider options.
+						 * @return Response Native bounded response.
+						 */
+						public function send( Request $request, ?RequestOptions $options = null ): Response {
+							return ( $this->vwv_send )( $request, $options );
+						}
+					}
+				);
+				$input = 51 === $provider ? $body['input'] : ( 52 === $provider ? end( $body['messages'][0]['content'] )['text'] : $body['contents'][0]['parts'][0]['text'] );
+				$model->generateTextResult( array( new UserMessage( array( new MessagePart( $input ) ) ) ) );
+			}
+		} catch ( Throwable $error ) {
+			if ( $error instanceof WordPress\AiClient\Providers\Http\Exception\NetworkException ) {
+				return self::vwv_error(
+					'network',
+					array(
+						'provider'    => $provider,
+						'retryable'   => true,
+						'retry_after' => 30,
+					)
+				);
+			}
+			return is_wp_error( $failure ) ? $failure : self::vwv_error( 'framework_request', array( 'retryable' => false ) );
+		} finally {
+			remove_filter( 'http_request_args', $http_bounds, PHP_INT_MAX );
+			remove_filter( 'pre_http_request', $http_guard, PHP_INT_MAX );
 		}
-		$status = wp_remote_retrieve_response_code( $response );
-		$raw    = wp_remote_retrieve_body( $response );
+		return $native instanceof Response ? self::vwv_response( $provider, $native ) : self::vwv_error( 'response' );
+	}
+
+	/**
+	 * Validates a native response without exposing provider bodies or secrets.
+	 *
+	 * @since 1.0.0
+	 * @param int      $provider Approved provider.
+	 * @param Response $response Actual native client response.
+	 * @return array|WP_Error Bounded JSON or safe retry metadata.
+	 */
+	private static function vwv_response( $provider, Response $response ) {
+		$status = $response->getStatusCode();
+		$raw    = $response->getBody();
 		$json   = is_string( $raw ) && strlen( $raw ) <= 1048576 ? json_decode( $raw, true, 32 ) : null;
 		if ( $status < 200 || $status > 299 ) {
 			$billing = in_array( $json['error']['code'] ?? '', array( 'insufficient_quota', 'billing_hard_limit_reached', 'usage_limit_reached' ), true ) || 402 === $status;
 			$retry   = ! $billing && in_array( $status, array( 408, 429, 500, 502, 503, 504, 529 ), true );
-			$delay   = wp_remote_retrieve_header( $response, 'retry-after' );
+			$delay   = $response->getHeaderAsString( 'retry-after' );
 			return self::vwv_error(
 				$billing ? 'billing' : 'http',
 				array(

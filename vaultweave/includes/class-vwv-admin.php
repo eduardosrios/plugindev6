@@ -44,6 +44,7 @@ final class VWV_Admin {
 		return array(
 			'files'        => __( 'Files', 'vaultweave' ),
 			'links'        => __( 'Private links', 'vaultweave' ),
+			'templates'    => __( 'Templates', 'vaultweave' ),
 			'requests'     => __( 'Requests', 'vaultweave' ),
 			'reports'      => __( 'Reports', 'vaultweave' ),
 			'integrations' => __( 'Integrations', 'vaultweave' ),
@@ -79,7 +80,7 @@ final class VWV_Admin {
 	 * @return bool Whether the current user can use the destination.
 	 */
 	private static function vwv_allowed( $page ) {
-		return current_user_can( 'manage_vwv' ) || ( in_array( $page, array( 'files', 'links', 'requests', 'instructions', 'support' ), true ) && current_user_can( 'manage_own_vwv' ) );
+		return current_user_can( 'manage_vwv' ) || ( in_array( $page, array( 'files', 'links', 'templates', 'requests', 'instructions', 'support' ), true ) && current_user_can( 'manage_own_vwv' ) );
 	}
 
 	/**
@@ -96,7 +97,7 @@ final class VWV_Admin {
 		}
 		foreach ( self::vwv_pages() as $page => $label ) {
 			$slug = 'support' === $page ? self::vwv_url( 'support' ) : 'vwv-' . $page;
-			if ( current_user_can( 'manage_vwv' ) || ! in_array( $page, array( 'files', 'links', 'requests', 'instructions', 'support' ), true ) ) {
+			if ( current_user_can( 'manage_vwv' ) || ! in_array( $page, array( 'files', 'links', 'templates', 'requests', 'instructions', 'support' ), true ) ) {
 				add_submenu_page( 'vwv-files', $label, $label, 'manage_vwv', $slug, 'support' === $page ? '' : array( __CLASS__, 'vwv_render' ) );
 			} else {
 				add_submenu_page( 'vwv-files', $label, $label, 'manage_own_vwv', $slug, 'support' === $page ? '' : array( __CLASS__, 'vwv_render' ) );
@@ -117,6 +118,9 @@ final class VWV_Admin {
 		}
 		wp_enqueue_style( 'vwv-admin', VWV_URL . 'assets/css/admin.css', array(), VWV_VERSION );
 		wp_enqueue_script( 'vwv-admin', VWV_URL . 'assets/js/admin.js', array(), VWV_VERSION, true );
+		if ( 'vwv-templates' === self::vwv_query( 'page' ) && self::vwv_allowed( 'templates' ) ) {
+			VWV_Template_UI::vwv_assets();
+		}
 		wp_localize_script(
 			'vwv-admin',
 			'vwvAdmin',
@@ -162,7 +166,7 @@ final class VWV_Admin {
 			}
 			echo '<a href="' . esc_url( self::vwv_url( $key ) ) . '"' . ( $page === $key ? ' aria-current="page"' : '' ) . ( 'support' === $key ? ' target="_blank" rel="noopener noreferrer"' : '' ) . '>' . esc_html( $label ) . '</a>';
 		}
-		echo '</nav><main class="vwv-content" id="vwv-content"><h2 class="vwv-page-title">' . esc_html( self::vwv_pages()[ $page ] ) . '</h2>';
+		echo '</nav><main class="vwv-content" id="vwv-content"><h2 class="vwv-page-title">' . esc_html( self::vwv_pages()[ $page ] ) . '</h2><hr class="wp-header-end">';
 		self::vwv_feedback();
 		switch ( $page ) {
 			case 'files':
@@ -170,6 +174,14 @@ final class VWV_Admin {
 				break;
 			case 'links':
 				self::vwv_links();
+				break;
+			case 'templates':
+				$templates = VWV_Template_UI::vwv_render();
+				if ( is_wp_error( $templates ) ) {
+					echo '<p class="vwv-notice vwv-notice-error">' . esc_html( $templates->get_error_message() ) . '</p>';
+				} else {
+					echo wp_kses( $templates, VWV_Template_UI::vwv_allowed_html() );
+				}
 				break;
 			case 'requests':
 				self::vwv_requests();
@@ -211,6 +223,7 @@ final class VWV_Admin {
 		if ( ! is_array( $feedback ) || ! is_string( $feedback['message'] ?? null ) || '' === $feedback['message'] ) {
 			return;
 		}
+		self::vwv_settings_error( 'error' === ( $feedback['type'] ?? '' ) ? ( $feedback['setting_field'] ?? '' ) : '' );
 		$type             = in_array( $feedback['type'] ?? '', array( 'success', 'error', 'warning' ), true ) ? $feedback['type'] : 'warning';
 		self::$vwv_values = is_array( $feedback['values'] ?? null ) ? $feedback['values'] : array();
 		echo '<div class="vwv-notice vwv-notice-' . esc_attr( $type ) . '" role="status"><p>' . esc_html( $feedback['message'] ) . '</p>';
@@ -291,7 +304,7 @@ final class VWV_Admin {
 		if ( is_bool( self::$vwv_values[ $name ] ?? null ) ) {
 			$value = self::$vwv_values[ $name ];
 		}
-		echo '<div class="vwv-field"><span class="vwv-label">' . esc_html( $label ) . '</span><div class="vwv-control"><input type="hidden" name="' . esc_attr( $name ) . '" value="0"><label class="vwv-switch" for="' . esc_attr( $id ) . '"><input id="' . esc_attr( $id ) . '" name="' . esc_attr( $name ) . '" type="checkbox" value="1"' . checked( $value, true, false ) . ' aria-describedby="' . esc_attr( $id . '-help' ) . '"><span data-vwv-switch-state>' . esc_html( $value ? __( 'On', 'vaultweave' ) : __( 'Off', 'vaultweave' ) ) . '</span></label><p class="vwv-help" id="' . esc_attr( $id . '-help' ) . '">' . esc_html( $help ) . '</p></div></div>';
+		echo '<div class="vwv-field"><span class="vwv-label" id="' . esc_attr( $id . '-label' ) . '">' . esc_html( $label ) . '</span><div class="vwv-control"><input type="hidden" name="' . esc_attr( $name ) . '" value="0"><label class="vwv-switch" for="' . esc_attr( $id ) . '"><input id="' . esc_attr( $id ) . '" name="' . esc_attr( $name ) . '" type="checkbox" value="1"' . checked( $value, true, false ) . ' aria-labelledby="' . esc_attr( $id . '-label' ) . '" aria-describedby="' . esc_attr( $id . '-help' ) . '"><span data-vwv-switch-state>' . esc_html( $value ? __( 'On', 'vaultweave' ) : __( 'Off', 'vaultweave' ) ) . '</span></label><p class="vwv-help" id="' . esc_attr( $id . '-help' ) . '">' . esc_html( $help ) . '</p></div></div>';
 	}
 
 	/**
@@ -370,7 +383,7 @@ final class VWV_Admin {
 				)
 			) . '">' . esc_html__( 'Previous', 'vaultweave' ) . '</a>';
 		}
-		/* translators: 1: current page, 2: total pages. */
+		/* translators: 1: current page, 2: authorized result pages. */
 		echo '<span>' . esc_html( sprintf( __( 'Page %1$d of %2$d', 'vaultweave' ), $current, $total ) ) . '</span>';
 		if ( $current < $total ) {
 			echo '<a class="vwv-button vwv-button-secondary" href="' . esc_url(
@@ -429,6 +442,7 @@ final class VWV_Admin {
 			echo '<p>' . esc_html__( 'Your account does not have permission to upload files.', 'vaultweave' ) . '</p>';
 		}
 		echo '</section>';
+		do_action( 'vwv_admin_sources' );
 	}
 
 	/**
@@ -449,6 +463,13 @@ final class VWV_Admin {
 		if ( is_wp_error( $policy ) ) {
 			echo '<p class="vwv-notice vwv-notice-error">' . esc_html__( 'The saved access rules are invalid. Access remains denied until an authorized repair.', 'vaultweave' ) . '</p>';
 			return;
+		}
+		if ( 'pending_review' === $record['status'] && current_user_can( 'manage_vwv' ) ) {
+			echo '<section class="vwv-panel"><h3>' . esc_html__( 'Pending upload review', 'vaultweave' ) . '</h3><p>' . esc_html__( 'This file cannot be delivered while it awaits review. Approval verifies its current private bytes and keeps its existing owner and access rules.', 'vaultweave' ) . '</p>';
+			self::vwv_form( 'approve_upload', 'files', $id );
+			echo '<input type="hidden" name="vwv_expected" value="' . esc_attr( $record['current'] ) . '">';
+			self::vwv_submit( __( 'Approve protected upload', 'vaultweave' ) );
+			echo '</section>';
 		}
 		echo '<p><a href="' . esc_url( self::vwv_url( 'files' ) ) . '">' . esc_html__( 'Back to Files', 'vaultweave' ) . '</a></p><section class="vwv-panel"><h3>' . esc_html__( 'Details', 'vaultweave' ) . '</h3>';
 		self::vwv_form( 'save_file', 'files', $id );
@@ -750,6 +771,15 @@ final class VWV_Admin {
 	 */
 	private static function vwv_integrations() {
 		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Connections and setup', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Enable a connection only when you intend to use its service. Setup may require an account, credentials or a separately installed platform. Missing setup cannot grant file access.', 'vaultweave' ) . '</p>';
+		$settings = VWV_Store::vwv_settings();
+		echo '<section class="vwv-panel"><h4>' . esc_html__( 'Page builders', 'vaultweave' ) . '</h4><p>' . esc_html__( 'WordPress blocks and shortcodes use the current reader’s file permissions. Enable Elementor widgets when you use Elementor to build private file pages.', 'vaultweave' ) . '</p>';
+		self::vwv_form( 'save_settings', 'integrations' );
+		self::vwv_switch( 'vwv_settings[elementor_enabled]', __( 'Enable Elementor widgets', 'vaultweave' ), $settings['elementor_enabled'], __( 'Requires an installed compatible Elementor provider. File access rules still apply to every rendered widget.', 'vaultweave' ) );
+		self::vwv_submit( __( 'Save builder settings', 'vaultweave' ) );
+		if ( $settings['elementor_enabled'] && ( ! class_exists( 'Elementor\\Widget_Base' ) || ! method_exists( 'Elementor\\Widget_Base', 'is_dynamic_content' ) ) ) {
+			echo '<p class="vwv-notice vwv-notice-warning">' . esc_html__( 'Elementor setup is unavailable. Install and activate a compatible Elementor provider before using its file widgets.', 'vaultweave' ) . '</p>';
+		}
+		echo '</section>';
 		if ( has_action( 'vwv_admin_integrations' ) ) {
 			do_action( 'vwv_admin_integrations' );
 		} else {
@@ -766,6 +796,7 @@ final class VWV_Admin {
 	 */
 	private static function vwv_advanced() {
 		$settings = VWV_Store::vwv_settings();
+		$error    = self::vwv_settings_error();
 		$tabs     = array(
 			'protection'    => __( 'Protection', 'vaultweave' ),
 			'delivery'      => __( 'Delivery', 'vaultweave' ),
@@ -775,7 +806,7 @@ final class VWV_Admin {
 		);
 		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Advanced settings', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Switch categories without losing entered values. Save Changes applies this form; it does not run file operations.', 'vaultweave' ) . '</p>';
 		self::vwv_form( 'save_settings', 'advanced' );
-		echo '<div class="vwv-tabs" data-vwv-tabs><div class="vwv-tab-list" aria-label="' . esc_attr__( 'Settings categories', 'vaultweave' ) . '">';
+		echo '<div class="vwv-tabs" data-vwv-tabs data-vwv-error-category="' . esc_attr( $error['category'] ) . '" data-vwv-error-field="' . esc_attr( $error['field'] ) . '"><div class="vwv-tab-list" aria-label="' . esc_attr__( 'Settings categories', 'vaultweave' ) . '">';
 		foreach ( $tabs as $key => $label ) {
 			echo '<button type="button" id="vwv-tab-' . esc_attr( $key ) . '" data-vwv-tab="' . esc_attr( $key ) . '">' . esc_html( $label ) . '</button>';
 		}
@@ -838,19 +869,77 @@ final class VWV_Admin {
 			self::vwv_field( 'vwv_id', __( 'File ID', 'vaultweave' ), 0, 'number', __( 'Choose one existing file you may manage. The original file is preserved.', 'vaultweave' ) );
 			self::vwv_submit( $label );
 		}
-		echo '</section><section class="vwv-panel"><h3>' . esc_html__( 'Scheduled jobs', 'vaultweave' ) . '</h3>';
+		echo '</section>';
+		self::vwv_privacy_tools();
+		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Scheduled jobs', 'vaultweave' ) . '</h3>';
 		$query = self::vwv_resources( 'vwv_job', 10 );
 		if ( ! $query->posts ) {
 			echo '<p>' . esc_html__( 'No scheduled job records.', 'vaultweave' ) . '</p>';
 		} else {
 			echo '<ul class="vwv-record-list">';
 			foreach ( $query->posts as $id ) {
-				$job = get_post_meta( $id, '_vwv_job', true );
-				if ( is_array( $job ) ) {
-					echo '<li><strong>' . esc_html( sanitize_key( $job['type'] ?? '' ) ) . '</strong><span>' . esc_html( sanitize_key( $job['status'] ?? 'unknown' ) ) . '</span></li>';
+				$job = VWV_Jobs::vwv_status( $id );
+				if ( is_wp_error( $job ) ) {
+					continue;
 				}
+				echo '<li><strong>' . esc_html__( 'Background operation', 'vaultweave' ) . ' #' . esc_html( (string) $id ) . '</strong><span>' . esc_html( $job['status'] ) . '</span>';
+				if ( current_user_can( 'manage_vwv' ) && in_array( $job['status'], array( 'error', 'blocked' ), true ) ) {
+					self::vwv_form( 'retry_job', 'tools', $id );
+					echo '<input type="hidden" name="vwv_expected_status" value="' . esc_attr( $job['status'] ) . '">';
+					self::vwv_switch( 'vwv_acknowledged', __( 'I reviewed the previous result and possible effects', 'vaultweave' ), false, __( 'Retry queues this operation with its original input. It does not undo previous effects or run immediately.', 'vaultweave' ) );
+					self::vwv_submit( __( 'Queue reviewed retry', 'vaultweave' ) );
+				}
+				echo '</li>';
 			}
 			echo '</ul>';
+		}
+		echo '</section>';
+		do_action( 'vwv_admin_demos' );
+	}
+
+	/**
+	 * Shows genuine privacy status and explicit stopped-worker recovery controls.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	private static function vwv_privacy_tools() {
+		if ( ! current_user_can( 'manage_vwv' ) ) {
+			return;
+		}
+		$status = VWV_Reports::vwv_privacy_status();
+		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Privacy request recovery', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Activity and saved file collections use the native WordPress privacy requests.', 'vaultweave' ) . '</p><p><a href="' . esc_url( admin_url( 'export-personal-data.php' ) ) . '">' . esc_html__( 'Export Personal Data', 'vaultweave' ) . '</a> · <a href="' . esc_url( admin_url( 'erase-personal-data.php' ) ) . '">' . esc_html__( 'Erase Personal Data', 'vaultweave' ) . '</a></p>';
+		if ( is_wp_error( $status ) ) {
+			echo '<p class="vwv-notice vwv-notice-warning">' . esc_html( $status->get_error_message() ) . '</p></section>';
+			return;
+		}
+		if ( null !== $status['lease'] ) {
+			$lease = $status['lease'];
+			echo '<p class="vwv-notice vwv-notice-warning">' . esc_html__( 'A privacy worker still owns this claim. Establish that the exact worker has stopped before recovery. Elapsed time does not prove termination.', 'vaultweave' ) . '</p>';
+			self::vwv_form( 'privacy_recover', 'tools' );
+			echo '<input type="hidden" name="vwv_privacy_target" value="' . esc_attr( $lease['id'] ) . '"><input type="hidden" name="vwv_privacy_revision" value="' . esc_attr( $status['revision'] ) . '">';
+			wp_nonce_field( 'vwv-privacy-recover-' . $lease['id'], 'vwv_privacy_nonce', false );
+			self::vwv_switch( 'vwv_worker_stopped', __( 'The previous worker has stopped', 'vaultweave' ), false, __( 'Verify that its request or process has ended. Recovery releases only the reviewed claim and requires a complete request restart.', 'vaultweave' ) );
+			self::vwv_submit( __( 'Recover stopped privacy worker', 'vaultweave' ) );
+		} else {
+			echo '<p>' . esc_html__( 'No privacy worker currently owns a claim.', 'vaultweave' ) . '</p>';
+			$runs = array_filter(
+				$status['runs'],
+				static function ( $run ) {
+					return in_array( $run['mode'], array( 'export', 'erase' ), true );
+				}
+			);
+			if ( $runs ) {
+				echo '<details><summary>' . esc_html__( 'Restart a reviewed privacy request', 'vaultweave' ) . '</summary><p>' . esc_html__( 'Reset its VaultWeave cursor, then restart the complete native request from the first exporter or eraser and page one in WordPress Tools. An export must rebuild its complete WordPress accumulation; retrying only its last page is insufficient.', 'vaultweave' ) . '</p>';
+				foreach ( $runs as $run ) {
+					self::vwv_form( 'privacy_restart', 'tools' );
+					echo '<input type="hidden" name="vwv_privacy_target" value="' . esc_attr( $run['id'] ) . '"><input type="hidden" name="vwv_privacy_revision" value="' . esc_attr( $status['revision'] ) . '">';
+					wp_nonce_field( 'vwv-privacy-restart-' . $run['id'], 'vwv_privacy_nonce', false );
+					self::vwv_switch( 'vwv_full_restart', 'export' === $run['mode'] ? __( 'Restart the complete export request', 'vaultweave' ) : __( 'Restart the complete erasure request', 'vaultweave' ), false, __( 'This control resets the selected cursor. Continue with the full request in WordPress Tools.', 'vaultweave' ) );
+					self::vwv_submit( 'export' === $run['mode'] ? __( 'Reset reviewed export cursor', 'vaultweave' ) : __( 'Reset reviewed erasure cursor', 'vaultweave' ) );
+				}
+				echo '</details>';
+			}
 		}
 		echo '</section>';
 	}
@@ -865,21 +954,44 @@ final class VWV_Admin {
 		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Export settings', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Download recognized general settings. Credentials, private link secrets and protected file bytes are excluded.', 'vaultweave' ) . '</p>';
 		self::vwv_form( 'export_settings', 'transfer' );
 		self::vwv_submit( __( 'Download settings', 'vaultweave' ) );
-		echo '</section><section class="vwv-panel"><h3>' . esc_html__( 'Import settings', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Validate a settings file before applying it. Missing keys keep their current values. After preview, select the file again to apply the independently validated contents.', 'vaultweave' ) . '</p>';
+		echo '</section><section class="vwv-panel"><h3>' . esc_html__( 'Import settings', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Validate a settings file before applying it. Merge preserves missing values. Replace resets omitted portable values to their defaults and preserves credentials. After preview, select the file again to apply the independently validated contents.', 'vaultweave' ) . '</p>';
 		self::vwv_form( 'import_settings', 'transfer', 0, true );
+		self::vwv_field(
+			'vwv_import_mode',
+			__( 'Import mode', 'vaultweave' ),
+			'merge',
+			'text',
+			__( 'Preview uses the selected mode without changing settings. Credentials and separate workflow settings are preserved in both modes.', 'vaultweave' ),
+			array(
+				'merge'   => __( 'Merge', 'vaultweave' ),
+				'replace' => __( 'Replace portable settings', 'vaultweave' ),
+			)
+		);
 		self::vwv_field( 'vwv_import', __( 'Settings file', 'vaultweave' ), '', 'file' );
 		echo '<div class="vwv-form-actions"><button class="vwv-button vwv-button-secondary" name="vwv_preview" value="1" type="submit">' . esc_html__( 'Validate and preview', 'vaultweave' ) . '</button><button class="vwv-button" name="vwv_preview" value="0" type="submit">' . esc_html__( 'Import settings', 'vaultweave' ) . '</button><span class="vwv-form-status" aria-live="polite"></span></div></form></section>';
 		do_action( 'vwv_admin_transfer' );
 	}
 
 	/**
-	 * Renders the current product quick reference and honest access semantics.
+	 * Renders the current product quick reference and available full-guide link.
 	 *
 	 * @since 1.0.0
 	 * @return void
 	 */
 	private static function vwv_instructions() {
-		echo '<section class="vwv-panel vwv-prose"><h3>' . esc_html__( 'Quick start', 'vaultweave' ) . '</h3><ol><li>' . esc_html__( 'Open Files, choose a file and select Protect file. The file is available only after its storage boundary is verified.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Open Manage file and save its access rules. Owner access and login are required by default; inherited rules also apply.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Create a recipient or bearer private link with an explicit expiry and download quota. Copy the returned secret URL immediately.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Review activity in Reports. Revoke a private link when it should stop allowing future downloads.', 'vaultweave' ) . '</li></ol><h3>' . esc_html__( 'Access rules and private links', 'vaultweave' ) . '</h3><p>' . esc_html__( 'A recipient link requires its specified signed-in user. Anyone possessing a bearer URL may satisfy its possession grant, but passwords, verification, expiry, IP rules, quotas and inherited restrictions remain enforced. Referrer restrictions are complementary and do not replace authentication.', 'vaultweave' ) . '</p><h3>' . esc_html__( 'Understand delivery results', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Uses count admitted qualifying payload responses. They do not prove that someone saved the file. A browser allowed to view a document receives bytes that can be saved; view-only controls are not digital rights management.', 'vaultweave' ) . '</p><h3>' . esc_html__( 'Maintain the library', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Use Tools for protection, integrity and indexing checks. Read actual findings before retrying. Saving settings does not run a check or change existing original bytes. Deactivation retains files and protection.', 'vaultweave' ) . '</p><h3>' . esc_html__( 'Integrations and privacy', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Optional services require their actual module and setup. Missing credentials, account permissions or dependencies cannot grant file access. Ordinary settings exports exclude credentials. Review IP collection and retention in Advanced before collecting activity.', 'vaultweave' ) . '</p><h3>' . esc_html__( 'Support', 'vaultweave' ) . '</h3><p><a href="' . esc_url( self::vwv_url( 'support' ) ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Open the author support profile', 'vaultweave' ) . '</a></p></section>';
+		echo '<section class="vwv-panel vwv-prose"><p>' . esc_html__( 'VaultWeave protects private files with access rules and controlled downloads. Use this quick reference to deliver files to clients, find permitted resources and import files from an approved folder.', 'vaultweave' ) . '</p>';
+		if ( file_exists( VWV_PATH . 'documentation/index.html' ) ) {
+			echo '<p><a href="' . esc_url( VWV_URL . 'documentation/index.html' ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Read the full guide', 'vaultweave' ) . '<span class="screen-reader-text">' . esc_html__( ' (opens in a new tab)', 'vaultweave' ) . '</span></a></p>';
+		}
+		echo '<h3>' . esc_html__( 'Quick start', 'vaultweave' ) . '</h3><ol><li><a href="' . esc_url( self::vwv_url( 'files' ) ) . '">' . esc_html__( 'Open Files', 'vaultweave' ) . '</a> ' . esc_html__( 'and use Protect a new file. Enter its title, choose the file and select Protect file. The file is available only after its storage boundary is verified.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Open Manage file and save its access rules. Owner access and login are required by default; inherited rules also apply.', 'vaultweave' ) . '</li><li><a href="' . esc_url( self::vwv_url( 'links' ) ) . '">' . esc_html__( 'Open Private links', 'vaultweave' ) . '</a> ' . esc_html__( 'to create a recipient or bearer link with an explicit expiry and download quota. Copy the returned secret URL immediately.', 'vaultweave' ) . '</li><li><a href="' . esc_url( self::vwv_url( 'reports' ) ) . '">' . esc_html__( 'Open Reports', 'vaultweave' ) . '</a> ' . esc_html__( 'to review recorded activity when logging is enabled. Revoke a private link when it should stop allowing future downloads.', 'vaultweave' ) . '</li></ol>';
+		echo '<h3>' . esc_html__( 'Example: deliver a file to a client', 'vaultweave' ) . '</h3><ol><li>' . esc_html__( 'Protect the client document in Files, then use Manage file to permit the intended client under its access rules.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Choose Create private link for that file. Select Recipient link, enter the client account in Recipient user ID, and set Expires (UTC) and Download quota. For a one-use delivery, set Download quota to 1.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Copy the issued URL once and share it privately with that client. The recipient must sign in as the specified user and satisfy every remaining access rule. Revoke link stops future admissions; it cannot recall bytes already received.', 'vaultweave' ) . '</li></ol>';
+		echo '<h3>' . esc_html__( 'Example: find files and document text', 'vaultweave' ) . '</h3><p>' . esc_html__( 'In Files, enter part of a title, such as invoice, in Search files and select Search. In a configured private library or client portal, use Search files with the available Category, Tag and date filters. Results follow current access rules; an empty result does not grant access or prove that a file is absent.', 'vaultweave' ) . '</p><p><a href="' . esc_url( self::vwv_url( 'tools' ) ) . '">' . esc_html__( 'Open Tools', 'vaultweave' ) . '</a> ' . esc_html__( 'and use Rebuild file index with the File ID to refresh supported document text. Read the actual result: an unsupported, encrypted or image-only document may have no searchable text. The Files title search and document-text indexing are separate operations.', 'vaultweave' ) . '</p>';
+		echo '<h3>' . esc_html__( 'Example: import an approved folder', 'vaultweave' ) . '</h3><ol><li>' . esc_html__( 'When Sources and file transfer is available in Files, choose an approved directory. Add directory enrolls an existing relative directory under its selected native location and starts disabled; it does not create a directory or verify protection.', 'vaultweave' ) . '</li><li>' . esc_html__( 'Review Enable this approved source and select Save source choices. Server boundaries must still be verified before protection or imports can run.', 'vaultweave' ) . '</li><li>' . esc_html__( 'For an enabled directory offering folder pulls, select Prepare folder pull. Read Import progress and use Resume up to 10 import rows when offered. Preparation does not publish files; changed existing paths require review.', 'vaultweave' ) . '</li><li>' . esc_html__( 'For a supplied file metadata document, open Export/Import and use Download sample format. Its source bytes must already exist in the selected approved root or belong to the specified native attachment. Settings import is a separate workflow.', 'vaultweave' ) . '</li></ol><p><a href="' . esc_url( self::vwv_url( 'transfer' ) ) . '">' . esc_html__( 'Open Export/Import', 'vaultweave' ) . '</a> ' . esc_html__( 'for file metadata transfer when available. If source setup is unavailable, ask an administrator to configure trusted roots and verify their server boundaries. You can separately use Protect a new file when its own storage boundary is verified; this does not protect an existing directory.', 'vaultweave' ) . '</p>';
+		echo '<h3>' . esc_html__( 'Access rules and private links', 'vaultweave' ) . '</h3><p>' . esc_html__( 'A recipient link requires its specified signed-in user. Anyone possessing a bearer URL may satisfy its possession grant, but passwords, verification, expiry, IP rules, quotas and inherited restrictions remain enforced. Referrer restrictions are complementary and do not replace authentication.', 'vaultweave' ) . '</p>';
+		echo '<h3>' . esc_html__( 'Understand delivery results', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Uses count admitted qualifying payload responses. They do not prove that someone saved the file. A browser allowed to view a document receives bytes that can be saved; view-only controls are not digital rights management.', 'vaultweave' ) . '</p>';
+		echo '<h3>' . esc_html__( 'Maintain the library', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Use Tools for protection, integrity and indexing checks. Read actual findings before retrying. Saving settings does not run a check or change existing original bytes. Deactivation retains files and protection. If restore is unavailable, keep protection in place and ask an administrator to review the result; deactivation does not restore public access.', 'vaultweave' ) . '</p>';
+		echo '<h3>' . esc_html__( 'Integrations and privacy', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Optional services require their actual module and setup. Missing credentials, account permissions or dependencies cannot grant file access. Ordinary settings exports exclude credentials. Review IP collection and retention in Advanced before collecting activity.', 'vaultweave' ) . '</p>';
+		echo '<h3>' . esc_html__( 'Support', 'vaultweave' ) . '</h3><p><a href="' . esc_url( self::vwv_url( 'support' ) ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Open the author support profile', 'vaultweave' ) . '<span class="screen-reader-text">' . esc_html__( ' (opens in a new tab)', 'vaultweave' ) . '</span></a></p></section>';
 	}
 
 	/**
@@ -890,5 +1002,40 @@ final class VWV_Admin {
 	 */
 	private static function vwv_modal() {
 		echo '<div class="vwv-modal-backdrop" data-vwv-modal hidden><section class="vwv-modal" role="dialog" aria-modal="true" aria-labelledby="vwv-modal-title" aria-describedby="vwv-modal-description" tabindex="-1"><div class="vwv-modal-header"><h2 id="vwv-modal-title">' . esc_html__( 'Revoke private link', 'vaultweave' ) . '</h2><button type="button" data-vwv-close class="vwv-modal-close" aria-label="' . esc_attr__( 'Close confirmation', 'vaultweave' ) . '">' . esc_html__( 'Close', 'vaultweave' ) . '</button></div><p id="vwv-modal-description" data-vwv-modal-message></p><p data-vwv-modal-result role="status" aria-live="polite" hidden></p><div class="vwv-modal-actions"><button type="button" class="vwv-button vwv-button-secondary" data-vwv-close>' . esc_html__( 'Cancel', 'vaultweave' ) . '</button><button type="button" class="vwv-button vwv-button-danger" data-vwv-modal-confirm>' . esc_html__( 'Revoke link', 'vaultweave' ) . '</button></div></section></div>';
+	}
+	/**
+	 * Stores only a recognized general settings error target for this request.
+	 *
+	 * @since 1.0.0
+	 * @param string|null $field Optional submitted error field. Null reads it.
+	 * @return array Safe category and complete native control name.
+	 */
+	private static function vwv_settings_error( $field = null ) {
+		static $target = array(
+			'category' => '',
+			'field'    => '',
+		);
+		$categories    = array(
+			'auto_protect'        => 'protection',
+			'auto_types'          => 'protection',
+			'auto_roles'          => 'protection',
+			'max_upload_mb'       => 'protection',
+			'allowed_extensions'  => 'protection',
+			'denial_page'         => 'delivery',
+			'logging_enabled'     => 'privacy',
+			'ip_collection'       => 'privacy',
+			'retention_days'      => 'privacy',
+			'delete_on_uninstall' => 'privacy',
+		);
+		if ( null !== $field ) {
+			$target = is_string( $field ) && isset( $categories[ $field ] ) ? array(
+				'category' => $categories[ $field ],
+				'field'    => 'vwv_settings[' . $field . ']',
+			) : array(
+				'category' => '',
+				'field'    => '',
+			);
+		}
+		return $target;
 	}
 }

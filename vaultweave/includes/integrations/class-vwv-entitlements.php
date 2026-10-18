@@ -19,6 +19,293 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Entitlements {
 
 	/**
+	 * Holds only the current synchronous native observation.
+	 *
+	 * @since 1.0.0
+	 * @var array|null
+	 */
+	private static $vwv_observation = null;
+
+	/**
+	 * Observes the existing native algorithms before entering a mutation.
+	 *
+	 * The caller retains all original permission and effect checks. This frame
+	 * cannot lock native memberships or make them atomic with Admission.
+	 *
+	 * @since 1.0.0
+	 * @param array    $state Actual outside Admission snapshot.
+	 * @param array    $checks Server-selected adapter, subject, file, rule and record tuples.
+	 * @param callable $consume Synchronous outside consumer.
+	 * @return mixed Consumer result or a safe preparation error.
+	 */
+	public static function vwv_with_observation( array $state, array $checks, callable $consume ): mixed {
+		$previous = self::$vwv_observation;
+		$deadline = time() + 30;
+		if ( is_array( $previous ) ) {
+			$deadline = min( $deadline, $previous['deadline'] );
+		}
+		$projection = self::vwv_observation_projection( $state );
+		$actor      = wp_get_current_user();
+		$data       = $actor instanceof WP_User ? get_object_vars( $actor ) : array();
+		$native     = is_object( $data['data'] ?? null ) ? get_object_vars( $data['data'] ) : null;
+		$cookie     = defined( 'LOGGED_IN_COOKIE' ) ? LOGGED_IN_COOKIE : '';
+		if ( 1 !== ( $state['schema'] ?? null ) || ! isset( $_COOKIE ) || ! is_array( $_COOKIE ) || null === $projection || $deadline <= time() || ! $actor instanceof WP_User || ! is_int( $data['ID'] ?? null ) || ! is_array( $native ) || ! self::vwv_observation_immutable( $native ) || '' === $cookie || ( array_key_exists( $cookie, $_COOKIE ) && ! is_string( $_COOKIE[ $cookie ] ) ) || ! array_is_list( $checks ) ) {
+			return self::vwv_observation_error();
+		}
+		$raw = null;
+		if ( array_key_exists( $cookie, $_COOKIE ) ) {
+			$encoded = filter_var( wp_unslash( $_COOKIE[ $cookie ] ), FILTER_SANITIZE_ENCODED );
+			$raw     = wp_slash( rawurldecode( $encoded ) );
+			if ( $raw !== $_COOKIE[ $cookie ] ) {
+				return self::vwv_observation_error();
+			}
+		}
+		$current = VWV_Admission::vwv_read();
+		if ( ! is_array( $current ) || self::vwv_observation_projection( $current ) !== $projection ) {
+			return self::vwv_observation_error();
+		}
+		self::$vwv_observation = array(
+			'object'     => new stdClass(),
+			'ready'      => false,
+			'deadline'   => $deadline,
+			'projection' => $projection,
+			'actor'      => $actor,
+			'data'       => $data['data'],
+			'identity'   => array( $data['ID'], $native ),
+			'cookie'     => $cookie,
+			'present'    => array_key_exists( $cookie, $_COOKIE ),
+			'raw'        => $raw,
+			'session'    => wp_get_session_token(),
+			'checks'     => array(),
+			'end'        => 0,
+		);
+		try {
+			foreach ( $checks as $check ) {
+				if ( ! is_array( $check ) || array_keys( $check ) !== array( 'adapter', 'user', 'file', 'rule', 'record' ) || ! is_string( $check['adapter'] ) || ! is_int( $check['user'] ) || $check['user'] < 0 || ! is_int( $check['file'] ) || $check['file'] < 1 || ! is_array( $check['rule'] ) || ! is_array( $check['record'] ) || ! self::vwv_observation_immutable( $check ) ) {
+					return self::vwv_observation_error();
+				}
+				$rule = self::vwv_validate_rule( $check['adapter'], $check['rule'] );
+				if ( $rule instanceof WP_Error || VWV_Store::vwv_record( $check['file'] ) !== $check['record'] ) {
+					return self::vwv_observation_error();
+				}
+				$duplicate = false;
+				foreach ( self::$vwv_observation['checks'] as $prepared ) {
+					if ( $prepared['check'] === $check ) {
+						$duplicate = true;
+						break;
+					}
+				}
+				if ( $duplicate ) {
+					continue;
+				}
+				self::$vwv_observation['end'] = 0;
+				$result                       = self::vwv_entitled( $check['adapter'], $check['user'], $check['file'], $check['rule'] );
+				if ( true !== $result && false !== $result ) {
+					return $result instanceof WP_Error ? $result : self::vwv_observation_error();
+				}
+				self::$vwv_observation['checks'][] = array(
+					'check'  => $check,
+					'result' => $result,
+					'end'    => self::$vwv_observation['end'],
+				);
+			}
+			$current = VWV_Admission::vwv_read();
+			if ( ! is_array( $current ) || self::vwv_observation_projection( $current ) !== $projection || ! self::vwv_observation_identity() || $deadline <= time() ) {
+				return self::vwv_observation_error();
+			}
+			self::$vwv_observation['ready'] = true;
+			return $consume();
+		} finally {
+			self::$vwv_observation = $previous;
+		}
+	}
+
+	/**
+	 * Checks an exact originally observed native tuple without native work.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current supplied Admission candidate.
+	 * @param string $adapter Selected provider.
+	 * @param int    $user Actual original subject.
+	 * @param int    $file Actual file.
+	 * @param array  $rule Exact effective rule, including its original representation.
+	 * @param array  $record Current native record already read by the original Policy.
+	 * @return bool Whether the exact bounded native observation allowed this tuple.
+	 */
+	public static function vwv_observed( array $state, string $adapter, int $user, int $file, array $rule, array $record ): bool {
+		if ( ! self::vwv_observation_current( $state ) || ! self::vwv_observation_immutable( array( $rule, $record ) ) ) {
+			return false;
+		}
+		$check = array(
+			'adapter' => $adapter,
+			'user'    => $user,
+			'file'    => $file,
+			'rule'    => $rule,
+			'record'  => $record,
+		);
+		foreach ( self::$vwv_observation['checks'] as $prepared ) {
+			if ( $prepared['check'] === $check ) {
+				return true === $prepared['result'] && ( 0 === $prepared['end'] || time() < $prepared['end'] );
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Applies exact prepared direct assignments, preserving the ordinary empty path.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current supplied candidate.
+	 * @param int   $file File ID.
+	 * @param int   $user Original subject.
+	 * @param array $record Current original Policy record.
+	 * @return bool Whether all selected assignments are genuinely observed or absent.
+	 */
+	public static function vwv_observed_assignments( array $state, int $file, int $user, array $record ): bool {
+		if ( $file < 1 || $user < 0 || ! self::vwv_observation_immutable( $state['entitlements'] ?? null ) ) {
+			return false;
+		}
+		if ( ! array_key_exists( 'entitlements', $state ) ) {
+			return ! self::vwv_observation_active() || self::vwv_observation_current( $state );
+		}
+		$settings = $state['entitlements'];
+		if ( ! is_array( $settings ) || array_diff( array_keys( $settings ), array( 'enabled', 'files' ) ) || ! is_array( $settings['enabled'] ?? null ) || ! is_array( $settings['files'] ?? null ) ) {
+			return false;
+		}
+		foreach ( $settings['enabled'] as $adapter => $enabled ) {
+			if ( ! isset( self::vwv_adapters()[ $adapter ] ) || ! is_bool( $enabled ) ) {
+				return false;
+			}
+		}
+		$rows = array_key_exists( $file, $settings['files'] ) ? $settings['files'][ $file ] : array();
+		if ( ! is_array( $rows ) || count( $rows ) > count( self::vwv_adapters() ) ) {
+			return false;
+		}
+		if ( ! $rows ) {
+			return ! self::vwv_observation_active() || self::vwv_observation_current( $state );
+		}
+		if ( ! self::vwv_observation_current( $state ) ) {
+			return false;
+		}
+		foreach ( $rows as $adapter => $raw ) {
+			$found = false;
+			foreach ( self::$vwv_observation['checks'] as $prepared ) {
+				$check = $prepared['check'];
+				if ( $check['adapter'] === $adapter && $check['file'] === $file && $check['user'] === $user && $check['record'] === $record && $check['rule'] === $raw && self::vwv_observed( $state, $adapter, $user, $file, $raw, $record ) ) {
+					$found = true;
+					break;
+				}
+			}
+			if ( ! $found ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Reports a genuinely held frame, never a permission result.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether the synchronous wrapper is currently held.
+	 */
+	public static function vwv_observation_active(): bool {
+		return is_array( self::$vwv_observation );
+	}
+
+	/**
+	 * Checks relevant immutable configuration and direct current native identity.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual current candidate.
+	 * @return bool Whether this exact held frame remains usable.
+	 */
+	private static function vwv_observation_current( array $state ): bool {
+		return 1 === ( $state['schema'] ?? null ) && is_array( self::$vwv_observation ) && self::$vwv_observation['ready'] && self::$vwv_observation['deadline'] > time() && self::vwv_observation_projection( $state ) === self::$vwv_observation['projection'] && self::vwv_observation_identity();
+	}
+
+	/**
+	 * Compares native objects and raw cookie values without invoking getters.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether the original actual actor remains directly bound.
+	 */
+	private static function vwv_observation_identity(): bool {
+		$frame = self::$vwv_observation;
+		$actor = $GLOBALS['current_user'] ?? null;
+		$data  = $actor instanceof WP_User ? get_object_vars( $actor ) : array();
+		return isset( $_COOKIE ) && is_array( $_COOKIE ) && is_array( $frame ) && $actor === $frame['actor'] && ( $data['data'] ?? null ) === $frame['data'] && is_object( $data['data'] ?? null ) && array( $data['ID'] ?? null, get_object_vars( $data['data'] ) ) === $frame['identity'] && array_key_exists( $frame['cookie'], $_COOKIE ) === $frame['present'] && ( ! $frame['present'] || ( is_string( $_COOKIE[ $frame['cookie'] ] ) && $frame['raw'] === $_COOKIE[ $frame['cookie'] ] ) );
+	}
+
+	/**
+	 * Retains exact raw namespace presence and values without serialization.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual supplied state.
+	 * @return array|null Immutable projection or unsupported-tree failure.
+	 */
+	private static function vwv_observation_projection( array $state ): ?array {
+		$result = array();
+		foreach ( array( 'policies', 'entitlements' ) as $key ) {
+			$result[ $key ] = array( array_key_exists( $key, $state ), $state[ $key ] ?? null );
+		}
+		return self::vwv_observation_immutable( $result ) ? $result : null;
+	}
+
+	/**
+	 * Rejects mutable aliases without adding global Admission size limits.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Relevant native data only.
+	 * @return bool Whether the value is a finite immutable PHP tree.
+	 */
+	private static function vwv_observation_immutable( $value ): bool {
+		$pending = array( $value );
+		while ( $pending ) {
+			$item = array_pop( $pending );
+			if ( is_array( $item ) ) {
+				foreach ( array_keys( $item ) as $key ) {
+					if ( null !== ReflectionReference::fromArrayElement( $item, $key ) ) {
+						return false;
+					}
+					$pending[] = $item[ $key ];
+				}
+			} elseif ( ! is_null( $item ) && ! is_bool( $item ) && ! is_int( $item ) && ! is_string( $item ) && ( ! is_float( $item ) || ! is_finite( $item ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Captures only the already-validated successful native end decision.
+	 *
+	 * @since 1.0.0
+	 * @param bool     $result Original native result.
+	 * @param int|null $end Original native end timestamp.
+	 * @return bool Unchanged native result.
+	 */
+	private static function vwv_observation_result( bool $result, ?int $end ): bool {
+		if ( $result && is_int( $end ) && $end > 0 && is_array( self::$vwv_observation ) && ! self::$vwv_observation['ready'] ) {
+			self::$vwv_observation['end'] = self::$vwv_observation['end'] > 0 ? min( self::$vwv_observation['end'], $end ) : $end;
+		}
+		return $result;
+	}
+
+	/**
+	 * Constructs a scalar candidate error without translation or error hooks.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Safe preparation failure, rendered by the outside caller.
+	 */
+	private static function vwv_observation_error(): WP_Error {
+		$error         = new WP_Error();
+		$error->errors = array( 'vwv_entitlement_observation' => array( '' ) );
+		return $error;
+	}
+
+
+	/**
 	 * Lists the supported local adapters and their resource meanings.
 	 *
 	 * @since 1.0.0
@@ -477,7 +764,7 @@ final class VWV_Entitlements {
 		}
 		$start = self::vwv_timestamp( $data['startdate'] ?? null );
 		$end   = self::vwv_timestamp( $data['enddate'] ?? null );
-		return 'active' === ( $data['status'] ?? null ) && self::vwv_timestamp( $data['id'] ?? null ) === $id && ( self::vwv_timestamp( $data['subscription_id'] ?? null ) ?? 0 ) > 0 && null !== $start && null !== $end && $start <= time() && ( 0 === $end || $end > time() );
+		return self::vwv_observation_result( 'active' === ( $data['status'] ?? null ) && self::vwv_timestamp( $data['id'] ?? null ) === $id && ( self::vwv_timestamp( $data['subscription_id'] ?? null ) ?? 0 ) > 0 && null !== $start && null !== $end && $start <= time() && ( 0 === $end || $end > time() ), $end );
 	}
 
 	/**
@@ -520,7 +807,7 @@ final class VWV_Entitlements {
 			if ( $order && ( ! is_callable( array( $order, 'is_paid' ) ) || true !== $order->is_paid() ) ) {
 				continue;
 			}
-			return true;
+			return self::vwv_observation_result( true, $end );
 		}
 		return false;
 	}
@@ -594,7 +881,7 @@ final class VWV_Entitlements {
 		}
 		$start = self::vwv_timestamp( $data['arm_start_plan'] );
 		$end   = self::vwv_timestamp( $data['arm_expire_plan'] );
-		return null !== $start && null !== $end && $start <= time() && ( 0 === $end || $end > time() );
+		return self::vwv_observation_result( null !== $start && null !== $end && $start <= time() && ( 0 === $end || $end > time() ), $end );
 	}
 
 	/**
@@ -639,7 +926,7 @@ final class VWV_Entitlements {
 			$expires = $membership->get_expiration_time();
 			$end     = false === $expires ? 0 : self::vwv_timestamp( $expires );
 			if ( $user === (int) $membership->get_user_id() && $id === (int) $membership->get_object_id() && true === $membership->is_active() && null !== $end && ( 0 === $end || $end > time() ) ) {
-				return true;
+				return self::vwv_observation_result( true, $end );
 			}
 		}
 		return count( $memberships ) >= 100 ? self::vwv_error( 'limit', __( 'This membership history is too large to verify safely. Please review it in Restrict Content Pro.', 'vaultweave' ) ) : false;
@@ -670,7 +957,7 @@ final class VWV_Entitlements {
 			return false;
 		}
 		$end = self::vwv_timestamp( SwpmUtils::get_expiration_timestamp( $member ) );
-		return null !== $end && $end > time();
+		return self::vwv_observation_result( null !== $end && $end > time(), $end );
 	}
 
 	/**
@@ -687,7 +974,7 @@ final class VWV_Entitlements {
 		}
 		$end   = self::vwv_timestamp( c_ws_plugin__s2member_utils_users::get_user_field( 's2member_auto_eot_time', $user ) );
 		$level = self::vwv_timestamp( c_ws_plugin__s2member_utils_users::get_user_field( 's2member_access_level', $user ) );
-		return null !== $end && null !== $level && ( 0 === $end || $end > time() ) && $level >= $id;
+		return self::vwv_observation_result( null !== $end && null !== $level && ( 0 === $end || $end > time() ) && $level >= $id, $end );
 	}
 
 	/**

@@ -211,3 +211,18 @@ The raw unchanged upstream browser bundle had 43 findings under the original
 ES5 project JSHint profile; unchanged upstream CSS had 7 errors and 19 warnings.
 Those historical failures were retained as separate development evidence. They
 are not reported as passing checks on this explicitly maintained build.
+
+
+Default-language compatibility revision (SIMPLECOMPAT01)
+
+The preceding record describes the exact maintained ES2015 input, SHA256 9dcb11436ea76b6a488e618fb47a7bb9cd2ebc2ab2598c083e9d5bd943ad1232. The delivered revision lowers syntax to ES5 using official Microsoft TypeScript 5.9.3, while retaining the original modern browser runtime and native-scroll fallback. It does not introduce legacy-browser support or bundled polyfills. WordPress core lodash remains the explicit runtime dependency.
+
+Compiler package: https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz
+Integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==
+Compiler options: target ES5, module ESNext, downlevelIteration false, removeComments false, LF output. Compiler diagnostics: zero. The input has exactly one for-of loop, over Object.getOwnPropertySymbols output (a native array); therefore array lowering retains its actual iteration behavior.
+
+Reviewed minimal build adaptations: generated internal class names begin with constructor-case VWV names; 53 internal field-helper calls are statically verified to have string-literal keys, allowing the helper to pass those unchanged keys directly; inherited static properties use native Object.setPrototypeOf within the already required ES2015 runtime; emitted function variables are declared at their actual function scope; helpers remain private in a strict outer closure; a redundant inner directive is removed; the only declared external global is the genuinely used WeakMap. Public window.VWVSimpleBar, instance storage, upstream API methods, scrolling, observers, DOM and controller behavior remain available. Internal constructor name strings differ; no customer-facing name contract is added.
+
+The exact build.cjs and compiler package lock are retained in task evidence outside the shipped plugin. Reproduce with Node 24.21.0: npm install --prefix compiler --ignore-scripts --save-exact --no-audit --no-fund typescript@5.9.3; node build.cjs. Keep the input hash guard and source inventory assertions. Original upstream archives, maintained recipe hashes and notices are retained in provenance evidence. No compiler, package manifest or development tool is shipped.
+
+Actual unchanged JSHint 2.13.6 configuration: browser true, strict true, undef true, unused true; default language target, no esversion override. Candidate: zero findings. Actual isolated Chrome component fixture: 32 assertions passed, no page errors or network requests; browser closed. These results do not prove native WordPress enqueue order, integrated site behavior or final package acceptance. CSS/controller bytes are unchanged.

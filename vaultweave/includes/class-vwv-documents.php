@@ -140,7 +140,22 @@ final class VWV_Documents {
 		if ( ! is_array( $existing ) || count( array_merge( $existing, $clean ) ) > 40 ) {
 			return new WP_Error( 'vwv_field_limit', __( 'The saved field collection is invalid or too large.', 'vaultweave' ) );
 		}
-		return VWV_Store::vwv_save_record( $id, array( 'fields' => array_merge( $existing, $clean ) ) );
+		return VWV_Store::vwv_notice_record(
+			$id,
+			static function ( $candidate ) use ( $id, $actor, $clean ) {
+				$authorized = self::vwv_authorize( $id, $actor );
+				$fields     = $candidate['fields'] ?? array();
+				if ( is_wp_error( $authorized ) || ! is_array( $fields ) || count( array_merge( $fields, $clean ) ) > 40 ) {
+					return new WP_Error( 'vwv_field_changed', __( 'The typed fields or file authority changed.', 'vaultweave' ) );
+				}
+				return array( 'fields' => array_merge( $fields, $clean ) );
+			},
+			array(
+				'kind'      => 'edit',
+				'operation' => 'fields:' . wp_generate_uuid4(),
+				'first'     => false,
+			)
+		);
 	}
 
 	/**
@@ -207,59 +222,22 @@ final class VWV_Documents {
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
-		$manifest = VWV_Vault::vwv_current( $id );
-		if ( is_wp_error( $manifest ) ) {
-			return $manifest;
+		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array( $id ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
 		}
-		$extension = strtolower( pathinfo( $manifest['name'], PATHINFO_EXTENSION ) );
-		if ( in_array( $extension, array( 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp' ), true ) ) {
-			$verified = self::vwv_read( $manifest );
-			if ( is_wp_error( $verified ) ) {
-				return $verified;
+		return VWV_File_Runtime::vwv_with_plaintext(
+			$id,
+			'',
+			'',
+			'extract',
+			array(),
+			static function ( $bytes, $identity ) {
+				$manifest                  = $identity;
+				$manifest['absolute_path'] = $bytes['path'];
+				return self::vwv_extract_manifest( $manifest );
 			}
-			$result   = self::vwv_office( $manifest, $extension );
-			$verified = self::vwv_read( $manifest );
-			if ( is_wp_error( $verified ) ) {
-				return $verified;
-			}
-		} else {
-			$bytes = self::vwv_read( $manifest );
-			if ( is_wp_error( $bytes ) ) {
-				return $bytes;
-			}
-			if ( 'pdf' === $extension ) {
-				$result = self::vwv_pdf( $bytes );
-			} elseif ( in_array( $extension, array( 'txt', 'csv', 'md' ), true ) && 1 === preg_match( '//u', $bytes ) && false === strpos( $bytes, "\0" ) ) {
-				$result = array(
-					'format' => $extension,
-					'pages'  => array( 1 => $bytes ),
-				);
-			} else {
-				return new WP_Error( 'vwv_extract_unsupported', __( 'This file is not a supported UTF-8 text or local document format.', 'vaultweave' ) );
-			}
-		}
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-		$total = 0;
-		foreach ( $result['pages'] as $page => $text ) {
-			if ( 1 !== preg_match( '//u', $text ) ) {
-				return new WP_Error( 'vwv_extract_encoding', __( 'The document text encoding is unsupported.', 'vaultweave' ) );
-			}
-			$text   = preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F]/u', ' ', $text );
-			$total += strlen( $text );
-			if ( $total > self::VWV_MAX_TEXT ) {
-				return new WP_Error( 'vwv_extract_limit', __( 'The extracted document exceeds the 2 MiB text limit.', 'vaultweave' ) );
-			}
-			$result['pages'][ $page ] = trim( $text );
-		}
-		if ( ! trim( implode( '', $result['pages'] ) ) ) {
-			return new WP_Error( 'vwv_extract_no_text', __( 'No readable text was extracted; scanned documents require OCR.', 'vaultweave' ) );
-		}
-		$result['location_kind'] = 'pdf' === $extension ? 'pdf_page' : 'document_part';
-		$result['version']       = $manifest['id'];
-		$result['sha256']        = $manifest['sha256'];
-		return $result;
+		);
 	}
 
 	/**
@@ -425,170 +403,130 @@ final class VWV_Documents {
 	}
 
 	/**
-	 * Parses a deliberately narrow classic PDF text subset.
-	 *
-	 * Supports flat page trees, generation-zero direct content streams,
-	 * literal-string Tj/TJ text and Latin-1/WinAnsi.
-	 * Encryption, font maps, compressed/object streams and complex strings fail.
+	 * Delegates authorized verified bytes to the bounded local PDF component.
 	 *
 	 * @since 1.0.0
 	 * @param string $bytes Bounded complete PDF bytes.
-	 * @return array|WP_Error Ordered text pages or an explicit unsupported error.
+	 * @return array|WP_Error One-based UTF-8 pages or an explicit extraction error.
 	 */
 	private static function vwv_pdf( $bytes ) {
-		if ( ! preg_match( '/^%PDF-1\.[0-7]/', $bytes ) || preg_match( '#/(Encrypt|ObjStm|XRef|ToUnicode|FontFile|Differences|Identity-H|Identity-V|Type0|Type3|MacRomanEncoding|MacExpertEncoding)\b#', $bytes ) ) {
-			return new WP_Error( 'vwv_pdf_unsupported', __( 'This PDF requires a more capable local text extractor.', 'vaultweave' ) );
+		if ( ! is_callable( array( 'VWV_PDF_Text', 'vwv_extract' ) ) ) {
+			return new WP_Error( 'vwv_extract_dependency', __( 'The local PDF text extractor is unavailable.', 'vaultweave' ) );
 		}
-		preg_match_all( '/(?:^|[\r\n])([0-9]+) 0 obj\b(.*?)endobj/s', $bytes, $matches, PREG_SET_ORDER );
-		$objects = array();
-		foreach ( $matches as $match ) {
-			if ( isset( $objects[ $match[1] ] ) ) {
-				return new WP_Error( 'vwv_pdf_unsupported', __( 'Incremental PDF revisions are not supported by local extraction.', 'vaultweave' ) );
-			}
-			$objects[ $match[1] ] = $match[2];
+		return VWV_PDF_Text::vwv_extract( $bytes );
+	}
+
+	/**
+	 * Reads source identity from an exact record without performing file I/O.
+	 *
+	 * @since 1.0.0
+	 * @param array $record Exact current internal record.
+	 * @return array|WP_Error Immutable version, primary member and stored hash.
+	 */
+	private static function vwv_index_source( array $record ) {
+		$version = $record['current'] ?? null;
+		if ( 'protected' !== ( $record['status'] ?? '' ) || ! is_string( $version ) || ! preg_match( '/^[a-f0-9]{24}$/D', $version ) || ! is_array( $record['versions'] ?? null ) ) {
+			return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
 		}
-		$font_found = false;
-		foreach ( $objects as $object ) {
-			if ( preg_match( '#/Type\s*/Font\b#', $object ) ) {
-				$font_found = true;
-				if ( ! preg_match( '#/Subtype\s*/Type1\b#', $object ) || ! preg_match( '#/BaseFont\s*/(?:Helvetica(?:-BoldOblique|-Oblique|-Bold)?|Times-(?:Roman|BoldItalic|Italic|Bold)|Courier(?:-BoldOblique|-Oblique|-Bold)?)\b#', $object ) || ! preg_match( '#/Encoding\s*/WinAnsiEncoding\b#', $object ) ) {
-					return new WP_Error( 'vwv_pdf_encoding', __( 'The PDF font encoding is outside the supported local subset.', 'vaultweave' ) );
-				}
-			}
-			if ( preg_match( '#/Subtype\s*/Form\b#', $object ) ) {
-				return new WP_Error( 'vwv_pdf_unsupported', __( 'PDF form text streams require another local extractor.', 'vaultweave' ) );
-			}
+		$entry   = $record['versions'][ $version ] ?? null;
+		$members = is_array( $entry ) ? ( $entry['members'] ?? null ) : null;
+		if ( ! is_array( $entry ) || ( $entry['id'] ?? null ) !== $version || ! is_array( $members ) || ! array_is_list( $members ) || ! $members || ! is_array( $members[0] ) ) {
+			return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
 		}
-		if ( ! $font_found ) {
-			return new WP_Error( 'vwv_pdf_encoding', __( 'No supported PDF text font was found.', 'vaultweave' ) );
-		}
-		$order = array();
-		foreach ( $objects as $object ) {
-			if ( preg_match( '#/Type\s*/Pages\b#', $object ) && preg_match( '#/Kids\s*\[([^\]]+)\]#s', $object, $kids ) ) {
-				if ( $order ) {
-					return new WP_Error( 'vwv_pdf_unsupported', __( 'Nested PDF page trees require another local extractor.', 'vaultweave' ) );
-				}
-				preg_match_all( '/([0-9]+) 0 R/', $kids[1], $refs );
-				$order = $refs[1];
-			}
-		}
-		if ( ! $order || count( $order ) > 500 || count( $order ) !== count( array_unique( $order ) ) ) {
-			return new WP_Error( 'vwv_pdf_unsupported', __( 'The PDF page order is unsupported or invalid.', 'vaultweave' ) );
-		}
-		$pages = array();
-		foreach ( $order as $page_id ) {
-			$page = $objects[ $page_id ] ?? '';
-			if ( ! preg_match( '#/Type\s*/Page\b#', $page ) || ! preg_match( '#/Contents\s+([0-9]+) 0 R#', $page, $ref ) || ! isset( $objects[ $ref[1] ] ) ) {
-				return new WP_Error( 'vwv_pdf_unsupported', __( 'The PDF has an unsupported page content structure.', 'vaultweave' ) );
-			}
-			$object = $objects[ $ref[1] ];
-			if ( ! preg_match( '#/Length\s+([0-9]+)\s*(?:/[^>]+)?>>\s*stream(?:\r\n|\n|\r)#', $object, $stream, PREG_OFFSET_CAPTURE ) || preg_match( '#/Length\s+[0-9]+\s+[0-9]+\s+R#', $object ) ) {
-				return new WP_Error( 'vwv_pdf_unsupported', __( 'The PDF stream must have a direct supported length.', 'vaultweave' ) );
-			}
-			$length  = (int) $stream[1][0];
-			$offset  = $stream[0][1] + strlen( $stream[0][0] );
-			$content = substr( $object, $offset, $length );
-			if ( strlen( $content ) !== $length || ! preg_match( '/^\s*endstream\s*$/D', substr( $object, $offset + $length ) ) ) {
-				return new WP_Error( 'vwv_pdf_unsupported', __( 'The PDF content stream is incomplete.', 'vaultweave' ) );
-			}
-			if ( preg_match( '#/Filter\\b#', $object ) ) {
-				return new WP_Error( 'vwv_pdf_unsupported', __( 'Compressed PDF text requires another local extractor.', 'vaultweave' ) );
-			}
-			$text = self::vwv_pdf_text( $content );
-			if ( is_wp_error( $text ) ) {
-				return $text;
-			}
-			$pages[ count( $pages ) + 1 ] = $text;
+		$member = $members[0];
+		if ( ! is_string( $member['id'] ?? null ) || ! preg_match( '/^[a-f0-9]{24}$/D', $member['id'] ) || ! is_string( $member['sha256'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $member['sha256'] ) ) {
+			return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
 		}
 		return array(
-			'format' => 'pdf-classic-subset',
-			'pages'  => $pages,
+			'version'   => $version,
+			'member_id' => $member['id'],
+			'sha256'    => $member['sha256'],
 		);
 	}
 
 	/**
-	 * Extracts explicit literal PDF text operations without guessing encodings.
+	 * Creates an index bound to an immutable version, primary member and hash.
 	 *
-	 * @since 1.0.0
-	 * @param string $content Decoded content stream.
-	 * @return string|WP_Error Plain UTF-8 text or unsupported-syntax error.
-	 */
-	private static function vwv_pdf_text( $content ) {
-		if ( preg_match( '/(?<![<])<[0-9a-f\s]+>(?!>)/i', $content ) || preg_match( '/\\\\[0-7]{1,3}/', $content ) || preg_match( '/\\\\[\r\n]/', $content ) ) {
-			return new WP_Error( 'vwv_pdf_text', __( 'Hexadecimal, octal or continued PDF strings require another extractor.', 'vaultweave' ) );
-		}
-		$pattern = '/\((?:\\\\.|[^()\\\\])*\)\s*Tj|\[(?:\s*-?[0-9.]+\s*|\((?:\\\\.|[^()\\\\])*\))*\]\s*TJ/s';
-		preg_match_all( $pattern, $content, $operations );
-		$unparsed = preg_replace( $pattern, '', $content );
-		if ( preg_match( '/\b(?:Tj|TJ)\b|[\'"]/', $unparsed ) ) {
-			return new WP_Error( 'vwv_pdf_text', __( 'The PDF contains unsupported text operations.', 'vaultweave' ) );
-		}
-		$text = '';
-		foreach ( $operations[0] as $operation ) {
-			preg_match_all( '/\(((?:\\\\.|[^()\\\\])*)\)/s', $operation, $strings );
-			foreach ( $strings[1] as $string ) {
-				$string = strtr(
-					$string,
-					array(
-						'\n'   => "\n",
-						'\r'   => "\r",
-						'\t'   => "\t",
-						'\b'   => ' ',
-						'\f'   => ' ',
-						'\('   => '(',
-						'\)'   => ')',
-						'\\\\' => '\\',
-					)
-				);
-				if ( false !== strpos( $string, "\0" ) ) {
-					return new WP_Error( 'vwv_pdf_encoding', __( 'The PDF uses an unsupported font encoding.', 'vaultweave' ) );
-				}
-				$text .= mb_convert_encoding( $string, 'UTF-8', 'Windows-1252' );
-			}
-			$text .= "\n";
-		}
-		if ( ! $operations[0] && preg_match( '/\bBT\b/', $content ) ) {
-			return new WP_Error( 'vwv_pdf_text', __( 'The PDF text operators are unsupported.', 'vaultweave' ) );
-		}
-		return $text;
-	}
-
-	/**
-	 * Creates an index bound to an immutable version and byte hash.
+	 * Extraction and byte verification occur before the retryable pure record
+	 * callback. Failed extraction can replace only its exact starting index.
 	 *
 	 * @since 1.0.0
 	 * @param int $id File ID.
 	 * @param int $actor Optional. Current actor ID. Default zero.
-	 * @return array|WP_Error Saved index state or an extraction error.
+	 * @return array|WP_Error Saved index state or an extraction/transition error.
 	 */
 	public static function vwv_index( $id, $actor = 0 ) {
 		$record = self::vwv_authorize( $id, $actor );
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
-		$result = self::vwv_extract( $id, $actor );
-		if ( is_wp_error( $result ) ) {
-			VWV_Store::vwv_save_record(
-				$id,
-				array(
-					'index' => array(
-						'status'  => 'failed',
-						'error'   => $result->get_error_code(),
-						'updated' => time(),
-						'pages'   => array(),
-					),
-				)
-			);
+		$current_actor = get_current_user_id();
+		$source        = self::vwv_index_source( $record );
+		$had_index     = array_key_exists( 'index', $record );
+		$old_index     = $record['index'] ?? null;
+		$result        = self::vwv_extract( $id, $actor );
+		$failed        = is_wp_error( $result );
+		if ( $failed && is_wp_error( $source ) ) {
 			return $result;
 		}
-		$current = VWV_Vault::vwv_current( $id );
-		if ( is_wp_error( $current ) || $current['id'] !== $result['version'] || ! hash_equals( $current['sha256'], $result['sha256'] ) ) {
+		if ( $failed ) {
+			$index = array_merge(
+				$source,
+				array(
+					'status'  => 'failed',
+					'error'   => $result->get_error_code(),
+					'updated' => time(),
+					'pages'   => array(),
+				)
+			);
+		} else {
+			$source  = array(
+				'version'   => $result['version'],
+				'member_id' => $result['member_id'],
+				'sha256'    => $result['sha256'],
+			);
+			$current = VWV_File_Runtime::vwv_identity( $id );
+			if ( is_wp_error( $current ) || ( $current['version'] ?? null ) !== $source['version'] || ( $current['id'] ?? null ) !== $source['member_id'] || ! is_string( $current['sha256'] ?? null ) || ! hash_equals( $current['sha256'], $source['sha256'] ) ) {
+				return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
+			}
+			$verified = VWV_File_Services::vwv_verify_member( $id, $current['version'], $current['id'] );
+			if ( is_wp_error( $verified ) ) {
+				return $verified;
+			}
+			$index            = $result;
+			$index['status']  = 'ready';
+			$index['updated'] = time();
+		}
+		$authorized = self::vwv_authorize( $id, $current_actor );
+		if ( is_wp_error( $authorized ) ) {
+			return $authorized;
+		}
+		$manager = user_can( $current_actor, 'manage_vwv' );
+		$own     = user_can( $current_actor, 'manage_own_vwv' );
+		$saved   = VWV_Store::vwv_mutate_record(
+			$id,
+			static function ( $candidate ) use ( $id, $source, $index, $current_actor, $manager, $own, $failed, $had_index, $old_index ) {
+				if ( ( $candidate['id'] ?? null ) !== $id || ( ! $manager && ( ! $own || ( $candidate['owner'] ?? null ) !== $current_actor ) ) ) {
+					return new WP_Error( 'vwv_document_permission', __( 'You cannot manage this file.', 'vaultweave' ) );
+				}
+				$identity = self::vwv_index_source( $candidate );
+				if ( is_wp_error( $identity ) || $identity !== $source || ( $failed && ( array_key_exists( 'index', $candidate ) !== $had_index || ( $candidate['index'] ?? null ) !== $old_index ) ) ) {
+					return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
+				}
+				return array( 'index' => $index );
+			}
+		);
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+		$authorized = self::vwv_authorize( $id, $current_actor );
+		if ( is_wp_error( $authorized ) ) {
+			return $authorized;
+		}
+		if ( self::vwv_index_source( $authorized ) !== $source || ( $authorized['index'] ?? null ) !== $index ) {
 			return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
 		}
-		$result['status']  = 'ready';
-		$result['updated'] = time();
-		$saved             = VWV_Store::vwv_save_record( $id, array( 'index' => $result ) );
-		return is_wp_error( $saved ) ? $saved : $saved['index'];
+		return $failed ? $result : $index;
 	}
 
 	/**
@@ -624,9 +562,15 @@ final class VWV_Documents {
 				)
 			);
 		}
+		if ( is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_access' ) ) ) {
+			$prepared = VWV_Commerce_Runtime::vwv_prepare_access( array_values( array_unique( $ids ) ) );
+			if ( is_wp_error( $prepared ) ) {
+				return $prepared;
+			}
+		}
 		$hits = array();
 		foreach ( array_unique( $ids ) as $id ) {
-			if ( ! VWV_Policy::vwv_visible( $id, $current ) || true !== VWV_Policy::vwv_check( $id, $current, array( 'intent' => 'search' ) ) ) {
+			if ( ! VWV_Policy::vwv_visible( $id, $current ) || true !== VWV_Policy::vwv_check( $id, $current ) ) {
 				continue;
 			}
 			$record = VWV_Store::vwv_record( $id );
@@ -634,8 +578,8 @@ final class VWV_Documents {
 				continue;
 			}
 			$index    = $record['index'] ?? array();
-			$manifest = VWV_Vault::vwv_current( $id );
-			if ( ! is_array( $index ) || 'ready' !== ( $index['status'] ?? '' ) || is_wp_error( $manifest ) || ( $index['version'] ?? '' ) !== $manifest['id'] || ( $index['sha256'] ?? '' ) !== $manifest['sha256'] || ! is_array( $index['pages'] ?? null ) ) {
+			$manifest = VWV_File_Runtime::vwv_identity( $id );
+			if ( ! is_array( $index ) || 'ready' !== ( $index['status'] ?? '' ) || is_wp_error( $manifest ) || ( $index['version'] ?? '' ) !== ( $manifest['version'] ?? null ) || ( $index['member_id'] ?? '' ) !== $manifest['id'] || ( $index['sha256'] ?? '' ) !== $manifest['sha256'] || ! is_array( $index['pages'] ?? null ) ) {
 				continue;
 			}
 			foreach ( $index['pages'] as $page => $text ) {
@@ -791,15 +735,19 @@ final class VWV_Documents {
 	 * Saves a review date separately from publication and access expiry.
 	 *
 	 * @since 1.0.0
-	 * @param int   $id File ID.
-	 * @param array $review Date and reviewer ID; enabled defaults true.
-	 * @param int   $actor Optional. Current actor ID. Default zero.
+	 * @param int         $id File ID.
+	 * @param array       $review Date and reviewer ID; enabled defaults true.
+	 * @param int         $actor Optional. Current actor ID. Default zero.
+	 * @param string|null $expected_revision Optional. Current review UUID or empty for no assignment.
 	 * @return array|WP_Error Saved internal record or validation error.
 	 */
-	public static function vwv_save_review( $id, array $review, $actor = 0 ) {
+	public static function vwv_save_review( $id, array $review, $actor = 0, $expected_revision = null ) {
 		$record = self::vwv_authorize( $id, $actor );
 		if ( is_wp_error( $record ) ) {
 			return $record;
+		}
+		if ( null !== $expected_revision && ( ! is_string( $expected_revision ) || ( '' !== $expected_revision && ! preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D', $expected_revision ) ) || '' === wp_get_session_token() ) ) {
+			return new WP_Error( 'vwv_review_revision', __( 'Reload the current document review before saving.', 'vaultweave' ) );
 		}
 		$date     = $review['date'] ?? null;
 		$reviewer = $review['reviewer'] ?? $record['owner'];
@@ -807,14 +755,27 @@ final class VWV_Documents {
 		if ( array_diff( array_keys( $review ), array( 'date', 'reviewer', 'enabled' ) ) || ! self::vwv_valid_date( $date ) || ! is_int( $reviewer ) || $reviewer < 1 || ! get_userdata( $reviewer ) || ! is_bool( $enabled ) ) {
 			return new WP_Error( 'vwv_review_input', __( 'Choose a valid review date and existing reviewer.', 'vaultweave' ) );
 		}
-		$next = array(
+		$next    = array(
 			'date'     => $date,
 			'reviewer' => $reviewer,
 			'enabled'  => $enabled,
 			'revision' => wp_generate_uuid4(),
 			'queued'   => false,
 		);
-		return VWV_Store::vwv_save_record( $id, array( 'review' => $next ) );
+		$current = get_current_user_id();
+		$session = wp_get_session_token();
+		return VWV_Store::vwv_mutate_record(
+			$id,
+			static function ( $candidate ) use ( $next, $current, $session, $expected_revision ) {
+				if ( get_current_user_id() !== $current || ( ! current_user_can( 'manage_vwv' ) && ( ( $candidate['owner'] ?? null ) !== $current || ! current_user_can( 'manage_own_vwv' ) ) ) || ! get_userdata( $next['reviewer'] ) ) {
+					return new WP_Error( 'vwv_document_permission', __( 'You cannot manage this file.', 'vaultweave' ) );
+				}
+				if ( null !== $expected_revision && ( ( $candidate['review']['revision'] ?? '' ) !== $expected_revision || '' === $session || wp_get_session_token() !== $session ) ) {
+					return new WP_Error( 'vwv_review_changed', __( 'The document review changed. Reload it before saving.', 'vaultweave' ) );
+				}
+				return array( 'review' => $next );
+			}
+		);
 	}
 
 	/**
@@ -829,6 +790,9 @@ final class VWV_Documents {
 	 * @return array File ID to queued job ID/error code, with no paths or text.
 	 */
 	public static function vwv_due_reviews( array $ids = array(), $offset = 0 ) {
+		if ( ! ( current_user_can( 'manage_vwv' ) || wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) ) ) {
+			return array( 'error' => 'vwv_review_forbidden' );
+		}
 		if ( count( $ids ) > 100 || ! is_int( $offset ) || $offset < 0 ) {
 			return array();
 		}
@@ -851,29 +815,37 @@ final class VWV_Documents {
 				continue;
 			}
 			$record = VWV_Store::vwv_record( $id );
-			if ( is_wp_error( $record ) ) {
+			if ( is_wp_error( $record ) || 'protected' !== $record['status'] ) {
 				continue;
 			}
 			$review = $record['review'] ?? array();
-			if ( ! is_array( $review ) || true !== ( $review['enabled'] ?? false ) || true === ( $review['queued'] ?? false ) || ! self::vwv_valid_date( $review['date'] ?? null ) || $review['date'] > current_datetime()->format( 'Y-m-d' ) || ! isset( $review['revision'], $review['reviewer'] ) || ! is_string( $review['revision'] ) || ! is_int( $review['reviewer'] ) || ! get_userdata( $review['reviewer'] ) ) {
+			if ( ! is_array( $review ) || true !== ( $review['enabled'] ?? false ) || ! self::vwv_valid_date( $review['date'] ?? null ) || $review['date'] > current_datetime()->format( 'Y-m-d' ) || ! isset( $review['revision'], $review['reviewer'] ) || ! is_string( $review['revision'] ) || ! is_int( $review['reviewer'] ) || ! get_userdata( $review['reviewer'] ) ) {
 				continue;
 			}
-			$job = VWV_Store::vwv_job(
-				'document_review',
-				array(
-					'file'     => $id,
-					'reviewer' => $review['reviewer'],
-					'revision' => $review['revision'],
-				),
-				$id . ':' . $review['revision']
+			$payload = array(
+				'file'     => $id,
+				'reviewer' => $review['reviewer'],
+				'revision' => $review['revision'],
 			);
-			if ( is_wp_error( $job ) ) {
-				$results[ $id ] = $job->get_error_code();
+			$job     = VWV_Store::vwv_job( 'document_review', $payload, $id . ':' . $review['revision'] );
+			$status  = is_int( $job ) ? VWV_Jobs::vwv_status( $job, 'document_review', $payload ) : $job;
+			if ( is_wp_error( $status ) || ! is_int( $job ) || $job < 1 ) {
+				$results[ $id ] = is_wp_error( $status ) ? $status->get_error_code() : 'vwv_review_job';
 				continue;
 			}
-			$review['queued'] = true;
-			$saved            = VWV_Store::vwv_save_record( $id, array( 'review' => $review ) );
-			$results[ $id ]   = is_wp_error( $saved ) ? $saved->get_error_code() : $job;
+			$saved          = VWV_Store::vwv_mutate_record(
+				$id,
+				static function ( $candidate ) use ( $review, $job, $payload ) {
+					if ( 'protected' !== $candidate['status'] || ( $candidate['review'] ?? null ) !== $review || is_wp_error( VWV_Jobs::vwv_status( $job, 'document_review', $payload ) ) ) {
+						return new WP_Error( 'vwv_review_changed', __( 'The review assignment changed before its queue receipt was saved.', 'vaultweave' ) );
+					}
+					$next           = $review;
+					$next['queued'] = true;
+					$next['job']    = $job;
+					return array( 'review' => $next );
+				}
+			);
+			$results[ $id ] = is_wp_error( $saved ) ? $saved->get_error_code() : $job;
 		}
 		return $results;
 	}
@@ -891,7 +863,7 @@ final class VWV_Documents {
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
-		$manifest = VWV_Vault::vwv_current( $id );
+		$verified = VWV_File_Services::vwv_verify_member( $id );
 		$result   = array(
 			'status'   => 'unavailable',
 			'checked'  => time(),
@@ -899,34 +871,13 @@ final class VWV_Documents {
 			'actual'   => '',
 			'version'  => '',
 		);
-		if ( is_wp_error( $manifest ) ) {
-			$result['reason'] = $manifest->get_error_code();
+		if ( is_wp_error( $verified ) ) {
+			$result['reason'] = $verified->get_error_code();
 		} else {
-			$result['expected'] = $manifest['sha256'];
-			$result['version']  = $manifest['id'];
-			try {
-				$file    = new SplFileObject( $manifest['absolute_path'], 'rb' );
-				$context = hash_init( 'sha256' );
-				$size    = $file->getSize();
-				$read    = 0;
-				while ( ! $file->eof() ) {
-					$chunk = $file->fread( 65536 );
-					if ( false === $chunk || ( '' === $chunk && ! $file->eof() ) || strlen( $chunk ) > $size - $read ) {
-						$result['reason'] = 'vwv_integrity_read';
-						break;
-					}
-					$read += strlen( $chunk );
-					hash_update( $context, $chunk );
-				}
-				if ( $read !== $size || isset( $result['reason'] ) ) {
-					$result['reason'] = 'vwv_integrity_read';
-				} else {
-					$result['actual'] = hash_final( $context );
-					$result['status'] = hash_equals( $result['expected'], $result['actual'] ) ? 'verified' : 'changed';
-				}
-			} catch ( RuntimeException $error ) {
-				$result['reason'] = 'vwv_integrity_read';
-			}
+			$result['expected'] = $verified['sha256'];
+			$result['actual']   = $verified['sha256'];
+			$result['version']  = $verified['version'];
+			$result['status']   = 'verified';
 		}
 		$saved = VWV_Store::vwv_save_record( $id, array( 'integrity' => $result ) );
 		return is_wp_error( $saved ) ? $saved : $result;
@@ -1024,5 +975,110 @@ final class VWV_Documents {
 			);
 		}
 		return $results;
+	}
+	/**
+	 * Extracts original supported formats within the verified reader lifetime.
+	 *
+	 * @since 1.0.0
+	 * @param array $manifest Internal verified plaintext manifest.
+	 * @return array|WP_Error Actual extracted text or supported-format failure.
+	 */
+	private static function vwv_extract_manifest( array $manifest ) {
+		$extension = strtolower( pathinfo( $manifest['name'], PATHINFO_EXTENSION ) );
+		if ( in_array( $extension, array( 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp' ), true ) ) {
+			$verified = self::vwv_read( $manifest );
+			if ( is_wp_error( $verified ) ) {
+				return $verified;
+			}
+			$result   = self::vwv_office( $manifest, $extension );
+			$verified = self::vwv_read( $manifest );
+			if ( is_wp_error( $verified ) ) {
+				return $verified;
+			}
+		} else {
+			$bytes = self::vwv_read( $manifest );
+			if ( is_wp_error( $bytes ) ) {
+				return $bytes;
+			}
+			if ( 'pdf' === $extension ) {
+				$result = self::vwv_pdf( $bytes );
+			} elseif ( in_array( $extension, array( 'txt', 'csv', 'md' ), true ) && 1 === preg_match( '//u', $bytes ) && false === strpos( $bytes, "\0" ) ) {
+				$result = array(
+					'format' => $extension,
+					'pages'  => array( 1 => $bytes ),
+				);
+			} else {
+				return new WP_Error( 'vwv_extract_unsupported', __( 'This file is not a supported UTF-8 text or local document format.', 'vaultweave' ) );
+			}
+		}
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$total = 0;
+		foreach ( $result['pages'] as $page => $text ) {
+			if ( 1 !== preg_match( '//u', $text ) ) {
+				return new WP_Error( 'vwv_extract_encoding', __( 'The document text encoding is unsupported.', 'vaultweave' ) );
+			}
+			$text   = preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F]/u', ' ', $text );
+			$total += strlen( $text );
+			if ( $total > self::VWV_MAX_TEXT ) {
+				return new WP_Error( 'vwv_extract_limit', __( 'The extracted document exceeds the 2 MiB text limit.', 'vaultweave' ) );
+			}
+			$result['pages'][ $page ] = trim( $text );
+		}
+		if ( ! trim( implode( '', $result['pages'] ) ) ) {
+			return new WP_Error( 'vwv_extract_no_text', __( 'No readable text was extracted; scanned documents require OCR.', 'vaultweave' ) );
+		}
+		$result['location_kind'] = 'pdf' === $extension ? 'pdf_page' : 'document_part';
+		$result['version']       = $manifest['version'];
+		$result['member_id']     = $manifest['id'];
+		$result['sha256']        = $manifest['sha256'];
+		return $result;
+	}
+
+	/**
+	 * Resolves actual current due owner/reviewer recipients without granting bytes.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Actual native file ID.
+	 * @param string $revision Exact persisted review revision.
+	 * @return array|WP_Error Current safe recipients, quiet stale revision or failure.
+	 */
+	public static function vwv_review_payload( int $file, string $revision ) {
+		if ( ! current_user_can( 'manage_vwv' ) && ! wp_doing_cron() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+			return new WP_Error( 'vwv_review_permission', __( 'You cannot execute document review reminders.', 'vaultweave' ) );
+		}
+		$record = VWV_Store::vwv_record( $file );
+		if ( is_wp_error( $record ) ) {
+			return array( 'quiet' => true );
+		}
+		$review = $record['review'] ?? null;
+		if ( 'protected' !== $record['status'] || ! is_array( $review ) || ( $review['revision'] ?? null ) !== $revision || true !== ( $review['enabled'] ?? null ) || ! self::vwv_valid_date( $review['date'] ?? null ) || $review['date'] > current_datetime()->format( 'Y-m-d' ) || ! is_int( $review['reviewer'] ?? null ) || $review['reviewer'] < 1 ) {
+			return array( 'quiet' => true );
+		}
+		$recipients = array();
+		$emails     = array();
+		foreach ( array_unique( array( $record['owner'], $review['reviewer'] ) ) as $user ) {
+			$account = get_userdata( $user );
+			if ( ! $account || ! is_email( $account->user_email ) || isset( $emails[ strtolower( $account->user_email ) ] ) ) {
+				continue;
+			}
+			$public                                       = VWV_Policy::vwv_public_record( $file, $user );
+			$recipients[]                                 = array(
+				'user'      => $user,
+				'recipient' => $account->user_email,
+				'title'     => is_wp_error( $public ) ? '' : $public['title'],
+				'url'       => is_wp_error( $public ) ? '' : VWV_Delivery::vwv_url( $file ),
+			);
+			$emails[ strtolower( $account->user_email ) ] = true;
+		}
+		return array(
+			'quiet'      => ! $recipients,
+			'file'       => $file,
+			'revision'   => $revision,
+			'date'       => $review['date'],
+			'binding'    => hash( 'sha256', maybe_serialize( array( $record['owner'], $review['reviewer'], $revision, $review['date'], $review['enabled'] ) ) ),
+			'recipients' => $recipients,
+		);
 	}
 }

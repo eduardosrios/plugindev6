@@ -448,6 +448,17 @@ final class VWV_Templates {
 		$fragment = $document->createDocumentFragment();
 		foreach ( $parts as $part ) {
 			if ( '{{download.button}}' === $part ) {
+				if ( 'package' === ( $button['action'] ?? '' ) ) {
+					$control = $document->createElement( 'button' );
+					$control->setAttribute( 'type', 'button' );
+					$control->setAttribute( 'class', 'vwv-template-button' );
+					$control->setAttribute( 'data-vwv-package-all', '' );
+					$control->setAttribute( 'disabled', '' );
+					$control->setAttribute( 'style', 'display:inline-block;padding:10px 16px;border-radius:3px;background-color:' . $button['background'] . ';color:' . $button['foreground'] . ';' );
+					$control->appendChild( $document->createTextNode( $button['label'] ) );
+					$fragment->appendChild( $control );
+					continue;
+				}
 				if ( '' === $button['url'] ) {
 					$fragment->appendChild( $document->createTextNode( __( 'Download unavailable.', 'vaultweave' ) ) );
 					continue;
@@ -500,6 +511,12 @@ final class VWV_Templates {
 		} else {
 			return self::vwv_error();
 		}
+		if ( get_current_user_id() === $user ) {
+			$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array( $file ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
+			if ( is_wp_error( $prepared ) ) {
+				return $prepared;
+			}
+		}
 		$dto = VWV_Policy::vwv_public_record( $file, $user );
 		if ( is_wp_error( $dto ) ) {
 			return self::vwv_error( 'forbidden' );
@@ -512,15 +529,26 @@ final class VWV_Templates {
 		if ( is_wp_error( $resolved ) ) {
 			return $resolved;
 		}
-		if ( ! is_array( $resolved ) || array_diff( array_keys( $resolved ), array( 'context', 'url', 'recipient_name', 'message' ) ) || ( array_key_exists( 'context', $resolved ) && ! is_array( $resolved['context'] ) ) ) {
+		if ( ! is_array( $resolved ) || array_diff( array_keys( $resolved ), array( 'context', 'url', 'recipient_name', 'message', 'action' ) ) || ( array_key_exists( 'context', $resolved ) && ! is_array( $resolved['context'] ) ) ) {
 			return self::vwv_error( 'context' );
+		}
+		$package_record = null;
+		if ( array_key_exists( 'action', $resolved ) ) {
+			if ( 'package' !== $resolved['action'] || 'package' !== $definition['kind'] || get_current_user_id() !== $user || ! is_callable( array( 'VWV_Packages', 'vwv_validate' ) ) || ! is_callable( array( 'VWV_Store', 'vwv_record' ) ) ) {
+				return self::vwv_error( 'context' );
+			}
+			$package_record = VWV_Store::vwv_record( $file );
+			$package        = is_array( $package_record ) ? ( $package_record['integration']['package'] ?? null ) : null;
+			if ( ! is_array( $package ) || 'protected' !== ( $package_record['status'] ?? '' ) || is_wp_error( VWV_Packages::vwv_validate( $package ) ) ) {
+				return self::vwv_error( 'context' );
+			}
 		}
 		foreach ( array( 'url', 'recipient_name', 'message' ) as $key ) {
 			if ( array_key_exists( $key, $resolved ) && ( ! is_string( $resolved[ $key ] ) || strlen( $resolved[ $key ] ) > 8192 || wp_check_invalid_utf8( $resolved[ $key ], true ) !== $resolved[ $key ] ) ) {
 				return self::vwv_error( 'context' );
 			}
 		}
-		$url    = true === VWV_Policy::vwv_check( $file, $user, $resolved['context'] ?? array() ) ? self::vwv_url( $resolved['url'] ?? $dto['url'], $file ) : '';
+		$url    = null === $package_record && true === VWV_Policy::vwv_check( $file, $user, $resolved['context'] ?? array() ) ? self::vwv_url( $resolved['url'] ?? $dto['url'], $file ) : '';
 		$values = array(
 			'file.title'       => $dto['title'],
 			'file.description' => wp_strip_all_tags( $dto['description'] ),
@@ -537,6 +565,7 @@ final class VWV_Templates {
 		$xpath                   = new DOMXPath( $document );
 		$nodes                   = iterator_to_array( $xpath->query( './/text()', $root ) );
 		$button                  = array(
+			'action'     => null !== $package_record ? 'package' : '',
 			'url'        => $url,
 			'label'      => $definition['button_label'],
 			'background' => $definition['button_color'],
@@ -545,7 +574,38 @@ final class VWV_Templates {
 		foreach ( $nodes as $node ) {
 			self::vwv_expand( $document, $node, $values, $button );
 		}
+		if ( null !== $package_record && ( get_current_user_id() !== $user || VWV_Store::vwv_record( $file ) !== $package_record ) ) {
+			return self::vwv_error( 'context' );
+		}
 		return '<section class="vwv-template vwv-template-' . esc_attr( $definition['kind'] ) . '" style="border-top:3px solid ' . esc_attr( $definition['accent'] ) . ';padding:16px;background-color:#FFFFFF;color:#17243B;font-family:system-ui,sans-serif;">' . self::vwv_html( $document, $root ) . '</section>';
+	}
+
+	/**
+	 * Returns the exact safe renderer output for local KSES composition.
+	 *
+	 * @since 1.0.0
+	 * @return array Supported tags and generated attributes without event handlers.
+	 */
+	public static function vwv_allowed_html() {
+		$allowed = array();
+		foreach ( array( 'div', 'section', 'span', 'p', 'h2', 'h3', 'h4', 'strong', 'em', 'ul', 'ol', 'li', 'br', 'blockquote', 'hr' ) as $tag ) {
+			$allowed[ $tag ] = array( 'class' => true );
+		}
+		$allowed['section']['style'] = true;
+		$allowed['a']                = array(
+			'class' => true,
+			'href'  => true,
+			'style' => true,
+			'rel'   => true,
+		);
+		$allowed['button']           = array(
+			'type'                 => true,
+			'class'                => true,
+			'style'                => true,
+			'data-vwv-package-all' => true,
+			'disabled'             => true,
+		);
+		return $allowed;
 	}
 
 	/**

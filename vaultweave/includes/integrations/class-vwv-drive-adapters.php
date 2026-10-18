@@ -53,7 +53,7 @@ final class VWV_Drive_Adapters {
 			return self::vwv_webhook( $provider, $input, $config );
 		}
 		$operations = match ( $provider ) {
-			'drive' => array( 'list', 'metadata', 'get', 'upload_start', 'upload_part', 'upload_status', 'delete', 'changes_start', 'changes', 'watch', 'watch_stop' ),
+			'drive' => array( 'list', 'metadata', 'get', 'put', 'upload_start', 'upload_part', 'upload_status', 'delete', 'changes_start', 'changes', 'watch', 'watch_stop' ),
 			'dropbox' => array( 'list', 'metadata', 'get', 'put', 'upload_start', 'upload_part', 'upload_finish', 'delete', 'changes' ),
 			'onedrive' => array( 'list', 'metadata', 'get', 'put', 'upload_start', 'upload_part', 'upload_status', 'upload_abort', 'delete', 'changes', 'watch', 'watch_renew', 'watch_stop' ),
 			'box' => array( 'list', 'metadata', 'get' ),
@@ -564,6 +564,31 @@ final class VWV_Drive_Adapters {
 				return self::vwv_error( 'input' );
 			}
 			return self::vwv_json( 'drive', 'PATCH', $base . 'files/' . rawurlencode( $id ) . '?supportsAllDrives=true', array( 'trashed' => true ), $config, array( 'if-match' => $input['expected_etag'] ) );
+		}
+		if ( 'put' === $operation ) {
+			$replace = 'application/vnd.google-apps.folder' !== ( $item['mimeType'] ?? '' );
+			$name    = $input['name'] ?? null;
+			$mime    = $input['mime'] ?? null;
+			if ( '' !== ( $input['body'] ?? null ) || ! self::vwv_filename( $name ) || ! is_string( $mime ) || ! preg_match( '~^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$~D', $mime ) || ( $replace && ( 'bidirectional' !== $config['mode'] || str_starts_with( $item['mimeType'] ?? '', 'application/vnd.google-apps.' ) || ! self::vwv_text( $input['expected_etag'] ?? null, 1024 ) || '' === $input['expected_etag'] ) ) ) {
+				return self::vwv_error( 'input' );
+			}
+			$metadata = array(
+				'name'     => $name,
+				'mimeType' => $mime,
+			);
+			if ( ! $replace ) {
+				$metadata['parents'] = array( $id );
+			}
+			$boundary = 'vwv-' . bin2hex( random_bytes( 16 ) );
+			$body     = '--' . $boundary . "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" . wp_json_encode( $metadata ) . "\r\n--" . $boundary . "\r\nContent-Type: " . $mime . "\r\n\r\n\r\n--" . $boundary . "--\r\n";
+			$headers  = array(
+				'content-type'   => 'multipart/related; boundary=' . $boundary,
+				'content-length' => (string) strlen( $body ),
+			);
+			if ( $replace ) {
+				$headers['if-match'] = $input['expected_etag'];
+			}
+			return self::vwv_http( 'drive', $replace ? 'PATCH' : 'POST', 'https://www.googleapis.com/upload/drive/v3/files' . ( $replace ? '/' . rawurlencode( $id ) : '' ) . '?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size', $headers, $body, $config );
 		}
 		if ( 'upload_start' === $operation ) {
 			$name    = $input['name'] ?? null;

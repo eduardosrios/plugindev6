@@ -9,6 +9,7 @@
     var priorOverflow = '';
     var modal;
     var dialog;
+    var modalLabels;
 
     if (!root || root.getAttribute('data-vwv-ready') === '1') {
         return;
@@ -16,6 +17,7 @@
     root.setAttribute('data-vwv-ready', '1');
     modal = root.querySelector('[data-vwv-modal]');
     dialog = modal ? modal.querySelector('[role="dialog"]') : null;
+    modalLabels = modal ? {title: modal.querySelector('#vwv-modal-title').textContent, confirm: modal.querySelector('[data-vwv-modal-confirm]').textContent} : null;
 
     Array.prototype.forEach.call(root.querySelectorAll('.vwv-switch input'), function (input) {
         input.addEventListener('change', function () {
@@ -38,6 +40,9 @@
     }
 
     function openModal(form, button) {
+        var action = form.querySelector('[name="action"]');
+        var operation = form.querySelector('[name="vwv_operation"]');
+        var demoRemove = action && operation && action.value === 'vwv_demos' && operation.value === 'remove';
         if (!modal || !dialog) {
             return false;
         }
@@ -45,6 +50,8 @@
         pendingButton = button;
         priorFocus = document.activeElement;
         priorOverflow = document.body.style.overflow;
+        modal.querySelector('#vwv-modal-title').textContent = demoRemove ? button.textContent : modalLabels.title;
+        modal.querySelector('[data-vwv-modal-confirm]').textContent = demoRemove ? button.textContent : modalLabels.confirm;
         modal.querySelector('[data-vwv-modal-message]').textContent = button.getAttribute('data-vwv-confirm');
         modal.querySelector('[data-vwv-modal-result]').hidden = true;
         modal.hidden = false;
@@ -169,10 +176,44 @@
                 activate(next, true);
             });
         });
-        activate(0, false);
+        function reveal(control, focus) {
+            var panel = control.closest('[data-vwv-panel]');
+            var index = Array.prototype.indexOf.call(panels, panel);
+            if (index !== -1) {
+                activate(index, false);
+                if (focus) { control.focus(); }
+            }
+        }
+        var invalidControl = null;
+        group.addEventListener('invalid', function (event) {
+            if (!invalidControl) {
+                invalidControl = event.target;
+                reveal(invalidControl, false);
+                window.setTimeout(function () { invalidControl = null; }, 0);
+            }
+        }, true);
+        var category = group.getAttribute('data-vwv-error-category');
+        var initial = 0;
+        Array.prototype.forEach.call(tabs, function (tab, index) {
+            if (tab.getAttribute('data-vwv-tab') === category) { initial = index; }
+        });
+        activate(initial, false);
+        var fieldName = group.getAttribute('data-vwv-error-field');
+        if (category && fieldName) {
+            Array.prototype.some.call(group.querySelectorAll('[name]'), function (control) {
+                if (control.name === fieldName && control.type !== 'hidden') {
+                    reveal(control, true);
+                    return true;
+                }
+                return false;
+            });
+        }
     });
 
     Array.prototype.forEach.call(root.querySelectorAll('.vwv-form'), function (form) {
+        if (!form.querySelector('[name="vwv_operation"]')) {
+            return;
+        }
         form.addEventListener('submit', function (event) {
             var button = event.submitter || form.querySelector('[type="submit"]');
             var status = form.querySelector('.vwv-form-status');

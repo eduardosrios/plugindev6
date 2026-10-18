@@ -1,0 +1,45 @@
+.vwv-gates .vwv-gate-form {
+	margin: 0 0 24px;
+	padding: 16px;
+	border: 1px solid #dcdcde;
+	border-radius: 4px;
+	background: #fff;
+	color: #1d2327;
+}
+
+.vwv-gates .vwv-gate-fields {
+	display: grid;
+	grid-template-columns: minmax(180px, 1fr) minmax(220px, 2fr);
+	gap: 12px 20px;
+	align-items: center;
+}
+
+.vwv-gates .vwv-gate-fields input:not([type="checkbox"]),
+.vwv-gates .vwv-gate-fields select {
+	width: 100%;
+	max-width: 540px;
+}
+
+.vwv-gates .vwv-gate-choices {
+	max-height: 260px;
+	overflow: auto;
+	margin: 12px 0;
+	padding: 8px;
+	border: 1px solid #dcdcde;
+}
+
+.vwv-gates .vwv-gate-choices label {
+	display: block;
+	padding: 5px;
+}
+
+.vwv-gates .vwv-gate-status {
+	color: #8a2424;
+	background-color: #fff;
+}
+
+@media (max-width: 782px) {
+	.vwv-gates .vwv-gate-form .vwv-gate-fields {
+		grid-template-columns: 1fr;
+	}
+}

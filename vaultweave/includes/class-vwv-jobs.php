@@ -51,6 +51,27 @@ final class VWV_Jobs {
 	}
 
 	/**
+	 * Verifies the exact current worker, immutable input and live effect claim.
+	 *
+	 * @since 1.0.0
+	 * @param string $type Exact trusted handler type.
+	 * @param int    $id Canonical job ID.
+	 * @param array  $payload Exact immutable operation input.
+	 * @return bool Whether this request still owns that precise operation.
+	 */
+	public static function vwv_is_executing_identity( $type, $id, array $payload ) {
+		if ( ! is_string( $type ) || ! is_int( $id ) || $id < 1 || ! self::$vwv_executing ) {
+			return false;
+		}
+		$active = end( self::$vwv_executing );
+		if ( $active['id'] !== $id || $active['type'] !== $type || ! self::vwv_is_executing( $type ) ) {
+			return false;
+		}
+		$job = self::vwv_read( $id );
+		return ! is_wp_error( $job ) && $job['type'] === $type && $job['payload'] === $payload && ( $job['claim'] ?? '' ) === $active['claim'] && 'running' === $job['status'] && 'effect' === ( $job['phase'] ?? '' ) && ( $job['lease'] ?? 0 ) > time();
+	}
+
+	/**
 	 * Attaches owned recurring execution without changing existing schedules.
 	 *
 	 * @since 1.0.0
@@ -289,18 +310,19 @@ final class VWV_Jobs {
 	 * Retries a reviewed failure without changing its identity or immutable input.
 	 *
 	 * @since 1.0.0
-	 * @param int  $id Canonical job ID.
-	 * @param bool $acknowledged Explicit acknowledgement of possible prior effects.
+	 * @param int    $id Canonical job ID.
+	 * @param bool   $acknowledged Explicit acknowledgement of possible prior effects.
+	 * @param string $expected_status Optional exact error or blocked status. Empty preserves legacy retries.
 	 * @return array|WP_Error Safe retry status.
 	 */
-	public static function vwv_retry( $id, $acknowledged = false ) {
-		if ( ! current_user_can( 'manage_vwv' ) || true !== $acknowledged ) {
+	public static function vwv_retry( $id, $acknowledged = false, $expected_status = '' ) {
+		if ( ! current_user_can( 'manage_vwv' ) || true !== $acknowledged || ! is_string( $expected_status ) || ! in_array( $expected_status, array( '', 'error', 'blocked' ), true ) ) {
 			return new WP_Error( 'vwv_job_retry', __( 'An administrator must verify the previous result before retrying.', 'vaultweave' ) );
 		}
 		$result = self::vwv_change(
 			$id,
-			static function ( $candidate ) {
-				if ( ! in_array( $candidate['status'], array( 'error', 'uncertain', 'blocked' ), true ) ) {
+			static function ( $candidate ) use ( $expected_status ) {
+				if ( ( '' !== $expected_status && ( $candidate['status'] !== $expected_status || '' !== ( $candidate['claim'] ?? null ) ) ) || ! in_array( $candidate['status'], array( 'error', 'uncertain', 'blocked' ), true ) ) {
 					return new WP_Error( 'vwv_job_retry_state', __( 'This operation is not awaiting a retry.', 'vaultweave' ) );
 				}
 				$candidate['status']  = 'pending';

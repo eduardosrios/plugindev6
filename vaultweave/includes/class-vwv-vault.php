@@ -142,16 +142,68 @@ final class VWV_Vault {
 	 * @since 1.0.0
 	 * @param string $source Existing upload file.
 	 * @param array  $record_data Owner, title, attachment and policy input.
+	 * @param bool   $pending_review Whether verified bytes await manager approval instead of delivery.
 	 * @return int|WP_Error
 	 */
-	public static function vwv_import( $source, array $record_data ) {
+	public static function vwv_import( $source, array $record_data, $pending_review = false ) {
+		return self::vwv_import_execute( $source, $record_data, $pending_review );
+	}
+
+	/**
+	 * Publishes a genuinely authorized private request into owner-only review.
+	 *
+	 * Ordinary import authority remains unchanged. The opaque proof is issued
+	 * only by the current trusted request callback and cannot arrive in a URL.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Exact reserved private source.
+	 * @param string $proof Current request-local one-use authorization.
+	 * @return int|WP_Error Actual pending-review file, never a plan.
+	 */
+	public static function vwv_import_request( $source, $proof ) {
+		if ( ! is_callable( array( 'VWV_Access_Runtime', 'vwv_import_context' ) ) ) {
+			return new WP_Error( 'vwv_request_service', __( 'The trusted private request service is unavailable.', 'vaultweave' ) );
+		}
+		$operation = VWV_Access_Runtime::vwv_import_context( $proof, $source );
+		return is_wp_error( $operation ) ? $operation : self::vwv_import_execute( $source, $operation['record'], true, $operation );
+	}
+
+	/**
+	 * Shares native immutable copying and publication across authorized callers.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Authorized native source.
+	 * @param array  $record_data Native owner and ordinary metadata.
+	 * @param bool   $pending_review Exact publication choice.
+	 * @param array  $operation Optional validated private request operation.
+	 * @param array  $form_operation Optional genuine scoped native form operation.
+	 * @return int|WP_Error Actual native file.
+	 */
+	private static function vwv_import_execute( $source, array $record_data, $pending_review, array $operation = array(), array $form_operation = array() ) {
+		if ( ! is_bool( $pending_review ) ) {
+			return new WP_Error( 'vwv_pending_type', __( 'Choose a valid private publication mode.', 'vaultweave' ) );
+		}
+		if ( $form_operation && ( $operation || $pending_review || is_wp_error( self::vwv_form_current( $form_operation ) ) ) ) {
+			return self::vwv_form_error( 'operation' );
+		}
+		$demo_proof = array_key_exists( 'demo_proof', $record_data ) ? $record_data['demo_proof'] : '';
+		$demo       = '' !== $demo_proof && class_exists( 'VWV_Demos' ) ? VWV_Demos::vwv_operation_current( $demo_proof, 'document' ) : array();
+		if ( ! is_string( $demo_proof ) || ( '' !== $demo_proof && ( ! $demo || is_wp_error( $demo ) || $operation || $form_operation || $pending_review || $source !== $demo['source'] || ( $record_data['owner'] ?? null ) !== $demo['owner'] || ( $record_data['title'] ?? null ) !== $demo['title'] || ( $record_data['description'] ?? null ) !== $demo['description'] || ( $record_data['policy'] ?? null ) !== VWV_Policy::vwv_defaults() || ! empty( $record_data['attachment_id'] ) ) ) ) {
+			return new WP_Error( 'vwv_demo_operation', __( 'The private example operation is no longer authorized.', 'vaultweave' ) );
+		}
 		$actor = get_current_user_id();
 		$owner = absint( $record_data['owner'] ?? $actor );
-		if ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'upload_vwv' ) || $owner !== $actor ) ) {
+		if ( ! $operation && ! $form_operation && ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'upload_vwv' ) || $owner !== $actor ) ) {
 			return new WP_Error( 'vwv_forbidden', __( 'You cannot protect this file.', 'vaultweave' ) );
 		}
+		if ( $operation && is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) ) {
+			return new WP_Error( 'vwv_request_publication', __( 'The private request publication is no longer authorized.', 'vaultweave' ) );
+		}
 		$uploads     = wp_get_upload_dir();
-		$source_root = self::vwv_contained( $source, $uploads['basedir'] ) ? $uploads['basedir'] : self::vwv_root() . '/incoming';
+		$source_root = $form_operation ? $form_operation['source']['root'] : ( self::vwv_contained( $source, $uploads['basedir'] ) ? $uploads['basedir'] : self::vwv_root() . '/incoming' );
+		if ( $form_operation && ( $owner !== $form_operation['mapping']['upload_owner'] || $source !== $form_operation['source']['original'] || ! self::vwv_contained( $source, $source_root ) || filesize( $source ) !== $form_operation['source']['size'] || hash_file( 'sha256', $source ) !== $form_operation['source']['sha256'] ) ) {
+			return self::vwv_form_error( 'source' );
+		}
 		if ( ! get_userdata( $owner ) || ! self::vwv_contained( $source, $source_root ) ) {
 			return new WP_Error( 'vwv_source', __( 'Choose an existing file inside the permitted upload directory.', 'vaultweave' ) );
 		}
@@ -188,10 +240,16 @@ final class VWV_Vault {
 		}
 		$sources    = array_values( array_unique( $sources ) );
 		$filesystem = self::vwv_filesystem();
-		$version    = bin2hex( random_bytes( 12 ) );
-		$directory  = self::vwv_root() . '/' . $version;
+		if ( $form_operation && is_wp_error( $filesystem ) ) {
+			return $filesystem;
+		}
+		$version   = bin2hex( random_bytes( 12 ) );
+		$directory = self::vwv_root() . '/' . $version;
 		if ( ! $filesystem->mkdir( $directory, FS_CHMOD_DIR ) ) {
 			return new WP_Error( 'vwv_version_directory', __( 'A private file generation could not be created.', 'vaultweave' ) );
+		}
+		if ( $form_operation && count( $sources ) > 1000 ) {
+			return self::vwv_form_error( 'capacity' );
 		}
 		$members = array();
 		foreach ( $sources as $original ) {
@@ -216,11 +274,18 @@ final class VWV_Vault {
 				'original' => $original,
 			);
 		}
+		if ( $operation && ( is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) || count( $members ) !== 1 || $members[0]['sha256'] !== $operation['receipt']['source']['sha256'] || $members[0]['size'] !== $operation['receipt']['source']['size'] ) ) {
+			return new WP_Error( 'vwv_request_publication', __( 'The private request source or authorization changed. Recovery bytes remain private.', 'vaultweave' ) );
+		}
+		if ( $form_operation && ( is_wp_error( self::vwv_form_current( $form_operation ) ) || is_wp_error( VWV_Source_Runtime::vwv_form_fence_evidence( $form_operation['proof'] ) ) || ! isset( $members[0] ) || $members[0]['sha256'] !== $form_operation['source']['sha256'] || $members[0]['size'] !== $form_operation['source']['size'] ) ) {
+			return self::vwv_form_error( 'source' );
+		}
 		$id = wp_insert_post(
 			wp_slash(
 				array(
 					'post_type'    => 'vwv_file',
 					'post_status'  => 'private',
+					'post_name'    => $demo ? $demo['locator'] : ( $form_operation ? 'vwv-form-' . $form_operation['item']['operation'] : ( $operation ? $operation['receipt']['publication'] : '' ) ),
 					'post_author'  => $owner,
 					'post_title'   => sanitize_text_field( $record_data['title'] ?? wp_basename( $source ) ),
 					'post_content' => wp_kses_post( $record_data['description'] ?? '' ),
@@ -230,6 +295,10 @@ final class VWV_Vault {
 		);
 		if ( is_wp_error( $id ) ) {
 			return $id;
+		}
+		$form_post = $form_operation ? get_post( $id ) : null;
+		if ( $form_operation && ( ! $form_post || 'vwv-form-' . $form_operation['item']['operation'] !== $form_post->post_name || is_wp_error( self::vwv_form_current( $form_operation ) ) ) ) {
+			return self::vwv_form_error( 'uncertain' );
 		}
 		$record = array(
 			'schema'        => 1,
@@ -246,20 +315,122 @@ final class VWV_Vault {
 			),
 			'fields'        => array(),
 		);
+		if ( $demo ) {
+			$record['integration']['demo'] = $demo['marker'];
+		}
+		if ( $operation ) {
+			$record['integration']['access'] = array(
+				'request'         => $operation['context']['request'],
+				'operation'       => $operation['context']['operation'],
+				'fingerprint'     => $operation['receipt']['fingerprint'],
+				'source_sha256'   => $operation['receipt']['source']['sha256'],
+				'source_size'     => $operation['receipt']['source']['size'],
+				'source_original' => $source,
+			);
+		}
+		if ( $form_operation ) {
+			$record['integration']['forms'] = array(
+				'schema'          => 1,
+				'receipt'         => $form_operation['receipt']['id'],
+				'effect'          => $form_operation['receipt']['effect']['id'],
+				'item'            => $form_operation['item']['item'],
+				'operation'       => $form_operation['item']['operation'],
+				'revision'        => $form_operation['receipt']['revision'],
+				'fingerprint'     => $form_operation['receipt']['effect']['fingerprint'],
+				'source_sha256'   => $form_operation['source']['sha256'],
+				'source_size'     => $form_operation['source']['size'],
+				'source_original' => $source,
+				'manifest'        => hash( 'sha256', wp_json_encode( $record['versions'][ $version ] ) ),
+			);
+		}
 		if ( ! add_post_meta( $id, '_vwv_record', wp_slash( $record ), true ) ) {
 			return new WP_Error( 'vwv_manifest', __( 'The private manifest could not be saved. Originals were retained.', 'vaultweave' ) );
 		}
-		$policy = VWV_Policy::vwv_update( $id, $record_data['policy'] ?? array(), $actor );
+		if ( $form_operation ) {
+			$policy = VWV_Admission::vwv_change(
+				static function ( $state ) use ( $id, $form_operation ) {
+					if ( is_wp_error( self::vwv_form_current( $form_operation, $state ) ) || array_key_exists( $id, $state['policies'] ) ) {
+						return self::vwv_form_error( 'policy' );
+					}
+					$state['policies'][ $id ] = VWV_Policy::vwv_defaults();
+					return $state;
+				}
+			);
+		} elseif ( $operation ) {
+			$policy = VWV_Admission::vwv_change(
+				static function ( $state ) use ( $id, $operation ) {
+					if ( is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) || array_key_exists( $id, $state['policies'] ) ) {
+						return new WP_Error( 'vwv_request_policy', __( 'The private request policy could not be initialized safely.', 'vaultweave' ) );
+					}
+					$state['policies'][ $id ] = VWV_Policy::vwv_defaults();
+					return $state;
+				}
+			);
+		} else {
+			$policy = VWV_Policy::vwv_update( $id, $record_data['policy'] ?? array(), $actor );
+		}
 		if ( is_wp_error( $policy ) ) {
 			return $policy;
 		}
 		foreach ( $members as $member ) {
+			if ( $operation && ( is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) || filesize( $member['original'] ) !== $member['size'] || ! hash_equals( $member['sha256'], (string) hash_file( 'sha256', $member['original'] ) ) ) ) {
+				return new WP_Error( 'vwv_request_source_changed', __( 'The private request source changed before publication. Recovery bytes remain private.', 'vaultweave' ) );
+			}
+			if ( $form_operation && ( is_wp_error( self::vwv_form_current( $form_operation ) ) || is_wp_error( VWV_Source_Runtime::vwv_form_fence_evidence( $form_operation['proof'] ) ) || ! self::vwv_contained( $member['original'], $source_root ) || filesize( $member['original'] ) !== $member['size'] || hash_file( 'sha256', $member['original'] ) !== $member['sha256'] ) ) {
+				return self::vwv_form_error( 'changed' );
+			}
 			if ( ! $filesystem->delete( $member['original'], false, 'f' ) || file_exists( $member['original'] ) ) {
 				VWV_Store::vwv_save_record( $id, array( 'status' => 'error' ) );
 				return new WP_Error( 'vwv_source_removal', __( 'A public source could not be removed. Private recovery copies remain; protection is not complete.', 'vaultweave' ) );
 			}
 		}
-		$saved = VWV_Store::vwv_save_record( $id, array( 'status' => 'protected' ) );
+		if ( $form_operation ) {
+			$proof = VWV_Source_Runtime::vwv_form_publication_proof( $form_operation['proof'], $id, $version, $record['versions'][ $version ] );
+			if ( is_wp_error( $proof ) ) {
+				return $proof;
+			}
+			$saved = VWV_Store::vwv_notice_record(
+				$id,
+				static function ( $candidate ) use ( $proof, $record, $id, $form_operation ) {
+					$authority = VWV_Source_Runtime::vwv_import_authority( $proof, null, $id );
+					if ( is_wp_error( $authority ) || $candidate !== $authority['record'] || 'pending' !== $candidate['status'] || $candidate['owner'] !== $form_operation['mapping']['upload_owner'] || $candidate['current'] !== $record['current'] || $candidate['versions'] !== $record['versions'] || ( $candidate['integration']['forms'] ?? null ) !== $record['integration']['forms'] ) {
+						return self::vwv_form_error( 'changed' );
+					}
+					return array( 'status' => 'protected' );
+				},
+				array(
+					'kind'      => 'upload',
+					'operation' => 'forms:' . $form_operation['item']['operation'],
+					'first'     => true,
+					'proof'     => $proof,
+				)
+			);
+		} elseif ( $operation ) {
+			$saved = VWV_Store::vwv_mutate_record(
+				$id,
+				static function ( $candidate ) use ( $operation, $record ) {
+					if ( is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) || 'pending' !== $candidate['status'] || $candidate['owner'] !== $operation['context']['owner'] || $candidate['current'] !== $record['current'] || $candidate['versions'] !== $record['versions'] || ( $candidate['integration']['access'] ?? null ) !== $record['integration']['access'] ) {
+						return new WP_Error( 'vwv_request_publication', __( 'The private request publication changed and needs review.', 'vaultweave' ) );
+					}
+					return array( 'status' => 'pending_review' );
+				}
+			);
+		} else {
+			$saved = VWV_Store::vwv_notice_record(
+				$id,
+				static function ( $candidate ) use ( $pending_review, $demo, $demo_proof, $record ) {
+					if ( $demo && ( VWV_Demos::vwv_operation_current( $demo_proof, 'document' ) !== $demo || $candidate['owner'] !== $demo['owner'] || 'pending' !== $candidate['status'] || $candidate['current'] !== $record['current'] || $candidate['versions'] !== $record['versions'] || ( $candidate['integration']['demo'] ?? null ) !== $demo['marker'] ) ) {
+						return new WP_Error( 'vwv_demo_publication', __( 'The private example publication needs review.', 'vaultweave' ) );
+					}
+					return array( 'status' => $pending_review ? 'pending_review' : 'protected' );
+				},
+				array(
+					'kind'      => 'upload',
+					'operation' => 'upload:' . $version,
+					'first'     => true,
+				)
+			);
+		}
 		return is_wp_error( $saved ) ? $saved : $id;
 	}
 
@@ -397,6 +568,10 @@ final class VWV_Vault {
 			if ( $member_id && $member_id !== $member['id'] ) {
 				continue;
 			}
+			$services = $record['integration']['file_services'] ?? array();
+			if ( ! is_array( $services ) || ( isset( $services['storage'] ) && ! is_array( $services['storage'] ) ) || array_key_exists( $version . ':' . $member['id'], $services['storage'] ?? array() ) ) {
+				return new WP_Error( 'vwv_encrypted_reader', __( 'Use the verified private reader for this stored member.', 'vaultweave' ) );
+			}
 			$path = self::vwv_root() . '/' . $member['path'];
 			if ( ! self::vwv_contained( $path, self::vwv_root() ) || filesize( $path ) !== $member['size'] ) {
 				return new WP_Error( 'vwv_bytes', __( 'The stored file is missing or has changed. Run its integrity check.', 'vaultweave' ) );
@@ -406,5 +581,712 @@ final class VWV_Vault {
 			return $member;
 		}
 		return new WP_Error( 'vwv_member', __( 'The selected file version is unavailable.', 'vaultweave' ) );
+	}
+	/**
+	 * Publishes a complete document using genuine current Imports authority.
+	 *
+	 * Originals are retained. Partial post/filesystem effects remain recoverable;
+	 * these independent native records are not one atomic transaction.
+	 *
+	 * @since 1.0.0
+	 * @param array  $request Exact existing Imports request.
+	 * @param object $proof Opaque request-local Source Runtime authority.
+	 * @return int|WP_Error Native file ID or retained failure.
+	 */
+	public static function vwv_import_document( array $request, object $proof ) {
+		$authority = VWV_Source_Runtime::vwv_verify_import( $proof );
+		if ( is_wp_error( $authority ) || $authority !== $request || ! empty( $request['context']['target'] ) ) {
+			return new WP_Error( 'vwv_document_authority', __( 'The source document publication is not authorized.', 'vaultweave' ) );
+		}
+		$manifest = self::vwv_document_manifest( $request );
+		return is_wp_error( $manifest ) ? $manifest : self::vwv_document_publish( $request, $proof, $manifest );
+	}
+
+	/**
+	 * Appends one pinned generation while retaining every prior native identity.
+	 *
+	 * The trusted request describes the complete bounded history. Ordinary source
+	 * pull changes remain review events and cannot select this target implicitly.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id Explicit existing native file target.
+	 * @param array  $request Exact full-snapshot Imports request.
+	 * @param object $proof Opaque current Source Runtime authority.
+	 * @return int|WP_Error Native target or retained failure.
+	 */
+	public static function vwv_append_document( $id, array $request, object $proof ) {
+		$authority = VWV_Source_Runtime::vwv_verify_import( $proof );
+		$target    = $request['context']['target'] ?? array();
+		$record    = VWV_Store::vwv_record( $id );
+		$state     = VWV_Admission::vwv_read();
+		if ( is_wp_error( $authority ) || $authority !== $request || ! is_int( $id ) || $id < 1 || ( $target['id'] ?? null ) !== $id || ( $target['operation'] ?? null ) !== $request['operation'] || ! is_array( $record ) || is_wp_error( $state ) || 'private' !== get_post_status( $id ) || 'protected' !== ( $record['status'] ?? null ) || $request['review'] || ( $target['expected_current'] ?? null ) !== ( $record['current'] ?? null ) || ( $target['expected_manifest_sha256'] ?? null ) !== VWV_Source_Runtime::vwv_digest( $record ) || ( $record['owner'] ?? null ) !== $request['row']['owner'] || ( $record['title'] ?? null ) !== $request['row']['title'] || ( $record['description'] ?? null ) !== $request['row']['description'] || ( $record['fields'] ?? array() ) !== $request['row']['fields'] || ( $state['policies'][ $id ] ?? null ) !== $request['row']['policy']['file'] || 'document' !== $request['row']['kind'] || ! empty( $record['checkout'] ) || ! empty( $record['integration']['import_pending'] ) ) {
+			return new WP_Error( 'vwv_document_target', __( 'The selected file, current version or policy changed. Its history was preserved.', 'vaultweave' ) );
+		}
+		$manifest = self::vwv_document_manifest( $request, $record );
+		return is_wp_error( $manifest ) ? $manifest : self::vwv_document_publish( $request, $proof, $manifest, $id );
+	}
+
+	/**
+	 * Creates native identities and maps all versions, members and package fields.
+	 *
+	 * @since 1.0.0
+	 * @param array $request Exact trusted Imports request.
+	 * @param array $prior Optional exact existing native record.
+	 * @return array|WP_Error Initial complete private manifest.
+	 */
+	private static function vwv_document_manifest( array $request, array $prior = array() ) {
+		$row      = $request['row'];
+		$target   = $request['context']['target'] ?? array();
+		$versions = array();
+		$receipt  = array(
+			'operation'       => $request['operation'],
+			'revision'        => $request['revision'],
+			'review'          => $request['review'],
+			'source_metadata' => $request['source_metadata'],
+			'versions'        => array(),
+			'members'         => array(),
+			'complete'        => false,
+		);
+		$new      = 0;
+		foreach ( $row['versions'] as $version ) {
+			$existing = $target['versions'][ $version['key'] ] ?? '';
+			$id       = $existing ? $existing : bin2hex( random_bytes( 12 ) );
+			if ( isset( $versions[ $id ] ) || ( $existing && ! isset( $prior['versions'][ $existing ] ) ) ) {
+				return new WP_Error( 'vwv_document_history', __( 'The complete source history does not match the existing file.', 'vaultweave' ) );
+			}
+			$native = array(
+				'id'      => $id,
+				'created' => $version['created'],
+				'notes'   => $version['notes'],
+				'members' => array(),
+			);
+			foreach ( $version['members'] as $member ) {
+				$member_id = $existing ? ( $target['members'][ $version['key'] ][ $member['key'] ] ?? '' ) : bin2hex( random_bytes( 12 ) );
+				$stored    = null;
+				if ( $existing ) {
+					foreach ( $prior['versions'][ $existing ]['members'] as $candidate ) {
+						if ( $candidate['id'] === $member_id ) {
+							$stored = $candidate;
+						}
+					}
+					if ( ! is_array( $stored ) || ! self::vwv_valid_member( $stored ) || array( $stored['name'], $stored['mime'], $stored['size'], $stored['sha256'] ) !== array( $member['name'], $member['mime'], $member['size'], $member['sha256'] ) ) {
+						return new WP_Error( 'vwv_document_history', __( 'The complete source history does not match the existing file.', 'vaultweave' ) );
+					}
+				} else {
+					$stored = array(
+						'id'       => $member_id,
+						'path'     => $id . '/' . $member_id . '.bin',
+						'name'     => $member['name'],
+						'mime'     => $member['mime'],
+						'size'     => $member['size'],
+						'sha256'   => $member['sha256'],
+						'original' => '',
+					);
+				}
+				$native['members'][]                                     = $stored;
+				$receipt['members'][ $version['key'] ][ $member['key'] ] = $member_id;
+			}
+			if ( $existing ) {
+				if ( $native !== $prior['versions'][ $existing ] ) {
+					return new WP_Error( 'vwv_document_history', __( 'The complete source history does not match the existing file.', 'vaultweave' ) );
+				}
+			} else {
+				++$new;
+				if ( $prior && ( $target['source_generation'] ?? null ) !== $version['key'] ) {
+					return new WP_Error( 'vwv_document_generation', __( 'Choose the exact reviewed new source generation.', 'vaultweave' ) );
+				}
+			}
+			$versions[ $id ]                        = $native;
+			$receipt['versions'][ $version['key'] ] = $id;
+		}
+		if ( $prior && ( 1 !== $new || count( $versions ) !== count( $prior['versions'] ) + 1 || count( $target['versions'] ?? array() ) !== count( $prior['versions'] ) || array_diff_key( $prior['versions'], $versions ) || $row['current'] !== $target['source_generation'] ) ) {
+			return new WP_Error( 'vwv_document_history', __( 'Appending requires the complete unchanged history and one reviewed new generation.', 'vaultweave' ) );
+		}
+		$integration           = $prior['integration'] ?? array();
+		$integration['import'] = $receipt;
+		if ( $row['package'] ) {
+			$members = $row['package'];
+			foreach ( $members as &$member ) {
+				$child         = $request['references'][ $member['file'] ] ?? 0;
+				$record        = VWV_Store::vwv_record( $child );
+				$child_receipt = is_array( $record ) ? ( $record['integration']['import'] ?? null ) : null;
+				if ( ! is_array( $child_receipt ) ) {
+					return new WP_Error( 'vwv_document_package', __( 'A package source reference is not available.', 'vaultweave' ) );
+				}
+				$member['file'] = $child;
+				$source_version = $member['version'];
+				if ( '' === $source_version && '' !== $member['member'] ) {
+					$source_version = array_search( $record['current'], $child_receipt['versions'], true );
+				}
+				$member['version'] = '' === $member['version'] ? '' : ( $child_receipt['versions'][ $source_version ] ?? null );
+				$member['member']  = '' === $member['member'] ? '' : ( $child_receipt['members'][ $source_version ][ $member['member'] ] ?? null );
+			}
+			unset( $member );
+			$integration['package'] = array(
+				'schema'   => 1,
+				'revision' => substr( $request['operation'], 0, 32 ),
+				'members'  => $members,
+			);
+			if ( is_wp_error( VWV_Packages::vwv_validate( $integration['package'] ) ) ) {
+				return new WP_Error( 'vwv_document_package', __( 'The mapped package definition is invalid.', 'vaultweave' ) );
+			}
+		}
+		return array(
+			'schema'        => 1,
+			'status'        => 'pending',
+			'attachment_id' => 0,
+			'current'       => '' === $row['current'] ? '' : $receipt['versions'][ $row['current'] ],
+			'versions'      => $versions,
+			'fields'        => $row['fields'],
+			'integration'   => $integration,
+		);
+	}
+
+	/**
+	 * Copies new generations, retaining originals and prior immutable byte paths.
+	 *
+	 * @since 1.0.0
+	 * @param array  $request Exact trusted sources.
+	 * @param object $proof Genuine local proof.
+	 * @param array  $manifest Complete native manifest.
+	 * @return true|WP_Error Verified copies or retained partial failure.
+	 */
+	private static function vwv_document_sources( array $request, object $proof, array $manifest ) {
+		$filesystem = self::vwv_filesystem();
+		if ( is_wp_error( $filesystem ) ) {
+			return $filesystem;
+		}
+		foreach ( $request['sources'] as $source ) {
+			$authority = VWV_Source_Runtime::vwv_verify_import( $proof );
+			$version   = $manifest['integration']['import']['versions'][ $source['version'] ];
+			$member    = $manifest['integration']['import']['members'][ $source['version'] ][ $source['member'] ];
+			$path      = self::vwv_root() . '/' . $version . '/' . $member . '.bin';
+			if ( is_wp_error( $authority ) ) {
+				return $authority;
+			}
+			if ( ! isset( $request['context']['target']['versions'][ $source['version'] ] ) ) {
+				$directory = dirname( $path );
+				if ( is_link( $directory ) || ( ! $filesystem->is_dir( $directory ) && ! $filesystem->mkdir( $directory, FS_CHMOD_DIR ) ) || $filesystem->exists( $path ) || ! $filesystem->copy( $source['absolute_path'], $path, false, FS_CHMOD_FILE ) ) {
+					return new WP_Error( 'vwv_document_copy', __( 'The private copy could not be completed. Source originals were preserved.', 'vaultweave' ) );
+				}
+			}
+			if ( ! self::vwv_contained( $path, self::vwv_root() ) || VWV_Source_Runtime::vwv_hash( $path, $source['size'] ) !== $source['sha256'] ) {
+				return new WP_Error( 'vwv_document_bytes', __( 'The private source bytes changed. Publication needs review.', 'vaultweave' ) );
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Retains initial pending metadata before effects and fences final publication.
+	 *
+	 * @since 1.0.0
+	 * @param array  $request Exact existing Imports request.
+	 * @param object $proof Genuine local publication proof.
+	 * @param array  $manifest Initial private manifest.
+	 * @param int    $existing Optional genuine append target.
+	 * @return int|WP_Error Native published ID or retained failure.
+	 */
+	private static function vwv_document_publish( array $request, object $proof, array $manifest, $existing = 0 ) {
+		$boundary = self::vwv_prepare();
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
+		$begun = VWV_Source_Runtime::vwv_begin_import( $proof, $manifest, $existing );
+		if ( is_wp_error( $begun ) ) {
+			return $begun;
+		}
+		$id      = $existing;
+		$initial = $existing ? VWV_Store::vwv_record( $existing ) : array();
+		if ( ! $existing ) {
+			$id = wp_insert_post(
+				wp_slash(
+					array(
+						'post_type'    => 'vwv_file',
+						'post_status'  => 'private',
+						'post_name'    => 'vwv-import-' . $request['operation'],
+						'post_author'  => $request['row']['owner'],
+						'post_title'   => $request['row']['title'],
+						'post_content' => $request['row']['description'],
+					)
+				),
+				true
+			);
+			if ( is_wp_error( $id ) || ! add_post_meta( $id, '_vwv_record', wp_slash( $manifest ), true ) ) {
+				return new WP_Error( 'vwv_document_manifest', __( 'The private pending record needs reconciliation. Originals were preserved.', 'vaultweave' ) );
+			}
+			$initial = VWV_Store::vwv_record( $id );
+		} else {
+			$pending = array(
+				'operation' => $request['operation'],
+				'claim'     => $request['claim'],
+				'manifest'  => $manifest,
+			);
+			$saved   = VWV_Store::vwv_mutate_record(
+				$id,
+				static function ( $candidate ) use ( $request, $proof, $pending ) {
+					if ( is_wp_error( VWV_Source_Runtime::vwv_import_authority( $proof ) ) || VWV_Source_Runtime::vwv_digest( $candidate ) !== $request['context']['target']['expected_manifest_sha256'] ) {
+						return new WP_Error( 'vwv_document_changed', __( 'The file changed before appending. Its history was preserved.', 'vaultweave' ) );
+					}
+					$integration                   = $candidate['integration'] ?? array();
+					$integration['import_pending'] = $pending;
+					return array( 'integration' => $integration );
+				}
+			);
+			if ( is_wp_error( $saved ) ) {
+				return $saved;
+			}
+			$initial = VWV_Store::vwv_record( $id );
+		}
+		$bound = VWV_Source_Runtime::vwv_finish_import( $proof, $id );
+		$copy  = is_wp_error( $bound ) ? $bound : self::vwv_document_sources( $request, $proof, $manifest );
+		if ( is_wp_error( $copy ) ) {
+			return $copy;
+		}
+		if ( ! $existing ) {
+			$policy = VWV_Policy::vwv_import_policy( $id, $proof );
+			if ( is_wp_error( $policy ) ) {
+				return $policy;
+			}
+		}
+		$fresh = VWV_Source_Runtime::vwv_verify_import( $proof );
+		if ( is_wp_error( $fresh ) ) {
+			return $fresh;
+		}
+		$manifest['status']                            = $request['review'] ? 'pending' : 'protected';
+		$manifest['integration']['import']['complete'] = true;
+		$saved = VWV_Store::vwv_notice_record(
+			$id,
+			static function ( $candidate ) use ( $initial, $manifest, $proof, $id, $existing, $request ) {
+				$state = VWV_Admission::vwv_read();
+				if ( $candidate !== $initial || is_wp_error( $state ) || is_wp_error( VWV_Source_Runtime::vwv_import_authority( $proof, $state, $id ) ) || ( $state['policies'][ $id ] ?? null ) !== $request['row']['policy']['file'] ) {
+					return new WP_Error( 'vwv_document_changed', __( 'The source, policy or pending file changed before publication.', 'vaultweave' ) );
+				}
+				if ( $existing ) {
+					$integration = $candidate['integration'];
+					unset( $integration['import_pending'] );
+					$integration['import'] = $manifest['integration']['import'];
+					return array(
+						'versions'    => $manifest['versions'],
+						'current'     => $manifest['current'],
+						'integration' => $integration,
+					);
+				}
+				return array(
+					'status'      => $manifest['status'],
+					'integration' => $manifest['integration'],
+				);
+			},
+			array(
+				'kind'      => $existing ? 'edit' : 'upload',
+				'operation' => 'import:' . $request['operation'],
+				'first'     => ! $existing,
+				'proof'     => $proof,
+			)
+		);
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+		$finished = VWV_Source_Runtime::vwv_finish_import( $proof, $id, true );
+		return is_wp_error( $finished ) ? $finished : $id;
+	}
+	/**
+	 * Request-local native publication snapshots, never admission authority.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_form_snapshots = array();
+
+	/**
+	 * Protects one genuine current native form upload through the existing engine.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Exact captured native source, never a browser path.
+	 * @param string $proof Current opaque Forms Runtime handle.
+	 * @return int|WP_Error Actual immutable protected native record ID.
+	 */
+	public static function vwv_import_form( $source, $proof ) {
+		$operation = self::vwv_form_context( $source, $proof );
+		if ( is_wp_error( $operation ) ) {
+			return $operation;
+		}
+		$binding = array(
+			'receipt'   => $operation['receipt']['id'],
+			'effect'    => $operation['receipt']['effect']['id'],
+			'item'      => $operation['item']['item'],
+			'operation' => $operation['item']['operation'],
+		);
+		$found   = self::vwv_form_find( $binding['operation'] );
+		if ( is_wp_error( $found ) ) {
+			return $found;
+		}
+		if ( $found ) {
+			$binding['file'] = $found[0];
+			$published       = self::vwv_form_publication( $binding );
+			return is_wp_error( $published ) ? $published : $published['file'];
+		}
+		return self::vwv_import_execute(
+			$source,
+			array(
+				'owner'         => $operation['mapping']['upload_owner'],
+				'attachment_id' => $operation['source']['attachment'],
+				'title'         => wp_basename( $source ),
+			),
+			false,
+			array(),
+			$operation
+		);
+	}
+
+	/**
+	 * Resolves exactly one captured source under the actual held Source fence.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Exact normalized native original path.
+	 * @param string $proof Opaque request-local Runtime handle.
+	 * @return array|WP_Error
+	 */
+	private static function vwv_form_context( $source, $proof ) {
+		if ( ! is_string( $source ) || '' === $source || strlen( $source ) > 4096 || str_contains( $source, "\0" ) || ! is_callable( array( 'VWV_Forms_Runtime', 'vwv_operation_current' ) ) || ! is_callable( array( 'VWV_Source_Runtime', 'vwv_form_fence_evidence' ) ) ) {
+			return self::vwv_form_error( 'source' );
+		}
+		$live  = VWV_Forms_Runtime::vwv_operation_current( $proof, 'import' );
+		$fence = VWV_Source_Runtime::vwv_form_fence_evidence( $proof );
+		if ( is_wp_error( $live ) || is_wp_error( $fence ) || ! is_array( $live['sources'] ?? null ) || ! array_is_list( $live['sources'] ) || count( $live['sources'] ) > 100 ) {
+			return self::vwv_form_error( 'proof' );
+		}
+		$matches = array();
+		foreach ( $live['sources'] as $index => $native ) {
+			if ( ( $native['original'] ?? null ) === $source ) {
+				$matches[] = $index;
+			}
+		}
+		if ( 1 !== count( $matches ) ) {
+			return self::vwv_form_error( 'source' );
+		}
+		$index  = $matches[0];
+		$native = $live['sources'][ $index ];
+		$item   = $live['receipt']['effect']['items'][ $index ] ?? null;
+		$tuple  = array(
+			'original' => $source,
+			'size'     => $native['size'] ?? null,
+			'sha256'   => $native['sha256'] ?? null,
+		);
+		if ( ! is_array( $item ) || ( $item['source'] ?? null ) !== $tuple || ! is_string( $native['root'] ?? null ) || ! is_int( $native['attachment'] ?? null ) || $native['attachment'] < 0 || ! is_int( $tuple['size'] ) || $tuple['size'] < 0 || ! self::vwv_form_hex( $tuple['sha256'], 64 ) || ! is_int( $live['mapping']['upload_owner'] ?? null ) || $live['mapping']['upload_owner'] < 1 ) {
+			return self::vwv_form_error( 'source' );
+		}
+		return array(
+			'proof'   => $proof,
+			'receipt' => $live['receipt'],
+			'mapping' => $live['mapping'],
+			'source'  => $native,
+			'item'    => $item,
+			'fence'   => $fence,
+		);
+	}
+
+	/**
+	 * Rechecks a prevalidated form operation against an actual Admission candidate.
+	 *
+	 * No filesystem, readiness, network, decryption or publication occurs here.
+	 *
+	 * @since 1.0.0
+	 * @param array      $operation Private server-derived current operation.
+	 * @param array|null $candidate Actual existing Admission candidate, if supplied.
+	 * @return array|WP_Error
+	 */
+	private static function vwv_form_current( array $operation, ?array $candidate = null ) {
+		$state = null === $candidate ? VWV_Admission::vwv_read() : $candidate;
+		$live  = is_wp_error( $state ) ? $state : VWV_Source_Runtime::vwv_form_candidate( $operation['proof'], $state, $operation['fence'] );
+		if ( is_wp_error( $live ) || $live['receipt']['id'] !== $operation['receipt']['id'] || $live['receipt']['effect']['id'] !== $operation['receipt']['effect']['id'] || $live['receipt']['effect']['fingerprint'] !== $operation['receipt']['effect']['fingerprint'] || $live['receipt']['revision'] !== $operation['receipt']['revision'] || $live['mapping'] !== $operation['mapping'] || ! in_array( $operation['item'], $live['receipt']['effect']['items'], true ) || ! in_array( $operation['source'], $live['sources'], true ) ) {
+			return self::vwv_form_error( 'changed' );
+		}
+		return $live;
+	}
+
+	/**
+	 * Observes exact immutable native publication facts without replaying effects.
+	 *
+	 * Manager reconciliation is observation only, including after actor loss.
+	 * Current completion additionally requires the Runtime proof and pure evidence.
+	 *
+	 * @since 1.0.0
+	 * @param array $binding Receipt, effect, item, operation and optional native ID.
+	 * @return array|WP_Error Pathless seven-field logical publication descriptor.
+	 */
+	public static function vwv_form_publication( array $binding ) {
+		if ( array_diff( array_keys( $binding ), array( 'receipt', 'effect', 'item', 'operation', 'file' ) ) || ! self::vwv_form_hex( $binding['receipt'] ?? null, 64 ) || ! self::vwv_form_hex( $binding['effect'] ?? null, 32 ) || ! self::vwv_form_hex( $binding['item'] ?? null, 64 ) || ! self::vwv_form_hex( $binding['operation'] ?? null, 32 ) || ( isset( $binding['file'] ) && ( ! is_int( $binding['file'] ) || $binding['file'] < 1 ) ) || ! is_callable( array( 'VWV_Forms', 'vwv_runtime_state' ) ) || ! is_callable( array( 'VWV_File_Services', 'vwv_storage' ) ) ) {
+			return self::vwv_form_error( 'binding' );
+		}
+		$state = VWV_Admission::vwv_read();
+		$live  = is_wp_error( $state ) ? $state : VWV_Forms::vwv_runtime_state( $state, $binding['receipt'], $binding['effect'], 'effect' );
+		if ( is_wp_error( $live ) && ! is_wp_error( $state ) ) {
+			$live = VWV_Forms::vwv_runtime_state( $state, $binding['receipt'], $binding['effect'], 'result' );
+		}
+		if ( is_wp_error( $live ) && ! is_wp_error( $state ) ) {
+			$live = VWV_Forms::vwv_runtime_state( $state, $binding['receipt'], $binding['effect'], 'reconcile' );
+		}
+		if ( is_wp_error( $live ) ) {
+			return self::vwv_form_error( 'subject' );
+		}
+		$row     = $live['receipt'];
+		$mapping = $live['mapping'];
+		if ( null === $mapping ) {
+			// Manager observation validates stored structure, never current authority.
+			$mapping  = $state['forms']['mappings'][ $row['adapter'] ][ $row['form'] ] ?? array();
+			$revision = $mapping['revision'] ?? null;
+			unset( $mapping['revision'] );
+			$mapping = VWV_Forms::vwv_validate_mapping( $row['adapter'], $row['form'], $mapping );
+			if ( is_wp_error( $mapping ) || $revision !== $row['revision'] ) {
+				return self::vwv_form_error( 'changed' );
+			}
+		}
+		$items = array_values(
+			array_filter(
+				$row['effect']['items'],
+				static function ( $item ) use ( $binding ) {
+					return $item['item'] === $binding['item'] && $item['operation'] === $binding['operation'];
+				}
+			)
+		);
+		if ( 1 !== count( $items ) || ! is_array( $items[0]['source'] ?? null ) ) {
+			return self::vwv_form_error( 'source' );
+		}
+		$found = self::vwv_form_find( $binding['operation'] );
+		if ( is_wp_error( $found ) || 1 !== count( $found ) || ( isset( $binding['file'] ) && $binding['file'] !== $found[0] ) ) {
+			return self::vwv_form_error( 'uncertain' );
+		}
+		$file   = $found[0];
+		$record = VWV_Store::vwv_record( $file );
+		$item   = $items[0];
+		if ( is_wp_error( $record ) || 'private' !== get_post_status( $file ) || 'protected' !== $record['status'] || $record['owner'] !== $mapping['upload_owner'] || ! self::vwv_form_marker( $record, $row, $item ) || ! self::vwv_form_policy( $state, $row, $mapping, $file, 'observe' ) ) {
+			return self::vwv_form_error( 'publication' );
+		}
+		$version = $record['current'];
+		$entry   = $record['versions'][ $version ] ?? null;
+		$primary = array();
+		$seen    = array();
+		if ( ! is_array( $entry ) || ! is_array( $entry['members'] ?? null ) || ! array_is_list( $entry['members'] ) || ! $entry['members'] || count( $entry['members'] ) > 1000 ) {
+			return self::vwv_form_error( 'manifest' );
+		}
+		$crypto = $record['integration']['file_services']['publication'] ?? null;
+		if ( null !== $crypto && ( ! is_array( $crypto ) || 'complete' !== ( $crypto['phase'] ?? null ) ) ) {
+			return self::vwv_form_error( 'uncertain' );
+		}
+		foreach ( $entry['members'] as $member ) {
+			if ( ! self::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $version . '/' ) || isset( $seen[ $member['path'] ] ) || isset( $seen[ $member['original'] ] ) || file_exists( $member['original'] ) || is_link( $member['original'] ) ) {
+				return self::vwv_form_error( 'integrity' );
+			}
+			$seen[ $member['path'] ]     = true;
+			$seen[ $member['original'] ] = true;
+			$storage                     = VWV_File_Services::vwv_storage( $file, $version, $member['id'] );
+			if ( is_wp_error( $storage ) || $storage['member'] !== $member || ( null !== $storage['storage'] && null === $crypto ) ) {
+				return self::vwv_form_error( 'integrity' );
+			}
+			if ( $member['original'] === $item['source']['original'] && $member['size'] === $item['source']['size'] && $member['sha256'] === $item['source']['sha256'] ) {
+				$primary[] = $member;
+			}
+		}
+		$notice = $record['integration']['notices']['operations'][ $record['integration']['notices']['first'] ?? '' ] ?? null;
+		if ( 1 !== count( $primary ) || ! is_array( $notice ) || 'upload' !== ( $notice['kind'] ?? null ) || true !== ( $notice['first'] ?? null ) || $notice['version'] !== $version || ! VWV_Store::vwv_notice_receipt( $file, $notice ) || VWV_Store::vwv_record( $file ) !== $record ) {
+			return self::vwv_form_error( 'publication' );
+		}
+		$output = array(
+			'item'      => $item['item'],
+			'operation' => $item['operation'],
+			'file'      => $file,
+			'version'   => $version,
+			'member'    => $primary[0]['id'],
+			'sha256'    => $primary[0]['sha256'],
+			'size'      => $primary[0]['size'],
+		);
+		$key    = hash( 'sha256', wp_json_encode( $output ) );
+		if ( ! isset( self::$vwv_form_snapshots[ $key ] ) && count( self::$vwv_form_snapshots ) >= 256 ) {
+			return self::vwv_form_error( 'capacity' );
+		}
+		self::$vwv_form_snapshots[ $key ] = array(
+			'record'    => $record,
+			'receipt'   => $row['id'],
+			'effect'    => $row['effect']['id'],
+			'output'    => $output,
+			'post_name' => get_post( $file )->post_name,
+			'deadline'  => microtime( true ) + 30,
+		);
+		return $output;
+	}
+
+	/**
+	 * Validates current candidate publication evidence without filesystem calls.
+	 *
+	 * Runtime authenticates its private handle before passing its captured entry.
+	 * Returning true here alone never creates a claim, publication or grant.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual same-candidate Admission state.
+	 * @param array $receipt Exact current native Forms receipt.
+	 * @param array $proof Runtime's already authenticated private proof entry.
+	 * @return true|WP_Error
+	 */
+	public static function vwv_form_evidence( array $state, array $receipt, array $proof ) {
+		$facts = $proof['facts'] ?? null;
+		if ( ! is_array( $facts ) || 1 !== ( $facts['schema'] ?? null ) || ! is_int( $facts['issued'] ?? null ) || ! is_int( $facts['expires'] ?? null ) || $facts['issued'] > time() || $facts['expires'] <= time() || $facts['expires'] - $facts['issued'] > 30 || ( $facts['receipt'] ?? null ) !== ( $receipt['id'] ?? null ) || ( $facts['effect'] ?? null ) !== ( $receipt['effect']['id'] ?? null ) || ( $facts['fingerprint'] ?? null ) !== ( $receipt['effect']['fingerprint'] ?? null ) ) {
+			return self::vwv_form_error( 'proof' );
+		}
+		$live = is_callable( array( 'VWV_Forms', 'vwv_runtime_candidate' ) ) ? VWV_Forms::vwv_runtime_candidate( $state, $receipt['id'], $receipt['effect']['id'], 'effect' ) : self::vwv_form_error( 'candidate_bridge' );
+		if ( is_wp_error( $live ) || $live['receipt'] !== $receipt ) {
+			return self::vwv_form_error( 'changed' );
+		}
+		$items = $receipt['effect']['items'];
+		if ( 'reserve' === ( $proof['phase'] ?? null ) ) {
+			$sources = $proof['sources'] ?? null;
+			if ( ! is_array( $sources ) || ! array_is_list( $sources ) || ! is_array( $facts['items'] ?? null ) || ! array_is_list( $facts['items'] ) || count( $sources ) !== count( $items ) || count( $facts['items'] ) !== count( $items ) ) {
+				return self::vwv_form_error( 'source' );
+			}
+			foreach ( $items as $index => $item ) {
+				$source = $sources[ $index ];
+				$tuple  = array(
+					'original' => $source['original'] ?? null,
+					'size'     => $source['size'] ?? null,
+					'sha256'   => $source['sha256'] ?? null,
+				);
+				if ( array(
+					'item'      => $item['item'],
+					'operation' => $item['operation'],
+					'source'    => $tuple,
+				) !== $facts['items'][ $index ] || ( isset( $item['source'] ) && $item['source'] !== $tuple ) || ! is_string( $tuple['original'] ) || '' === $tuple['original'] || strlen( $tuple['original'] ) > 4096 || str_contains( $tuple['original'], "\0" ) || ! is_int( $tuple['size'] ) || $tuple['size'] < 0 || ! self::vwv_form_hex( $tuple['sha256'], 64 ) || ! is_string( $source['root'] ?? null ) || ! str_starts_with( $tuple['original'], rtrim( $source['root'], '/' ) . '/' ) ) {
+					return self::vwv_form_error( 'source' );
+				}
+			}
+			return true;
+		}
+		if ( ! in_array( $proof['phase'] ?? null, array( 'issue', 'complete' ), true ) || ! is_array( $facts['outputs'] ?? null ) || ! array_is_list( $facts['outputs'] ) || count( $facts['outputs'] ) !== count( $items ) ) {
+			return self::vwv_form_error( 'publication' );
+		}
+		$seen = array();
+		foreach ( $facts['outputs'] as $index => $output ) {
+			$item  = $items[ $index ];
+			$key   = hash( 'sha256', wp_json_encode( $output ) );
+			$cache = self::$vwv_form_snapshots[ $key ] ?? null;
+			if ( ! is_array( $cache ) || microtime( true ) > $cache['deadline'] || $cache['receipt'] !== $receipt['id'] || $cache['effect'] !== $receipt['effect']['id'] || $cache['output'] !== $output || ! is_array( $output ) || count( $output ) !== 7 || ( $output['item'] ?? null ) !== $item['item'] || ( $output['operation'] ?? null ) !== $item['operation'] || isset( $seen[ $output['file'] ] ) || ( $output['sha256'] ?? null ) !== ( $item['source']['sha256'] ?? null ) || ( $output['size'] ?? null ) !== ( $item['source']['size'] ?? null ) || VWV_Store::vwv_record( $output['file'] ) !== $cache['record'] || 'private' !== get_post_status( $output['file'] ) || ( get_post( $output['file'] )->post_name ?? null ) !== $cache['post_name'] || ! self::vwv_form_marker( $cache['record'], $receipt, $item ) || $cache['record']['owner'] !== $live['mapping']['upload_owner'] || ! self::vwv_form_policy( $state, $receipt, $live['mapping'], $output['file'], $proof['phase'], $facts['grants'] ?? array() ) ) {
+				return self::vwv_form_error( 'changed' );
+			}
+			$seen[ $output['file'] ] = true;
+		}
+		return true;
+	}
+
+	/**
+	 * Requires the exact immutable private publication marker and source tuple.
+	 *
+	 * @since 1.0.0
+	 * @param array $record Native current record.
+	 * @param array $receipt Exact native Forms receipt.
+	 * @param array $item Exact already-claimed native source item.
+	 * @return bool
+	 */
+	private static function vwv_form_marker( array $record, array $receipt, array $item ) {
+		$marker = $record['integration']['forms'] ?? null;
+		$keys   = array( 'schema', 'receipt', 'effect', 'item', 'operation', 'revision', 'fingerprint', 'source_sha256', 'source_size', 'source_original', 'manifest' );
+		$source = $item['source'] ?? null;
+		return is_array( $marker ) && array_keys( $marker ) === $keys && 1 === $marker['schema'] && $marker['receipt'] === $receipt['id'] && $marker['effect'] === $receipt['effect']['id'] && $marker['item'] === $item['item'] && $marker['operation'] === $item['operation'] && $marker['revision'] === $receipt['revision'] && $marker['fingerprint'] === $receipt['effect']['fingerprint'] && is_array( $source ) && $marker['source_original'] === $source['original'] && $marker['source_size'] === $source['size'] && $marker['source_sha256'] === $source['sha256'] && hash( 'sha256', wp_json_encode( $record['versions'][ $record['current'] ] ?? null ) ) === $marker['manifest'];
+	}
+
+	/**
+	 * Finds at most two exact native operation markers, including incomplete posts.
+	 *
+	 * @since 1.0.0
+	 * @param string $operation Native item operation32.
+	 * @return array|WP_Error Native IDs; ambiguity never starts another import.
+	 */
+	private static function vwv_form_find( $operation ) {
+		if ( ! self::vwv_form_hex( $operation, 32 ) ) {
+			return self::vwv_form_error( 'binding' );
+		}
+		$ids = get_posts(
+			array(
+				'post_type'        => 'vwv_file',
+				'post_status'      => array_values( get_post_stati() ),
+				'name'             => 'vwv-form-' . $operation,
+				'posts_per_page'   => 2,
+				'no_found_rows'    => true,
+				'suppress_filters' => true,
+				'fields'           => 'ids',
+			)
+		);
+		if ( ! is_array( $ids ) || count( $ids ) > 1 ) {
+			return self::vwv_form_error( 'uncertain' );
+		}
+		return array_map( 'intval', $ids );
+	}
+
+	/**
+	 * Validates a fixed lowercase hexadecimal identity.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Candidate native identity.
+	 * @param int   $length Exact byte length.
+	 * @return bool
+	 */
+	private static function vwv_form_hex( $value, $length ) {
+		return is_string( $value ) && strlen( $value ) === $length && 1 === preg_match( '/^[a-f0-9]+$/D', $value );
+	}
+
+	/**
+	 * Returns an explicit safe form-publication failure without private paths.
+	 *
+	 * @since 1.0.0
+	 * @param string $code Fixed internal failure code.
+	 * @return WP_Error
+	 */
+	private static function vwv_form_error( $code ) {
+		return new WP_Error( 'vwv_form_' . $code, __( 'The protected form upload could not be verified. Its current receipt needs review before another attempt.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Checks only the exact initial or completion-bound fresh-output leaf.
+	 *
+	 * Delivery owns projection and full grant validation; this is a narrow readback
+	 * fence. Global, ancestor and existing-target policies are never modified.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Actual Admission candidate.
+	 * @param array  $row Exact current Forms receipt.
+	 * @param array  $mapping Current validated mapping.
+	 * @param int    $file Fresh immutable native output.
+	 * @param string $phase issue, complete or observe.
+	 * @param array  $links Actual Runtime completion facts, when completing.
+	 * @return bool
+	 */
+	private static function vwv_form_policy( array $state, array $row, array $mapping, $file, $phase, array $links = array() ) {
+		$actual = $state['policies'][ $file ] ?? null;
+		if ( ! $mapping['email']['enabled'] || 'issue' === $phase || ( 'observe' === $phase && 'complete' !== $row['status'] ) ) {
+			return VWV_Policy::vwv_defaults() === $actual;
+		}
+		if ( ! is_callable( array( 'VWV_Delivery', 'vwv_form_output_policy' ) ) ) {
+			return false;
+		}
+		$expected = VWV_Delivery::vwv_form_output_policy( $state, $row, $file );
+		if ( is_wp_error( $expected ) || ! is_array( $expected ) || $actual !== $expected ) {
+			return false;
+		}
+		$links = 'observe' === $phase ? $row['effect']['links'] : $links;
+		$found = array();
+		foreach ( $links as $link ) {
+			if ( ( $link['file'] ?? null ) === $file && '' === ( $link['required'] ?? null ) && is_string( $link['grant'] ?? null ) && preg_match( '/^[1-9][0-9]*$/D', $link['grant'] ) ) {
+				$found[] = $link['grant'];
+			}
+		}
+		if ( 1 !== count( $found ) ) {
+			return false;
+		}
+		$grant = $state['grants'][ $found[0] ] ?? null;
+		$forms = is_array( $grant ) ? ( $grant['forms'] ?? null ) : null;
+		$mode  = 'bearer' === $mapping['email']['access'] || 0 === $row['user'] ? 'bearer' : 'recipient';
+		if ( ! is_array( $forms ) || array_keys( $forms ) !== array( 'receipt', 'effect', 'revision', 'operation', 'fingerprint', 'secret' ) || $forms['receipt'] !== $row['id'] || $forms['effect'] !== $row['effect']['id'] || $forms['revision'] !== $row['revision'] || substr( hash( 'sha256', 'forms-grant:' . $row['id'] . ':' . $row['effect']['id'] . ':' . $file ), 0, 32 ) !== $forms['operation'] || ! is_string( $forms['secret'] ) || '' === $forms['secret'] || ( $grant['file'] ?? null ) !== $file || ( $grant['user'] ?? null ) !== $row['user'] || false !== ( $grant['revoked'] ?? null ) || ( $grant['mode'] ?? null ) !== $mode || 0 !== ( $grant['starts'] ?? null ) || ! is_int( $grant['expires'] ?? null ) || $grant['expires'] <= time() || ( $grant['max_uses'] ?? null ) !== $mapping['email']['max_uses'] ) {
+			return false;
+		}
+		$fields = array( 'file', 'user', 'mode', 'token_digest', 'revoked', 'starts', 'expires', 'max_uses', 'password_id' );
+		return hash( 'sha256', wp_json_encode( array_intersect_key( $grant, array_flip( $fields ) ) ) ) === $forms['fingerprint'];
 	}
 }

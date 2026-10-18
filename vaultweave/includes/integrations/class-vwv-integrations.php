@@ -16,6 +16,37 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Integrations {
 
 	/**
+	 * Delegates a supplied candidate to the actual held native observation.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Actual candidate.
+	 * @param string $adapter Selected adapter.
+	 * @param int    $user Actual subject.
+	 * @param int    $file Protected file.
+	 * @param array  $rule Exact effective rule.
+	 * @param array  $record Original current native record.
+	 * @return bool Whether the exact native observation remains applicable.
+	 */
+	public static function vwv_observed( array $state, string $adapter, int $user, int $file, array $rule, array $record ): bool {
+		return VWV_Entitlements::vwv_observed( $state, $adapter, $user, $file, $rule, $record );
+	}
+
+	/**
+	 * Delegates direct assignments without native APIs inside a candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual candidate.
+	 * @param int   $file Protected file.
+	 * @param int   $user Actual subject.
+	 * @param array $record Original current native record.
+	 * @return bool Whether every current assignment is genuinely observed.
+	 */
+	public static function vwv_observed_assignments( array $state, int $file, int $user, array $record ): bool {
+		return VWV_Entitlements::vwv_observed_assignments( $state, $file, $user, $record );
+	}
+
+
+	/**
 	 * Registers only the relevant administration extension surfaces.
 	 *
 	 * @since 1.0.0

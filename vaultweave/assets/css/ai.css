@@ -1,0 +1,117 @@
+/* VaultWeave AI components use the existing workspace design tokens. */
+.vwv-ai-ui {
+	box-sizing: border-box;
+	margin: 24px 0;
+	padding: 12px;
+	border: 1px solid #d8e0ed;
+	border-radius: 4px;
+	background: #ffffff;
+	color: #17243b;
+	font: 14px/1.5 "Segoe UI", Arial, sans-serif;
+}
+.vwv-ai-ui *, .vwv-ai-ui *:before, .vwv-ai-ui *:after {
+	box-sizing: border-box;
+}
+.vwv-ai-ui h3, .vwv-ai-ui h4 {
+	margin: 0 0 16px;
+	color: #17243b;
+	background-color: #ffffff;
+}
+.vwv-ai-ui h3 {
+	font-size: 20px;
+}
+.vwv-ai-ui h4 {
+	font-size: 16px;
+}
+.vwv-ai-ui p {
+	max-width: 88ch;
+}
+.vwv-ai-ui .vwv-ai-card {
+	margin: 20px 0;
+	padding: 12px;
+	border: 1px solid #d8e0ed;
+	border-radius: 4px;
+	background: #ffffff;
+	color: #17243b;
+}
+.vwv-ai-ui .vwv-ai-field {
+	display: block;
+	max-width: 640px;
+	margin: 12px 0;
+}
+.vwv-ai-ui .vwv-ai-field > span {
+	display: block;
+	margin-bottom: 4px;
+	font-weight: 600;
+}
+.vwv-ai-ui input[type="text"], .vwv-ai-ui input[type="number"], .vwv-ai-ui select, .vwv-ai-ui textarea {
+	width: 100%;
+	max-width: 100%;
+	min-height: 40px;
+	padding: 8px;
+	border: 1px solid #526176;
+	border-radius: 3px;
+	background: #ffffff;
+	color: #17243b;
+	font: inherit;
+}
+.vwv-ai-ui .vwv-ai-switch {
+	display: block;
+	margin: 12px 0;
+}
+.vwv-ai-ui .vwv-ai-switch input {
+	margin-right: 8px;
+}
+.vwv-ai-ui .button {
+	display: inline-block;
+	min-height: 40px;
+	margin: 4px 8px 4px 0;
+	padding: 8px 12px;
+	border: 1px solid #1047dc;
+	border-radius: 3px;
+	background: #ffffff;
+	color: #1047dc;
+	font: inherit;
+	text-align: center;
+	text-decoration: none;
+	cursor: pointer;
+}
+.vwv-ai-ui .button-primary, .vwv-ai-ui .vwv-ai-apply {
+	background: #1047dc;
+	color: #ffffff;
+}
+.vwv-ai-ui .button:disabled {
+	opacity: 0.65;
+	cursor: wait;
+}
+.vwv-ai-ui :focus-visible {
+	outline: 2px solid #1047dc;
+	outline-offset: 3px;
+}
+.vwv-ai-ui .vwv-ai-feedback {
+	display: block;
+	margin: 12px 0;
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+}
+.vwv-ai-ui .vwv-ai-feedback[data-vwv-error="true"] {
+	color: #a22020;
+	background-color: #ffffff;
+}
+.vwv-ai-ui .vwv-ai-review:not(:empty), .vwv-ai-ui .vwv-ai-results:not(:empty) {
+	margin-top: 16px;
+	padding-top: 16px;
+	border-top: 1px solid #d8e0ed;
+}
+.vwv-ai-ui .vwv-ai-preview {
+	min-height: 180px;
+	white-space: pre-wrap;
+}
+.vwv-ai-ui .vwv-ai-result {
+	margin: 12px 0;
+	padding: 12px;
+	border-left: 3px solid #1047dc;
+	background: #f4f7fc;
+	color: #17243b;
+	overflow-wrap: break-word;
+}

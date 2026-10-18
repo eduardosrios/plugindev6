@@ -16,6 +16,21 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_PayPal {
 
 	/**
+	 * Candidate-only read scope; ordinary errors retain native hooks.
+	 *
+	 * @var bool
+	 */
+	private static $vwv_candidate_scope = false;
+
+	/**
+	 * Original safe error text translated before candidate evaluation.
+	 *
+	 * @var string
+	 */
+	private static $vwv_candidate_message = '';
+
+
+	/**
 	 * Main-owned private credential resolver.
 	 *
 	 * @since 1.0.0
@@ -54,6 +69,14 @@ final class VWV_PayPal {
 	 * @var array
 	 */
 	private static $vwv_proofs = array();
+
+	/**
+	 * Genuine fulfill-only capabilities, scoped to this PHP request.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_fulfillments = array();
 
 	/**
 	 * Supplies safe defaults and actual configuration-required controls.
@@ -121,7 +144,7 @@ final class VWV_PayPal {
 			'events'      => array(),
 			'captures'    => array(),
 		);
-		if ( ! is_array( $data ) || array_diff( array_keys( $data ), array( 'enabled', 'environment', 'merchant', 'webhook', 'revision', 'offers', 'receipts', 'events', 'captures' ) ) || ! is_bool( $data['enabled'] ?? null ) || ! in_array( $data['environment'] ?? null, array( 'sandbox', 'live' ), true ) || ! is_string( $data['merchant'] ?? null ) || ! is_string( $data['webhook'] ?? null ) || ! is_string( $data['revision'] ?? null ) ) {
+		if ( ! is_array( $data ) || array_diff( array_keys( $data ), array( 'enabled', 'environment', 'merchant', 'webhook', 'revision', 'credential_revision', 'offers', 'receipts', 'events', 'captures' ) ) || ! is_bool( $data['enabled'] ?? null ) || ! in_array( $data['environment'] ?? null, array( 'sandbox', 'live' ), true ) || ! is_string( $data['merchant'] ?? null ) || ! is_string( $data['webhook'] ?? null ) || ! self::vwv_revision( $data['revision'] ?? null, true ) || ( array_key_exists( 'credential_revision', $data ) && ! self::vwv_revision( $data['credential_revision'], true ) ) ) {
 			return self::vwv_error( 'state' );
 		}
 		foreach ( array( 'offers', 'receipts', 'events', 'captures' ) as $key ) {
@@ -129,6 +152,7 @@ final class VWV_PayPal {
 				return self::vwv_error( 'state' );
 			}
 		}
+		$data['credential_revision'] = $data['credential_revision'] ?? '';
 		return $data;
 	}
 
@@ -139,19 +163,21 @@ final class VWV_PayPal {
 	 * the main private resolver and are never written to payment receipts.
 	 *
 	 * @since 1.0.0
-	 * @param array $settings Exact enabled/environment/merchant/webhook values.
+	 * @param array       $settings Exact switches/provider IDs and optional credential_revision.
+	 * @param string|null $expected Optional exact config revision; null preserves legacy writes.
 	 * @return array|WP_Error Saved admission state or configuration denial.
 	 */
-	public static function vwv_configure( array $settings ) {
-		if ( ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || array_diff( array_keys( $settings ), array( 'enabled', 'environment', 'merchant', 'webhook' ) ) || ! is_bool( $settings['enabled'] ?? null ) || ! in_array( $settings['environment'] ?? null, array( 'sandbox', 'live' ), true ) || ! self::vwv_provider_id( $settings['merchant'] ?? null ) || ! self::vwv_provider_id( $settings['webhook'] ?? null ) ) {
+	public static function vwv_configure( array $settings, $expected = null ) {
+		$actor = self::vwv_actor();
+		if ( is_wp_error( $actor ) || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || array_diff( array_keys( $settings ), array( 'enabled', 'environment', 'merchant', 'webhook', 'credential_revision' ) ) || ! is_bool( $settings['enabled'] ?? null ) || ! in_array( $settings['environment'] ?? null, array( 'sandbox', 'live' ), true ) || ! self::vwv_provider_id( $settings['merchant'] ?? null ) || ! self::vwv_provider_id( $settings['webhook'] ?? null ) || ( null !== $expected && ! self::vwv_revision( $expected, true ) ) || ( array_key_exists( 'credential_revision', $settings ) && ! self::vwv_revision( $settings['credential_revision'], true ) ) ) {
 			return self::vwv_error( 'configuration' );
 		}
 		$revision = bin2hex( random_bytes( 16 ) );
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $settings, $revision ) {
+			static function ( $state ) use ( $settings, $revision, $expected, $actor ) {
 				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
+				if ( is_wp_error( $data ) || self::vwv_actor() !== $actor || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && $data['revision'] !== $expected ) ) {
+					return is_wp_error( $data ) ? $data : self::vwv_error( 'changed' );
 				}
 				$state['paypal'] = array_merge( $data, $settings, array( 'revision' => $revision ) );
 				return $state;
@@ -163,18 +189,20 @@ final class VWV_PayPal {
 	 * Switches the adapter independently, preserving all configuration/receipts.
 	 *
 	 * @since 1.0.0
-	 * @param bool $enabled Explicit administrator-selected value.
+	 * @param bool     $enabled Explicit administrator-selected value.
+	 * @param int|null $expected Optional exact Admission revision; null preserves legacy writes.
 	 * @return array|WP_Error Updated state or authorization failure.
 	 */
-	public static function vwv_enable( $enabled ) {
-		if ( ! is_bool( $enabled ) || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
+	public static function vwv_enable( $enabled, $expected = null ) {
+		$actor = self::vwv_actor();
+		if ( ! is_bool( $enabled ) || is_wp_error( $actor ) || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && ( ! is_int( $expected ) || $expected < 0 ) ) ) {
 			return self::vwv_error( 'permission' );
 		}
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $enabled ) {
+			static function ( $state ) use ( $enabled, $expected, $actor ) {
 				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
+				if ( is_wp_error( $data ) || self::vwv_actor() !== $actor || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && ( $state['revision'] ?? null ) !== $expected ) ) {
+					return is_wp_error( $data ) ? $data : self::vwv_error( 'changed' );
 				}
 				$data['enabled'] = $enabled;
 				$state['paypal'] = $data;
@@ -217,33 +245,20 @@ final class VWV_PayPal {
 	 * Assigns a server-priced offer to an actual owned protected file.
 	 *
 	 * @since 1.0.0
-	 * @param int   $file Positive file ID.
-	 * @param array $offer Typed fixed intended payment.
+	 * @param int         $file Positive file ID.
+	 * @param array       $offer Typed fixed intended payment.
+	 * @param string|null $expected Optional direct revision; empty means absent, null preserves legacy writes.
 	 * @return array|WP_Error Saved state or ownership/offer error.
 	 */
-	public static function vwv_offer( $file, array $offer ) {
-		$offer  = self::vwv_validate_offer( $offer );
-		$record = is_int( $file ) && 0 < $file ? VWV_Store::vwv_record( $file ) : self::vwv_error( 'file' );
-		if ( is_wp_error( $offer ) || is_wp_error( $record ) ) {
-			return is_wp_error( $offer ) ? $offer : $record;
-		}
-		if ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || get_current_user_id() !== $record['owner'] ) ) {
-			return self::vwv_error( 'permission' );
-		}
-		$revision = bin2hex( random_bytes( 16 ) );
-		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $offer, $revision ) {
-				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
-				}
-				$data['offers'][ $file ] = array(
+	public static function vwv_offer( $file, array $offer, $expected = null ) {
+		return self::vwv_bulk_offers(
+			array(
+				array(
+					'file'     => $file,
 					'offer'    => $offer,
-					'revision' => $revision,
-				);
-				$state['paypal']         = $data;
-				return $state;
-			}
+					'expected' => $expected,
+				),
+			)
 		);
 	}
 
@@ -259,7 +274,7 @@ final class VWV_PayPal {
 		if ( is_wp_error( $data ) ) {
 			return $data;
 		}
-		$ready = $data['enabled'] && self::vwv_provider_id( $data['merchant'] ) && self::vwv_provider_id( $data['webhook'] ) && ! is_wp_error( self::vwv_credentials( $data['environment'] ) ) && $data['offers'];
+		$ready = $data['enabled'] && self::vwv_provider_id( $data['merchant'] ) && self::vwv_provider_id( $data['webhook'] ) && ! is_wp_error( self::vwv_credentials( $data['environment'], $data['credential_revision'] ?? '' ) ) && $data['offers'];
 		return array(
 			'status'        => ! $data['enabled'] ? 'disabled' : ( $ready ? 'ready' : 'configuration_required' ),
 			'provider'      => 22,
@@ -313,6 +328,10 @@ final class VWV_PayPal {
 				$offer = $data['offers'][ $file ] ?? null;
 				if ( ! $data['enabled'] || ! self::vwv_provider_id( $data['merchant'] ) || ! self::vwv_provider_id( $data['webhook'] ) || ! is_array( $offer ) || ! is_array( $offer['offer'] ?? null ) || is_wp_error( self::vwv_validate_offer( $offer['offer'] ) ) || ! is_string( $offer['revision'] ?? null ) ) {
 					return self::vwv_error( 'configuration' );
+				}
+				$guard = self::vwv_create_candidate( $data, $file, $subject, $id );
+				if ( $guard instanceof WP_Error ) {
+					return $guard;
 				}
 				if ( isset( $data['receipts'][ $id ] ) ) {
 					return $state;
@@ -467,9 +486,10 @@ final class VWV_PayPal {
 	 * @since 1.0.0
 	 * @param string $id Internal receipt digest already authorized by caller/webhook.
 	 * @param bool   $prove Optional. Issue recipient request proof. Default false.
+	 * @param bool   $fulfill Optional. Execute native fulfillment. Default true.
 	 * @return array|WP_Error Current receipt status and ephemeral verified proof.
 	 */
-	private static function vwv_refresh( $id, $prove = false ) {
+	private static function vwv_refresh( $id, $prove = false, $fulfill = true ) {
 		foreach ( self::$vwv_proofs as $handle => $previous ) {
 			if ( $previous['receipt'] === $id ) {
 				unset( self::$vwv_proofs[ $handle ] );
@@ -534,12 +554,14 @@ final class VWV_PayPal {
 		} else {
 			$proof = '';
 		}
-		$processed = self::vwv_fulfill( $id );
-		if ( is_wp_error( $processed ) ) {
-			if ( '' !== $proof ) {
-				unset( self::$vwv_proofs[ $proof ] );
+		if ( $fulfill ) {
+			$processed = self::vwv_fulfill( $id );
+			if ( is_wp_error( $processed ) ) {
+				if ( '' !== $proof ) {
+					unset( self::$vwv_proofs[ $proof ] );
+				}
+				return $processed;
 			}
-			return $processed;
 		}
 		return array(
 			'receipt' => $id,
@@ -583,19 +605,55 @@ final class VWV_PayPal {
 		if ( ! is_callable( self::$vwv_bridge ) || ( 'grant' === $action && ( 'paid' !== $row['status'] || time() - $row['verified'] > 30 ) ) ) {
 			return self::vwv_error( 'bridge' );
 		}
-		$receipt = array_merge(
+		self::vwv_prepare_candidate_errors();
+		$identity = self::vwv_fulfillment_identity();
+		if ( is_wp_error( $identity ) ) {
+			return $identity;
+		}
+		foreach ( self::$vwv_fulfillments as $key => $old ) {
+			if ( $old['deadline'] <= time() ) {
+				unset( self::$vwv_fulfillments[ $key ] );
+			}
+		}
+		if ( count( self::$vwv_fulfillments ) >= 128 ) {
+			return self::vwv_error( 'capacity' );
+		}
+		$handle                            = bin2hex( random_bytes( 32 ) );
+		self::$vwv_fulfillments[ $handle ] = array(
+			'receipt'     => $id,
+			'action'      => $action,
+			'fingerprint' => self::vwv_fingerprint( $row ),
+			'deadline'    => time() + 30,
+			'actor'       => get_current_user_id(),
+			'session'     => wp_get_session_token(),
+			'identity'    => $identity,
+		);
+		$receipt                           = array_merge(
 			$row,
 			array(
 				'action'          => $action,
-				'idempotency_key' => hash( 'sha256', $id . ':' . $row['file'] . ':' . $row['user'] . ':' . $row['offer_revision'] . ':' . $action ),
+				'idempotency_key' => self::vwv_operation( $row, $action ),
 			)
 		);
-		$result  = call_user_func( self::$vwv_bridge, $receipt );
-		$patch   = true === $result ? array(
+		try {
+			$result = call_user_func( self::$vwv_bridge, $receipt, $handle );
+			if ( true === $result ) {
+				$current = VWV_Admission::vwv_read();
+				if ( is_wp_error( $current ) ) {
+					$result = $current;
+				} elseif ( array_key_exists( 'delivery', $current['paypal']['receipts'][ $id ] ?? array() ) ) {
+					$evidence = self::vwv_delivery_evidence( $current, $handle, $action );
+					$result   = is_wp_error( $evidence ) ? $evidence : true;
+				}
+			}
+		} finally {
+			unset( self::$vwv_fulfillments[ $handle ] );
+		}
+		$patch = true === $result ? array(
 			'fulfilled' => $action,
 			'failure'   => '',
 		) : array( 'failure' => 'bridge' );
-		$saved   = self::vwv_update( $id, $row, $patch );
+		$saved = self::vwv_update( $id, $row, $patch );
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
 		}
@@ -854,10 +912,10 @@ final class VWV_PayPal {
 	 * @return bool Whether all required security facts have their actual types.
 	 */
 	private static function vwv_receipt( array $row ) {
-		if ( array_diff( array_keys( $row ), array( 'id', 'file', 'user', 'session', 'offer', 'offer_revision', 'config_revision', 'order', 'capture', 'create_key', 'capture_key', 'created', 'paid', 'verified', 'status', 'revoked', 'fulfilled', 'failure' ) ) || ! is_array( $row['offer'] ?? null ) || self::vwv_validate_offer( $row['offer'] ) !== $row['offer'] ) {
+		if ( array_diff( array_keys( $row ), array( 'id', 'file', 'user', 'session', 'offer', 'offer_revision', 'config_revision', 'order', 'capture', 'create_key', 'capture_key', 'created', 'paid', 'verified', 'status', 'revoked', 'fulfilled', 'failure', 'delivery' ) ) || ! is_array( $row['offer'] ?? null ) || self::vwv_validate_offer( $row['offer'] ) !== $row['offer'] ) {
 			return false;
 		}
-		if ( ! self::vwv_digest( $row['id'] ?? null ) || ! self::vwv_digest( $row['session'] ?? null ) || ! is_int( $row['file'] ?? null ) || 1 > $row['file'] || ! is_int( $row['user'] ?? null ) || 0 > $row['user'] || ! is_array( $row['offer'] ?? null ) || is_wp_error( self::vwv_validate_offer( $row['offer'] ) ) || ! is_bool( $row['revoked'] ?? null ) || ! in_array( $row['status'] ?? null, array( 'creating', 'created', 'capturing', 'paid', 'revoked' ), true ) || ! in_array( $row['fulfilled'] ?? null, array( '', 'grant', 'revoke' ), true ) || ! is_string( $row['failure'] ?? null ) ) {
+		if ( ! self::vwv_digest( $row['id'] ?? null ) || ! self::vwv_digest( $row['session'] ?? null ) || ! is_int( $row['file'] ?? null ) || 1 > $row['file'] || ! is_int( $row['user'] ?? null ) || 0 > $row['user'] || ! is_array( $row['offer'] ?? null ) || self::vwv_is_error( self::vwv_validate_offer( $row['offer'] ) ) || ! is_bool( $row['revoked'] ?? null ) || ! in_array( $row['status'] ?? null, array( 'creating', 'created', 'capturing', 'paid', 'revoked' ), true ) || ! in_array( $row['fulfilled'] ?? null, array( '', 'grant', 'revoke' ), true ) || ! is_string( $row['failure'] ?? null ) ) {
 			return false;
 		}
 		foreach ( array( 'offer_revision', 'config_revision' ) as $key ) {
@@ -874,6 +932,9 @@ final class VWV_PayPal {
 			if ( ! is_string( $row[ $key ] ?? null ) || ( '' !== $row[ $key ] && ! self::vwv_provider_id( $row[ $key ] ) ) ) {
 				return false;
 			}
+		}
+		if ( array_key_exists( 'delivery', $row ) && ! self::vwv_delivery_receipt( $row['delivery'], $row ) ) {
+			return false;
 		}
 		return ( $row['create_key'] ?? null ) === $row['id'] . '-create' && ( $row['capture_key'] ?? null ) === $row['id'] . '-capture';
 	}
@@ -1053,11 +1114,11 @@ final class VWV_PayPal {
 	 * @return string|WP_Error Private token or setup/transport failure.
 	 */
 	private static function vwv_token( array $data, $base, $renew ) {
-		$credentials = self::vwv_credentials( $data['environment'] );
+		$credentials = self::vwv_credentials( $data['environment'], $data['credential_revision'] ?? '' );
 		if ( is_wp_error( $credentials ) ) {
 			return $credentials;
 		}
-		$key = hash( 'sha256', $base . ':' . $credentials['client_id'] . ':' . $credentials['secret'] );
+		$key = hash( 'sha256', $base . ':' . ( $data['credential_revision'] ?? '' ) . ':' . $credentials['client_id'] . ':' . $credentials['secret'] );
 		$old = self::$vwv_tokens[ $key ] ?? null;
 		if ( ! $renew && is_array( $old ) && time() < $old['expires'] ) {
 			return $old['token'];
@@ -1097,13 +1158,14 @@ final class VWV_PayPal {
 	 *
 	 * @since 1.0.0
 	 * @param string $environment Current fixed environment selector.
+	 * @param string $generation Optional exact private credential generation; default empty preserves legacy resolver arity.
 	 * @return array|WP_Error Valid private client credentials or setup requirement.
 	 */
-	private static function vwv_credentials( $environment ) {
-		if ( ! function_exists( 'sodium_bin2base64' ) || ! is_callable( self::$vwv_credentials ) ) {
+	private static function vwv_credentials( $environment, $generation = '' ) {
+		if ( ! function_exists( 'sodium_bin2base64' ) || ! is_callable( self::$vwv_credentials ) || ! in_array( $environment, array( 'sandbox', 'live' ), true ) || ! self::vwv_revision( $generation, true ) ) {
 			return self::vwv_error( 'configuration' );
 		}
-		$credentials = call_user_func( self::$vwv_credentials, $environment );
+		$credentials = '' === $generation ? call_user_func( self::$vwv_credentials, $environment ) : call_user_func( self::$vwv_credentials, $environment, $generation );
 		if ( ! is_array( $credentials ) || ! is_string( $credentials['client_id'] ?? null ) || ! is_string( $credentials['secret'] ?? null ) || 1 !== preg_match( '/^[A-Za-z0-9_-]{8,256}$/D', $credentials['client_id'] ) || 1 !== preg_match( '/^[!-~]{8,512}$/D', $credentials['secret'] ) ) {
 			return self::vwv_error( 'configuration' );
 		}
@@ -1118,7 +1180,7 @@ final class VWV_PayPal {
 	 * @return string SHA256 of exact immutable/current payment fields.
 	 */
 	private static function vwv_fingerprint( array $row ) {
-		unset( $row['fulfilled'], $row['failure'] );
+		unset( $row['fulfilled'], $row['failure'], $row['delivery'] );
 		return hash( 'sha256', wp_json_encode( $row ) );
 	}
 
@@ -1153,6 +1215,669 @@ final class VWV_PayPal {
 	 * @return WP_Error Actionable configuration/payment failure.
 	 */
 	private static function vwv_error( $reason, $retryable = false ) {
+		if ( self::$vwv_candidate_scope ) {
+			$error                                        = new WP_Error();
+			$error->errors[ 'vwv_paypal_' . $reason ]     = array( self::$vwv_candidate_message );
+			$error->error_data[ 'vwv_paypal_' . $reason ] = array( 'retryable' => $retryable );
+			return $error;
+		}
 		return new WP_Error( 'vwv_paypal_' . $reason, __( 'Review the payment configuration or retry verification of the intended payment.', 'vaultweave' ), array( 'retryable' => $retryable ) );
+	}
+	/**
+	 * Reads nonsecret configuration without calling the credential resolver.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Admission candidate.
+	 * @return array|WP_Error Configuration and current state revision.
+	 */
+	public static function vwv_config_state( array $state ) {
+		$data = self::vwv_namespace( $state );
+		if ( self::vwv_is_error( $data ) || ! is_int( $state['revision'] ?? null ) ) {
+			return self::vwv_is_error( $data ) ? $data : self::vwv_error( 'state' );
+		}
+		return array_intersect_key( $data, array_flip( array( 'enabled', 'environment', 'merchant', 'webhook', 'revision', 'credential_revision' ) ) ) + array( 'state_revision' => $state['revision'] );
+	}
+
+	/**
+	 * Reads only a strictly typed direct offer from the exact candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Admission candidate.
+	 * @param int   $file Protected file ID.
+	 * @return array|WP_Error Offer/revision, empty absence or malformed state.
+	 */
+	public static function vwv_offer_state( array $state, $file ) {
+		$data = self::vwv_namespace( $state );
+		if ( self::vwv_is_error( $data ) || ! is_int( $file ) || $file < 1 ) {
+			return self::vwv_is_error( $data ) ? $data : self::vwv_error( 'file' );
+		}
+		if ( ! array_key_exists( $file, $data['offers'] ) ) {
+			return array();
+		}
+		$row = $data['offers'][ $file ];
+		return is_array( $row ) && count( $row ) === 2 && ! array_diff( array_keys( $row ), array( 'offer', 'revision' ) ) && is_array( $row['offer'] ?? null ) && self::vwv_validate_offer( $row['offer'] ) === $row['offer'] && self::vwv_revision( $row['revision'] ?? null, false ) ? $row : self::vwv_error( 'state' );
+	}
+
+	/**
+	 * Reads private receipt facts; this is never a public response DTO.
+	 *
+	 * No ownership is inferred from an ID. The caller must authorize its own
+	 * recipient, maintenance or provider context before exposing any result.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact Admission candidate.
+	 * @param string $id Internal receipt digest.
+	 * @return array|WP_Error Strict private receipt or malformed/missing state.
+	 */
+	public static function vwv_receipt_state( array $state, $id ) {
+		$data = self::vwv_namespace( $state );
+		$row  = is_array( $data ) && self::vwv_digest( $id ) ? ( $data['receipts'][ $id ] ?? null ) : null;
+		return is_array( $row ) && ( $row['id'] ?? null ) === $id && self::vwv_receipt( $row ) ? $row : self::vwv_error( 'receipt' );
+	}
+
+	/**
+	 * Explicitly removes only the selected owned offer, retaining all receipts.
+	 *
+	 * @since 1.0.0
+	 * @param int         $file Protected file ID.
+	 * @param string|null $expected Expected direct revision, empty absence or null legacy write.
+	 * @return array|WP_Error Actual saved candidate or denial.
+	 */
+	public static function vwv_unoffer( $file, $expected = null ) {
+		return self::vwv_bulk_offers(
+			array(
+				array(
+					'file'     => $file,
+					'offer'    => null,
+					'expected' => $expected,
+				),
+			)
+		);
+	}
+
+	/**
+	 * Saves bounded offers atomically without changing unrelated maps or policy.
+	 *
+	 * @since 1.0.0
+	 * @param array $changes List of file/offer/expected; null offer explicitly removes.
+	 * @return array|WP_Error Actual saved candidate or current-ownership/revision denial.
+	 */
+	public static function vwv_bulk_offers( array $changes ) {
+		$actor = self::vwv_actor();
+		if ( is_wp_error( $actor ) || ! array_is_list( $changes ) || ! $changes || count( $changes ) > 100 ) {
+			return self::vwv_error( 'permission' );
+		}
+		$prepared = array();
+		foreach ( $changes as $change ) {
+			if ( ! is_array( $change ) || array_diff( array_keys( $change ), array( 'file', 'offer', 'expected' ) ) || ! array_key_exists( 'offer', $change ) || ! is_int( $change['file'] ?? null ) || $change['file'] < 1 || isset( $prepared[ $change['file'] ] ) || ( null !== ( $change['expected'] ?? null ) && ! self::vwv_revision( $change['expected'], true ) ) ) {
+				return self::vwv_error( 'offer' );
+			}
+			$file   = $change['file'];
+			$record = VWV_Store::vwv_record( $file );
+			$offer  = null === $change['offer'] ? null : ( is_array( $change['offer'] ) ? self::vwv_validate_offer( $change['offer'] ) : self::vwv_error( 'offer' ) );
+			if ( is_wp_error( $offer ) || ! self::vwv_owned_record( $record, $actor ) ) {
+				return is_wp_error( $offer ) ? $offer : self::vwv_error( 'permission' );
+			}
+			$prepared[ $file ] = array(
+				'record'   => $record,
+				'offer'    => $offer,
+				'expected' => $change['expected'] ?? null,
+				'revision' => bin2hex( random_bytes( 16 ) ),
+			);
+		}
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $prepared, $actor ) {
+				$data = self::vwv_namespace( $state );
+				if ( is_wp_error( $data ) || self::vwv_actor() !== $actor ) {
+					return is_wp_error( $data ) ? $data : self::vwv_error( 'permission' );
+				}
+				foreach ( $prepared as $file => $change ) {
+					$record = VWV_Store::vwv_record( $file );
+					$row    = self::vwv_offer_state( $state, $file );
+					if ( ! self::vwv_owned_record( $record, $actor ) || $record !== $change['record'] || is_wp_error( $row ) || ( null !== $change['expected'] && ( $row['revision'] ?? '' ) !== $change['expected'] ) ) {
+						return self::vwv_error( 'changed' );
+					}
+					if ( null === $change['offer'] ) {
+						unset( $data['offers'][ $file ] );
+					} else {
+						$data['offers'][ $file ] = array(
+							'offer'    => $change['offer'],
+							'revision' => $change['revision'],
+						);
+					}
+				}
+				$state['paypal'] = $data;
+				return $state;
+			}
+		);
+	}
+
+	/**
+	 * Validates a real request-local capability against the exact candidate.
+	 *
+	 * A verified provider callback may authorize bookkeeping, not recipient
+	 * admission. Only the existing recipient reconciliation proof permits bytes.
+	 * The trusted subject resolver must itself be a pure current-identity read.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact Admission candidate.
+	 * @param string $handle Private fulfill-only handle, never a browser value.
+	 * @param string $action Exact grant or revoke operation.
+	 * @return array|WP_Error Private row/action/key binding or denial; no effects.
+	 */
+	public static function vwv_fulfillment_candidate( array $state, $handle, $action ) {
+		$proof = self::vwv_digest( $handle ) ? ( self::$vwv_fulfillments[ $handle ] ?? null ) : null;
+		$data  = self::vwv_namespace( $state );
+		if ( ! is_array( $proof ) || self::vwv_is_error( $data ) || $proof['deadline'] <= time() || ! in_array( $action, array( 'grant', 'revoke' ), true ) || $proof['action'] !== $action || ! self::vwv_fulfillment_identity_matches( $proof['identity'] ?? null ) || ( ! self::$vwv_candidate_scope && ( get_current_user_id() !== $proof['actor'] || wp_get_session_token() !== $proof['session'] ) ) ) {
+			return self::vwv_error( 'fulfillment' );
+		}
+		$row = $data['receipts'][ $proof['receipt'] ] ?? null;
+		if ( ! is_array( $row ) || ! self::vwv_current( $data, $row ) || ! hash_equals( $proof['fingerprint'], self::vwv_fingerprint( $row ) ) || ( $row['revoked'] ? 'revoke' : 'grant' ) !== $action || ! self::vwv_provider_id( $row['capture'] ) || ( 'grant' === $action && ( 'paid' !== $row['status'] || $row['verified'] > time() || time() - $row['verified'] > 30 || $row['paid'] < 1 || ( $row['offer']['expires_after'] && time() >= $row['paid'] + $row['offer']['expires_after'] ) ) ) ) {
+			return self::vwv_error( 'fulfillment' );
+		}
+		return array(
+			'receipt'   => $row,
+			'action'    => $action,
+			'operation' => self::vwv_operation( $row, $action ),
+		);
+	}
+
+	/**
+	 * Claims one exact delivery operation in the caller's existing Admission CAS.
+	 *
+	 * An existing pending or uncertain claim is never replayable. Native effects
+	 * must follow only an actually committed fresh claim, outside this function.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Exact Admission candidate.
+	 * @param string     $handle Genuine current fulfillment capability.
+	 * @param string     $action Grant or revoke.
+	 * @param array|null $expected Exact completed prior grant receipt for revoke; null means absent.
+	 * @return array|WP_Error Next candidate or denial, never a native effect.
+	 */
+	public static function vwv_delivery_claim( array $state, $handle, $action, $expected = null ) {
+		$proof = self::vwv_fulfillment_candidate( $state, $handle, $action );
+		if ( self::vwv_is_error( $proof ) ) {
+			return $proof;
+		}
+		$row = $proof['receipt'];
+		$old = $row['delivery'] ?? null;
+		if ( $old !== $expected || ( null !== $old && ( 'completed' !== $old['status'] || 'grant' !== $old['action'] || 'revoke' !== $action ) ) ) {
+			return self::vwv_error( 'delivery_claim' );
+		}
+		$state['paypal']['receipts'][ $row['id'] ]['delivery'] = array(
+			'operation'   => $proof['operation'],
+			'action'      => $action,
+			'status'      => 'claimed',
+			'grant'       => $old['grant'] ?? 0,
+			'fingerprint' => $old['fingerprint'] ?? str_repeat( '0', 64 ),
+			'secret'      => $old['secret'] ?? '',
+		);
+		return $state;
+	}
+
+	/**
+	 * Records uncertainty without releasing or replacing the existing claim.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact candidate.
+	 * @param string $handle Genuine fulfillment capability.
+	 * @param string $action Exact grant or revoke.
+	 * @return array|WP_Error Next candidate or denial.
+	 */
+	public static function vwv_delivery_uncertain( array $state, $handle, $action ) {
+		$proof = self::vwv_fulfillment_candidate( $state, $handle, $action );
+		if ( self::vwv_is_error( $proof ) || ( $proof['receipt']['delivery']['operation'] ?? null ) !== $proof['operation'] || ! in_array( $proof['receipt']['delivery']['status'] ?? null, array( 'claimed', 'uncertain' ), true ) ) {
+			return self::vwv_error( 'delivery_claim' );
+		}
+		$state['paypal']['receipts'][ $proof['receipt']['id'] ]['delivery']['status'] = 'uncertain';
+		return $state;
+	}
+
+	/**
+	 * Completes only an exactly bound real grant candidate, never a boolean plan.
+	 *
+	 * The existing Delivery engine must first prove the actual native link
+	 * publication and sealed secret in this same candidate. This helper verifies
+	 * its typed grant/receipt binding; it cannot prove a post or encrypted box.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current candidate containing the independently validated native grant.
+	 * @param string $handle Genuine fulfillment capability.
+	 * @param string $action Grant or revoke.
+	 * @param int    $grant Positive native link ID.
+	 * @param string $secret Purpose-bound sealed hex box, empty only for revoke.
+	 * @return array|WP_Error Candidate with completed delivery receipt or denial.
+	 */
+	public static function vwv_delivery_finish( array $state, $handle, $action, $grant, $secret ) {
+		$proof = self::vwv_fulfillment_candidate( $state, $handle, $action );
+		if ( self::vwv_is_error( $proof ) || ! is_int( $grant ) || $grant < 1 || ! self::vwv_box( $secret, 'revoke' === $action ) ) {
+			return self::vwv_error( 'delivery_evidence' );
+		}
+		$row   = $proof['receipt'];
+		$old   = $row['delivery'] ?? null;
+		$value = $state['grants'][ $grant ] ?? null;
+		if ( ! is_array( $old ) || $old['operation'] !== $proof['operation'] || ! in_array( $old['status'], array( 'claimed', 'uncertain', 'completed' ), true ) || ! is_array( $value ) || ! self::vwv_payment_grant( $value, $row, $action ) || ( $old['grant'] && $old['grant'] !== $grant ) ) {
+			return self::vwv_error( 'delivery_evidence' );
+		}
+		$next = array(
+			'operation'   => $proof['operation'],
+			'action'      => $action,
+			'status'      => 'completed',
+			'grant'       => $grant,
+			'fingerprint' => self::vwv_grant_fingerprint( $value ),
+			'secret'      => $secret,
+		);
+		if ( 'completed' === $old['status'] && $old !== $next ) {
+			return self::vwv_error( 'delivery_evidence' );
+		}
+		$state['paypal']['receipts'][ $row['id'] ]['delivery'] = $next;
+		return $state;
+	}
+
+	/**
+	 * Verifies completed grant evidence without exposing the sealed secret.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact candidate.
+	 * @param string $handle Genuine fulfillment capability.
+	 * @param string $action Exact operation.
+	 * @return array|WP_Error Pathless receipt/operation/grant binding or denial.
+	 */
+	public static function vwv_delivery_evidence( array $state, $handle, $action ) {
+		$proof = self::vwv_fulfillment_candidate( $state, $handle, $action );
+		if ( self::vwv_is_error( $proof ) || 'completed' !== ( $proof['receipt']['delivery']['status'] ?? null ) ) {
+			return self::vwv_error( 'delivery_evidence' );
+		}
+		$row   = $proof['receipt'];
+		$value = $state['grants'][ $row['delivery']['grant'] ] ?? null;
+		if ( $row['delivery']['operation'] !== $proof['operation'] || ! is_array( $value ) || ! self::vwv_payment_grant( $value, $row, $action ) || ! hash_equals( $row['delivery']['fingerprint'], self::vwv_grant_fingerprint( $value ) ) ) {
+			return self::vwv_error( 'delivery_evidence' );
+		}
+		return array(
+			'receipt'     => $row['id'],
+			'operation'   => $proof['operation'],
+			'action'      => $action,
+			'grant'       => $row['delivery']['grant'],
+			'fingerprint' => $row['delivery']['fingerprint'],
+		);
+	}
+
+	/**
+	 * Defines stable grant identity; mutable revocation is checked separately.
+	 *
+	 * @since 1.0.0
+	 * @param array $grant Native grant candidate.
+	 * @return string Stable canonical SHA256, never a permission proof.
+	 */
+	public static function vwv_grant_fingerprint( array $grant ) {
+		$stable = array();
+		foreach ( array( 'file', 'user', 'mode', 'token_digest', 'starts', 'expires', 'max_uses', 'password_id', 'created' ) as $key ) {
+			$stable[ $key ] = $grant[ $key ] ?? null;
+		}
+		return hash( 'sha256', wp_json_encode( $stable ) );
+	}
+
+	/**
+	 * Checks typed exact receipt/grant provenance, not native publication.
+	 *
+	 * @since 1.0.0
+	 * @param array  $grant Native grant candidate.
+	 * @param array  $row Verified payment receipt.
+	 * @param string $action Current grant or revoke action.
+	 * @return bool Exact native grant-state binding.
+	 */
+	private static function vwv_payment_grant( array $grant, array $row, $action ) {
+		$binding = $grant['paypal'] ?? null;
+		if ( ! is_array( $binding ) || count( $binding ) !== 5 || array_diff( array_keys( $binding ), array( 'receipt', 'operation', 'offer_revision', 'config_revision', 'fingerprint' ) ) || ( $binding['receipt'] ?? null ) !== $row['id'] || ( $binding['operation'] ?? null ) !== self::vwv_operation( $row, 'grant' ) || ( $binding['offer_revision'] ?? null ) !== $row['offer_revision'] || ( $binding['config_revision'] ?? null ) !== $row['config_revision'] || ( $binding['fingerprint'] ?? null ) !== self::vwv_grant_fingerprint( $grant ) || ( $grant['file'] ?? null ) !== $row['file'] || ( $grant['user'] ?? null ) !== $row['user'] || ( $grant['revoked'] ?? null ) !== ( 'revoke' === $action ) || 'recipient' !== ( $grant['mode'] ?? null ) || $row['user'] < 1 || ! self::vwv_digest( $grant['token_digest'] ?? null ) || ( $grant['password_id'] ?? null ) !== '' || isset( $grant['forms'] ) || isset( $grant['access'] ) ) {
+			return false;
+		}
+		foreach ( array( 'starts', 'expires', 'max_uses', 'created' ) as $key ) {
+			if ( ! is_int( $grant[ $key ] ?? null ) || $grant[ $key ] < 0 ) {
+				return false;
+			}
+		}
+		$expires = $row['offer']['expires_after'] ? $row['paid'] + $row['offer']['expires_after'] : 0;
+		return $grant['created'] <= time() && ( $grant['expires'] ? $grant['starts'] < $grant['expires'] : ( 0 === $grant['starts'] && 0 === $expires ) ) && ( 'revoke' === $action || ( ( 0 === $grant['expires'] && 0 === $expires ) || ( $grant['expires'] > time() && ( ! $expires || $grant['expires'] <= $expires ) ) ) );
+	}
+
+	/**
+	 * Validates the optional bounded operation receipt without accepting authority.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Optional durable operation receipt.
+	 * @param array $row Owning payment receipt.
+	 * @return bool Exact typed schema and immutable operation association.
+	 */
+	private static function vwv_delivery_receipt( $value, array $row ) {
+		if ( ! is_array( $value ) || count( $value ) !== 6 || array_diff( array_keys( $value ), array( 'operation', 'action', 'status', 'grant', 'fingerprint', 'secret' ) ) || ! in_array( $value['action'] ?? null, array( 'grant', 'revoke' ), true ) || ! in_array( $value['status'] ?? null, array( 'claimed', 'uncertain', 'completed' ), true ) || ! is_int( $value['grant'] ?? null ) || $value['grant'] < 0 || ! self::vwv_digest( $value['fingerprint'] ?? null ) || ! self::vwv_box( $value['secret'] ?? null, 'completed' !== $value['status'] || 'revoke' === $value['action'] ) ) {
+			return false;
+		}
+		return ( $value['operation'] ?? null ) === self::vwv_operation( $row, $value['action'] ) && ( 'completed' !== $value['status'] || $value['grant'] > 0 );
+	}
+
+	/**
+	 * Derives the already established immutable fulfillment idempotency key.
+	 *
+	 * @since 1.0.0
+	 * @param array  $row Verified payment receipt.
+	 * @param string $action Grant or revoke.
+	 * @return string Exact existing operation digest.
+	 */
+	private static function vwv_operation( array $row, $action ) {
+		return hash( 'sha256', $row['id'] . ':' . $row['file'] . ':' . $row['user'] . ':' . $row['offer_revision'] . ':' . $action );
+	}
+
+	/**
+	 * Validates an opaque purpose-bound encrypted receipt representation.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Hex box; encryption validation belongs to the native publisher.
+	 * @param bool  $allow_empty Whether an empty box is permitted for this phase.
+	 * @return bool Bounded canonical representation only, never cryptographic evidence.
+	 */
+	private static function vwv_box( $value, $allow_empty ) {
+		return is_string( $value ) && ( ( $allow_empty && '' === $value ) || ( strlen( $value ) >= 2 && strlen( $value ) <= 16384 && 0 === strlen( $value ) % 2 && 1 === preg_match( '/^[a-f0-9]+$/D', $value ) ) );
+	}
+
+	/**
+	 * Captures only the actual positive native account and cookie session.
+	 *
+	 * @since 1.0.0
+	 * @return array|WP_Error Actual identity or denial.
+	 */
+	private static function vwv_actor() {
+		$user    = get_current_user_id();
+		$session = wp_get_session_token();
+		return is_int( $user ) && $user > 0 && is_string( $session ) && '' !== $session ? array( $user, $session ) : self::vwv_error( 'permission' );
+	}
+
+	/**
+	 * Rechecks native capability and current protected record ownership.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $record Native typed record or error.
+	 * @param array $actor Captured actual identity.
+	 * @return bool Current ownership/capability result.
+	 */
+	private static function vwv_owned_record( $record, array $actor ) {
+		return self::vwv_actor() === $actor && is_array( $record ) && 'protected' === ( $record['status'] ?? null ) && is_int( $record['owner'] ?? null ) && ( current_user_can( 'manage_vwv' ) || ( current_user_can( 'manage_own_vwv' ) && $record['owner'] === $actor[0] ) );
+	}
+
+	/**
+	 * Checks a canonical configuration/assignment generation.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Candidate generation.
+	 * @param bool  $allow_empty Whether an empty legacy/absence generation is accepted.
+	 * @return bool Exact generation syntax.
+	 */
+	private static function vwv_revision( $value, $allow_empty ) {
+		return is_string( $value ) && ( ( $allow_empty && '' === $value ) || 1 === preg_match( '/^[a-f0-9]{32}$/D', $value ) );
+	}
+
+	/**
+	 * Translates the ordinary safe message outside candidate transactions.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_prepare_candidate_errors() {
+		self::$vwv_candidate_message = __( 'Review the payment configuration or retry verification of the intended payment.', 'vaultweave' );
+	}
+
+	/**
+	 * Preserves ordinary error observers while keeping candidate reads callback-free.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Actual existing reader result.
+	 * @return bool Whether the result is a native error.
+	 */
+	private static function vwv_is_error( $value ) {
+		return self::$vwv_candidate_scope ? $value instanceof WP_Error : is_wp_error( $value );
+	}
+
+	/**
+	 * Reads existing typed configuration, offer and optional receipt without callbacks.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact Admission candidate.
+	 * @param int    $file Exact protected file ID.
+	 * @param string $receipt Optional. Exact receipt digest; empty means no receipt.
+	 * @return array|WP_Error Existing validated data or a callback-free denial.
+	 */
+	public static function vwv_candidate_state( array $state, int $file, string $receipt = '' ) {
+		$previous                  = self::$vwv_candidate_scope;
+		self::$vwv_candidate_scope = true;
+		try {
+			$config = self::vwv_config_state( $state );
+			$offer  = self::vwv_offer_state( $state, $file );
+			$row    = '' === $receipt ? null : self::vwv_receipt_state( $state, $receipt );
+			foreach ( array( $config, $offer, $row ) as $value ) {
+				if ( $value instanceof WP_Error ) {
+					return $value;
+				}
+			}
+			return array(
+				'config'  => $config,
+				'offer'   => $offer,
+				'receipt' => $row,
+			);
+		} finally {
+			self::$vwv_candidate_scope = $previous;
+		}
+	}
+
+	/**
+	 * Fences new receipt creation against every retained unresolved account charge.
+	 *
+	 * This fixed-purpose validator runs in the existing creation transaction. It
+	 * neither acquires another lock nor derives permission from elapsed time.
+	 *
+	 * @since 1.0.0
+	 * @param array  $data Validated current PayPal namespace.
+	 * @param int    $file Selected protected file.
+	 * @param array  $subject Actual positive account and native session.
+	 * @param string $id Deterministic existing operation identity.
+	 * @return true|WP_Error Callback-free retained-history decision.
+	 */
+	private static function vwv_create_candidate( array $data, $file, array $subject, $id ) {
+		$previous                  = self::$vwv_candidate_scope;
+		self::$vwv_candidate_scope = true;
+		try {
+			foreach ( $data['receipts'] as $key => $row ) {
+				if ( ! is_array( $row ) || ( $row['id'] ?? null ) !== $key || ! self::vwv_receipt( $row ) ) {
+					return self::vwv_error( 'receipt' );
+				}
+				if ( 1 > $subject['user'] || $row['user'] !== $subject['user'] || $row['file'] !== $file || in_array( $row['status'], array( 'paid', 'revoked' ), true ) ) {
+					continue;
+				}
+				if ( $key !== $id || $row['session'] !== $subject['session'] || $row['config_revision'] !== $data['revision'] || $row['offer_revision'] !== $data['offers'][ $file ]['revision'] || $row['offer'] !== $data['offers'][ $file ]['offer'] ) {
+					return self::vwv_error( 'unknown_create' );
+				}
+			}
+			return true;
+		} finally {
+			self::$vwv_candidate_scope = $previous;
+		}
+	}
+	/**
+	 * Refreshes current recipient payment facts without native grant effects.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Receipt digest owned by the actual current session.
+	 * @return array|WP_Error Current status and ephemeral verified proof.
+	 */
+	public static function vwv_access_proof( $id ) {
+		$loaded = self::vwv_load( $id, true );
+		return is_wp_error( $loaded ) ? $loaded : self::vwv_refresh( $id, true, false );
+	}
+
+	/**
+	 * Validates a genuine fulfillment handle without native observer callbacks.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current Admission candidate.
+	 * @param string $handle Request-local genuine fulfillment handle.
+	 * @param string $action Exact grant or revoke action.
+	 * @return array|WP_Error Current immutable operation and receipt.
+	 */
+	public static function vwv_fulfillment_state( array $state, string $handle, string $action ) {
+		$previous                  = self::$vwv_candidate_scope;
+		self::$vwv_candidate_scope = true;
+		try {
+			return self::vwv_fulfillment_candidate( $state, $handle, $action );
+		} finally {
+			self::$vwv_candidate_scope = $previous;
+		}
+	}
+
+	/**
+	 * Runs an existing fixed delivery receipt transition in pure candidate scope.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current Admission candidate.
+	 * @param string $handle Genuine fulfillment handle.
+	 * @param string $action Exact grant or revoke action.
+	 * @param string $step Fixed claim, uncertain, finish or evidence transition.
+	 * @param array  $input Exact transition inputs, never a callback.
+	 * @return array|WP_Error Updated candidate or safe completed evidence.
+	 */
+	public static function vwv_delivery_state( array $state, string $handle, string $action, string $step, array $input = array() ) {
+		$previous                  = self::$vwv_candidate_scope;
+		self::$vwv_candidate_scope = true;
+		try {
+			if ( ! is_array( $state['grants'] ?? null ) ) {
+				return self::vwv_error( 'delivery_evidence' );
+			}
+			if ( 'claim' === $step && ( ! $input || array_keys( $input ) === array( 'expected' ) ) ) {
+				return self::vwv_delivery_claim( $state, $handle, $action, $input['expected'] ?? null );
+			}
+			if ( 'finish' === $step && count( $input ) === 2 && ! array_diff( array_keys( $input ), array( 'grant', 'secret' ) ) ) {
+				return self::vwv_delivery_finish( $state, $handle, $action, $input['grant'], $input['secret'] );
+			}
+			if ( ! $input && 'uncertain' === $step ) {
+				return self::vwv_delivery_uncertain( $state, $handle, $action );
+			}
+			if ( ! $input && 'evidence' === $step ) {
+				return self::vwv_delivery_evidence( $state, $handle, $action );
+			}
+			return self::vwv_error( 'delivery_step' );
+		} finally {
+			self::$vwv_candidate_scope = $previous;
+		}
+	}
+
+	/**
+	 * Reads completed current payment grant provenance without claiming paid access.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current Admission candidate.
+	 * @param int   $grant Native grant identifier.
+	 * @return array|WP_Error Safe binding without token or encrypted secret.
+	 */
+	public static function vwv_payment_evidence( array $state, int $grant ) {
+		$previous                  = self::$vwv_candidate_scope;
+		self::$vwv_candidate_scope = true;
+		try {
+			$data = self::vwv_namespace( $state );
+			if ( $data instanceof WP_Error || $grant < 1 || ! is_array( $state['grants'] ?? null ) ) {
+				return self::vwv_error( 'delivery_evidence' );
+			}
+			$value = $state['grants'][ $grant ] ?? null;
+			if ( ! is_array( $value ) || ! is_array( $value['paypal'] ?? null ) || ! self::vwv_digest( $value['paypal']['receipt'] ?? null ) ) {
+				return self::vwv_error( 'delivery_evidence' );
+			}
+			$row = $data['receipts'][ $value['paypal']['receipt'] ] ?? null;
+			if ( ! is_array( $row ) || ! self::vwv_current( $data, $row ) || ( $row['revoked'] ? 'revoked' : 'paid' ) !== $row['status'] || $row['paid'] < 1 || ! self::vwv_provider_id( $row['capture'] ) ) {
+				return self::vwv_error( 'delivery_evidence' );
+			}
+			$action = $row['revoked'] ? 'revoke' : 'grant';
+			$proof  = $row['delivery'] ?? null;
+			if ( ! is_array( $proof ) || 'completed' !== $proof['status'] || $proof['action'] !== $action || $proof['grant'] !== $grant || ! self::vwv_payment_grant( $value, $row, $action ) || ! hash_equals( $proof['fingerprint'], self::vwv_grant_fingerprint( $value ) ) ) {
+				return self::vwv_error( 'delivery_evidence' );
+			}
+			return array(
+				'receipt'         => $row['id'],
+				'file'            => $row['file'],
+				'user'            => $row['user'],
+				'operation'       => $proof['operation'],
+				'config_revision' => $row['config_revision'],
+				'offer_revision'  => $row['offer_revision'],
+				'grant'           => $grant,
+				'fingerprint'     => $proof['fingerprint'],
+			);
+		} finally {
+			self::$vwv_candidate_scope = $previous;
+		}
+	}
+
+	/**
+	 * Captures actual native identity and cookie bytes outside candidate execution.
+	 *
+	 * @since 1.0.0
+	 * @return array|WP_Error Private request-lifetime identity snapshot.
+	 */
+	private static function vwv_fulfillment_identity() {
+		$user = wp_get_current_user();
+		if ( ! $user instanceof WP_User || ( $GLOBALS['current_user'] ?? null ) !== $user || ! is_int( $user->ID ) || $user->ID < 0 || get_current_user_id() !== $user->ID ) {
+			return self::vwv_error( 'fulfillment_identity' );
+		}
+		$cookie = self::vwv_fulfillment_cookie();
+		if ( false === $cookie || ( $user->ID > 0 && ( ! defined( 'LOGGED_IN_COOKIE' ) || ! is_string( $cookie[ LOGGED_IN_COOKIE ] ?? null ) || '' === $cookie[ LOGGED_IN_COOKIE ] ) ) ) {
+			return self::vwv_error( 'fulfillment_identity' );
+		}
+		return array(
+			'user'   => $user,
+			'id'     => $user->ID,
+			'cookie' => $cookie,
+		);
+	}
+
+	/**
+	 * Reads exact bounded native cookie bytes without hooks or decoding.
+	 *
+	 * @since 1.0.0
+	 * @return array|false Private native cookie snapshot or malformed input.
+	 */
+	private static function vwv_fulfillment_cookie() {
+		$names = array();
+		if ( defined( 'LOGGED_IN_COOKIE' ) ) {
+			$names[] = LOGGED_IN_COOKIE;
+		}
+		if ( defined( 'AUTH_COOKIE' ) ) {
+			$names[] = AUTH_COOKIE;
+		}
+		if ( defined( 'SECURE_AUTH_COOKIE' ) ) {
+			$names[] = SECURE_AUTH_COOKIE;
+		}
+		$values = array();
+		foreach ( $names as $name ) {
+			if ( ! isset( $_COOKIE[ $name ] ) ) {
+				$values[ $name ] = null;
+				continue;
+			}
+			if ( ! is_string( $_COOKIE[ $name ] ) ) {
+				return false;
+			}
+			$value = filter_var( wp_unslash( $_COOKIE[ $name ] ), FILTER_SANITIZE_ENCODED );
+			if ( ! is_string( $value ) || strlen( $value ) > 8192 ) {
+				return false;
+			}
+			$values[ $name ] = $value;
+		}
+		return $values;
+	}
+
+	/**
+	 * Compares native globals against the private prepared execution identity.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $proof Private identity snapshot from a genuine handle.
+	 * @return bool Whether the exact executor and native cookie are unchanged.
+	 */
+	private static function vwv_fulfillment_identity_matches( $proof ) {
+		$user = $GLOBALS['current_user'] ?? null;
+		return is_array( $proof ) && $user instanceof WP_User && ( $proof['user'] ?? null ) === $user && ( $proof['id'] ?? null ) === $user->ID && false !== ( $proof['cookie'] ?? false ) && self::vwv_fulfillment_cookie() === $proof['cookie'];
 	}
 }

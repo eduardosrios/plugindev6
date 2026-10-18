@@ -1,0 +1,52 @@
+.vwv-entitlement-ui {
+	background: #fff;
+	color: #17243b;
+	font: 14px/1.5 "-apple-system", "BlinkMacSystemFont", "Segoe UI", sans-serif;
+	max-width: 1100px;
+}
+.vwv-entitlement-ui .vwv-entitlement-panel, .vwv-entitlement-ui .vwv-entitlement-rule {
+	background: #fff;
+	color: #17243b;
+	border: 1px solid #d8e0ed;
+	border-radius: 4px;
+	margin: 16px 0;
+	padding: 12px;
+}
+.vwv-entitlement-ui h2 { font-size: 22px; margin: 0 0 16px; }
+.vwv-entitlement-ui h3 { font-size: 18px; margin: 0 0 12px; }
+.vwv-entitlement-ui form { border-top: 1px solid #d8e0ed; margin: 16px 0; padding-top: 16px; }
+.vwv-entitlement-ui label { display: block; font-weight: 600; margin: 10px 0 6px; }
+.vwv-entitlement-ui input[type="text"], .vwv-entitlement-ui select, .vwv-entitlement-ui textarea {
+	background: #fff;
+	border: 1px solid #526176;
+	border-radius: 3px;
+	box-sizing: border-box;
+	color: #17243b;
+	font: inherit;
+	max-width: 100%;
+	min-height: 40px;
+	padding: 8px;
+	width: 420px;
+}
+.vwv-entitlement-ui input[type="file"] { max-width: 100%; padding: 8px 0; }
+.vwv-entitlement-ui input[type="checkbox"] { margin: 0 8px 0 0; }
+.vwv-entitlement-ui button {
+	background: #1047dc;
+	border: 1px solid #1047dc;
+	border-radius: 3px;
+	color: #fff;
+	cursor: pointer;
+	font: inherit;
+	min-height: 40px;
+	padding: 8px 16px;
+}
+.vwv-entitlement-ui button:hover { background: #0d3ab5; color: #fff; }
+.vwv-entitlement-ui button:disabled { cursor: wait; opacity: .7; }
+.vwv-entitlement-ui input:focus, .vwv-entitlement-ui select:focus, .vwv-entitlement-ui textarea:focus, .vwv-entitlement-ui button:focus, .vwv-entitlement-ui a:focus { outline: 2px solid #1047dc; outline-offset: 2px; }
+.vwv-entitlement-ui .vwv-entitlement-feedback { background: #fff; color: #526176; margin: 8px 0; }
+.vwv-entitlement-ui .vwv-entitlement-error { background: #fff; color: #a22020; }
+.vwv-entitlement-ui code, .vwv-entitlement-ui pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+.vwv-entitlement-ui [hidden] { display: none; }
+@media (max-width: 600px) {
+	.vwv-entitlement-ui button { width: 100%; }
+}

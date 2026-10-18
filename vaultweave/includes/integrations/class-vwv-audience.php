@@ -16,6 +16,13 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Audience {
 
 	/**
+	 * Pure current setup and privacy observer installed by the shipped runtime.
+	 *
+	 * @var callable|null
+	 */
+	private static $vwv_boundary = null;
+
+	/**
 	 * Private current credential resolver.
 	 *
 	 * @var callable|null
@@ -97,19 +104,28 @@ final class VWV_Audience {
 		if ( ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
 			return self::vwv_error( 'permission' );
 		}
-		if ( ! is_string( $provider ) || ! isset( self::vwv_controls()[ $provider ] ) || array_diff( array_keys( $settings ), array( 'enabled', 'account', 'origin' ) ) || ! is_bool( $settings['enabled'] ?? null ) || ! self::vwv_identifier( $settings['account'] ?? null ) || ! self::vwv_origin( $provider, $settings['origin'] ?? null ) ) {
+		if ( array_key_exists( 'revision', $settings ) ) {
 			return self::vwv_error( 'configuration' );
 		}
 		$settings['revision'] = bin2hex( random_bytes( 16 ) );
+		$actor                = self::vwv_actor();
+		$initial              = VWV_Admission::vwv_read();
+		$data                 = is_wp_error( $initial ) ? $initial : self::vwv_namespace( $initial );
+		if ( is_wp_error( $data ) || ! is_string( $provider ) ) {
+			return self::vwv_error( 'configuration' );
+		}
+		$expected = $data['providers'][ $provider ] ?? null;
+		$boundary = self::vwv_boundary( $initial, 'configure', array( $provider, $expected, $settings ), $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $provider, $settings ) {
-				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
+			static function ( $state ) use ( $provider, $settings, $expected, $actor, $boundary ) {
+				$current = self::vwv_boundary( $state, 'configure', array( $provider, $expected, $settings ), $actor );
+				if ( is_wp_error( $current ) || $current !== $boundary ) {
+					return self::vwv_error( 'boundary' );
 				}
-				$data['providers'][ $provider ] = $settings;
-				$state['audience']              = $data;
-				return $state;
+				return self::vwv_configure_candidate( $state, $provider, $settings, $expected, $actor, false );
 			}
 		);
 	}
@@ -125,10 +141,6 @@ final class VWV_Audience {
 	 * @return array|WP_Error
 	 */
 	public static function vwv_assign( $file, array $targets, $purpose, $double = true ) {
-		$record = is_int( $file ) && 0 < $file ? VWV_Store::vwv_record( $file ) : null;
-		if ( ! is_array( $record ) || ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || get_current_user_id() !== (int) ( $record['owner'] ?? 0 ) ) ) ) {
-			return self::vwv_error( 'permission' );
-		}
 		$targets = self::vwv_targets( $targets );
 		if ( is_wp_error( $targets ) || ! self::vwv_identifier( $purpose ) || ! is_bool( $double ) ) {
 			return self::vwv_error( 'assignment' );
@@ -139,15 +151,24 @@ final class VWV_Audience {
 			'double'   => $double,
 			'revision' => bin2hex( random_bytes( 16 ) ),
 		);
+		$initial    = VWV_Admission::vwv_read();
+		$data       = is_wp_error( $initial ) ? $initial : self::vwv_namespace( $initial );
+		if ( is_wp_error( $data ) || ! is_int( $file ) || $file < 1 ) {
+			return self::vwv_error( 'assignment' );
+		}
+		$actor    = self::vwv_actor();
+		$expected = $data['files'][ $file ] ?? null;
+		$boundary = self::vwv_boundary( $initial, 'assign', array( $file, $expected, $assignment ), $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $assignment ) {
-				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
+			static function ( $state ) use ( $file, $assignment, $expected, $actor, $boundary ) {
+				$current = self::vwv_boundary( $state, 'assign', array( $file, $expected, $assignment ), $actor );
+				if ( is_wp_error( $current ) || $current !== $boundary ) {
+					return self::vwv_error( 'boundary' );
 				}
-				$data['files'][ $file ] = $assignment;
-				$state['audience']      = $data;
-				return $state;
+				return self::vwv_assign_candidate( $state, $file, $assignment, $expected, $actor, false );
 			}
 		);
 	}
@@ -277,10 +298,28 @@ final class VWV_Audience {
 		if ( true !== $affirmative || is_wp_error( $subject ) || ! self::vwv_digest( $operation, 64 ) ) {
 			return self::vwv_error( 'consent' );
 		}
-		$id    = hash( 'sha256', $subject['session'] . ':' . $subject['user'] . ':' . $file . ':' . $operation );
+		$initial    = VWV_Admission::vwv_read();
+		$assignment = is_wp_error( $initial ) ? $initial : self::vwv_assignments( $initial, $file );
+		$actor      = array(
+			'user'    => $subject['user'],
+			'session' => $subject['session'],
+		);
+		$binding    = array( $file, $operation, $subject, $assignment );
+		$boundary   = is_wp_error( $initial ) ? $initial : self::vwv_boundary( $initial, 'submit', $binding, $actor );
+		if ( is_wp_error( $assignment ) || ! $assignment || is_wp_error( $boundary ) ) {
+			return self::vwv_error( 'consent' );
+		}
+		$id = self::vwv_intended_receipt( $file, $operation, $subject['user'], $subject['session'] );
+		if ( is_wp_error( $id ) ) {
+			return $id;
+		}
 		$now   = time();
 		$saved = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $subject, $id, $now ) {
+			static function ( $state ) use ( $file, $subject, $id, $now, $assignment, $actor, $binding, $boundary ) {
+				$before = $state;
+				if ( self::vwv_subject() !== $subject || self::vwv_assignments( $state, $file ) !== $assignment || self::vwv_boundary( $state, 'submit', $binding, $actor ) !== $boundary ) {
+					return self::vwv_error( 'consent' );
+				}
 				$data       = self::vwv_namespace( $state );
 				$assignment = self::vwv_assignments( $state, $file );
 				if ( is_wp_error( $data ) || is_wp_error( $assignment ) || ! $assignment ) {
@@ -328,7 +367,7 @@ final class VWV_Audience {
 					'deliveries' => $deliveries,
 				);
 				$state['audience']          = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		if ( is_wp_error( $saved ) ) {
@@ -354,17 +393,35 @@ final class VWV_Audience {
 		if ( is_wp_error( $row ) || ! is_callable( self::$vwv_confirmation ) || true !== call_user_func( self::$vwv_confirmation, $row ) ) {
 			return self::vwv_error( 'confirmation' );
 		}
+		$subject = self::vwv_subject();
+		$initial = VWV_Admission::vwv_read();
+		if ( is_wp_error( $subject ) || is_wp_error( $initial ) ) {
+			return self::vwv_error( 'consent' );
+		}
+		$actor    = array(
+			'user'    => $subject['user'],
+			'session' => $subject['session'],
+		);
+		$binding  = array( $id, $row, $subject );
+		$boundary = self::vwv_boundary( $initial, 'confirm', $binding, $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
 		$now = time();
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $row, $now ) {
+			static function ( $state ) use ( $id, $row, $now, $subject, $actor, $binding, $boundary ) {
+				$before = $state;
+				if ( self::vwv_subject() !== $subject || self::vwv_boundary( $state, 'confirm', $binding, $actor ) !== $boundary ) {
+					return self::vwv_error( 'consent' );
+				}
 				$data    = self::vwv_namespace( $state );
 				$current = self::vwv_current( $data, $id );
-				if ( is_wp_error( $current ) || $current['assignment'] !== $row['assignment'] || $current['subject'] !== $row['subject'] ) {
+				if ( is_wp_error( $current ) || $current['assignment'] !== $row['assignment'] || $current['subject'] !== $row['subject'] || ! self::vwv_owner_current( $current, $subject ) ) {
 					return self::vwv_error( 'consent' );
 				}
 				$data['receipts'][ $id ]['confirmed'] = $current['confirmed'] ? $current['confirmed'] : $now;
 				$state['audience']                    = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 	}
@@ -381,15 +438,33 @@ final class VWV_Audience {
 		if ( is_wp_error( $row ) ) {
 			return $row;
 		}
+		$subject = self::vwv_subject();
+		$initial = VWV_Admission::vwv_read();
+		if ( is_wp_error( $subject ) || is_wp_error( $initial ) ) {
+			return self::vwv_error( 'consent' );
+		}
+		$actor    = array(
+			'user'    => $subject['user'],
+			'session' => $subject['session'],
+		);
+		$binding  = array( $id, $row, $subject );
+		$boundary = self::vwv_boundary( $initial, 'withdraw', $binding, $actor );
+		if ( is_wp_error( $boundary ) ) {
+			return $boundary;
+		}
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $row ) {
+			static function ( $state ) use ( $id, $row, $subject, $actor, $binding, $boundary ) {
+				$before = $state;
+				if ( self::vwv_subject() !== $subject || self::vwv_boundary( $state, 'withdraw', $binding, $actor ) !== $boundary ) {
+					return self::vwv_error( 'consent' );
+				}
 				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) || ! isset( $data['receipts'][ $id ] ) || $data['receipts'][ $id ]['subject'] !== $row['subject'] ) {
+				if ( is_wp_error( $data ) || ! isset( $data['receipts'][ $id ] ) || $data['receipts'][ $id ] !== $row || ! self::vwv_owner_current( $row, $subject ) ) {
 					return self::vwv_error( 'consent' );
 				}
 				$data['receipts'][ $id ]['withdrawn'] = true;
 				$state['audience']                    = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 	}
@@ -449,14 +524,15 @@ final class VWV_Audience {
 		$now   = time();
 		$saved = VWV_Admission::vwv_change(
 			static function ( $state ) use ( $id, $provider, $lease, $now ) {
-				$data = self::vwv_namespace( $state );
-				$row  = self::vwv_current( $data, $id, $provider );
+				$before = $state;
+				$data   = self::vwv_namespace( $state );
+				$row    = self::vwv_current( $data, $id, $provider );
 				if ( is_wp_error( $row ) || ! $row['confirmed'] ) {
 					return self::vwv_error( 'consent' );
 				}
 				$delivery = $row['deliveries'][ $provider ];
 				if ( ! in_array( $delivery['status'], array( 'queued', 'retry', 'partial' ), true ) ) {
-					return $state;
+					return self::vwv_privacy_publish( $before, $state );
 				}
 				if ( 12 <= $delivery['attempts'] ) {
 					$delivery['status']                                 = 'error';
@@ -465,7 +541,7 @@ final class VWV_Audience {
 					$delivery['until']                                  = 0;
 					$data['receipts'][ $id ]['deliveries'][ $provider ] = $delivery;
 					$state['audience']                                  = $data;
-					return $state;
+					return self::vwv_privacy_publish( $before, $state );
 				}
 				if ( $delivery['until'] > $now || $delivery['retry'] > $now ) {
 					return self::vwv_error( 'busy', true );
@@ -475,7 +551,7 @@ final class VWV_Audience {
 				++$delivery['attempts'];
 				$data['receipts'][ $id ]['deliveries'][ $provider ] = $delivery;
 				$state['audience']                                  = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 		if ( is_wp_error( $saved ) ) {
@@ -988,8 +1064,9 @@ final class VWV_Audience {
 		$now = time();
 		return VWV_Admission::vwv_change(
 			static function ( $state ) use ( $id, $provider, $lease, $patch, $now ) {
-				$data = self::vwv_namespace( $state );
-				$row  = self::vwv_current( $data, $id, $provider );
+				$before = $state;
+				$data   = self::vwv_namespace( $state );
+				$row    = self::vwv_current( $data, $id, $provider );
 				if ( is_wp_error( $row ) || ! $row['confirmed'] ) {
 					return self::vwv_error( 'consent' );
 				}
@@ -1004,7 +1081,7 @@ final class VWV_Audience {
 				}
 				$data['receipts'][ $id ]['deliveries'][ $provider ] = array_merge( $delivery, $patch );
 				$state['audience']                                  = $data;
-				return $state;
+				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
 	}
@@ -1053,7 +1130,7 @@ final class VWV_Audience {
 		$state   = VWV_Admission::vwv_read();
 		$data    = is_wp_error( $state ) ? $state : self::vwv_namespace( $state );
 		$row     = is_array( $data ) && self::vwv_digest( $id, 64 ) ? ( $data['receipts'][ $id ] ?? null ) : null;
-		return ! is_wp_error( $subject ) && is_array( $row ) && self::vwv_person( $row['subject'] ?? null ) && $row['subject']['user'] === $subject['user'] && $row['subject']['session'] === $subject['session'] && $row['subject']['email'] === $subject['email'] ? $row : self::vwv_error( 'subject' );
+		return ! is_wp_error( $subject ) && is_array( $row ) && self::vwv_owner_current( $row, $subject ) ? $row : self::vwv_error( 'subject' );
 	}
 
 	/**
@@ -1268,5 +1345,231 @@ final class VWV_Audience {
 	 */
 	private static function vwv_error( $code, $retryable = false ) {
 		return new WP_Error( 'vwv_audience_' . $code, __( 'The audience transfer needs attention. Check consent, selected targets and provider setup.', 'vaultweave' ), array( 'retryable' => $retryable ) );
+	}
+
+	/**
+	 * Installs the pure current setup and privacy observation bridge.
+	 *
+	 * @since 1.0.0
+	 * @param callable $bridge Receives candidate state, operation and exact binding.
+	 */
+	public static function vwv_set_boundary( callable $bridge ) {
+		self::$vwv_boundary = $bridge;
+	}
+
+	/**
+	 * Captures the actual management account and native session.
+	 *
+	 * @since 1.0.0
+	 * @return array Current account and session digest, or an empty legacy session.
+	 */
+	private static function vwv_actor() {
+		$token = function_exists( 'wp_get_session_token' ) ? wp_get_session_token() : '';
+		return array(
+			'user'    => get_current_user_id(),
+			'session' => '' === $token ? '' : hash( 'sha256', $token ),
+		);
+	}
+
+	/**
+	 * Checks the actual current actor without replacing native identity.
+	 *
+	 * @since 1.0.0
+	 * @param array $actor Previously observed account and session.
+	 * @return bool Whether the actual actor still matches.
+	 */
+	private static function vwv_actor_current( array $actor ) {
+		if ( array_keys( $actor ) !== array( 'user', 'session' ) || ! is_int( $actor['user'] ) || $actor['user'] < 0 || ! is_string( $actor['session'] ) || get_current_user_id() !== $actor['user'] ) {
+			return false;
+		}
+		if ( $actor['user'] ) {
+			return get_userdata( $actor['user'] ) && ( null === self::$vwv_boundary || self::vwv_actor() === $actor );
+		}
+		$subject = self::vwv_subject();
+		return ! is_wp_error( $subject ) && $actor['session'] === $subject['session'];
+	}
+
+	/**
+	 * Validates a typed pure observation of this exact candidate and operation.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Candidate admission state.
+	 * @param string $operation Exact operation name.
+	 * @param array  $binding Immutable operation facts.
+	 * @param array  $actor Actual account and session snapshot.
+	 * @return array|null|WP_Error Typed observation, legacy absence or rejection.
+	 */
+	private static function vwv_boundary( array $state, $operation, array $binding, array $actor ) {
+		if ( ! self::vwv_actor_current( $actor ) ) {
+			return self::vwv_error( 'subject' );
+		}
+		if ( null === self::$vwv_boundary ) {
+			return null;
+		}
+		$data = self::vwv_namespace( $state );
+		if ( is_wp_error( $data ) || ! preg_match( '/^[a-f0-9]{64}$/D', $actor['session'] ) ) {
+			return self::vwv_error( 'boundary' );
+		}
+		try {
+			$observation = call_user_func( self::$vwv_boundary, $state, $operation, $binding );
+		} catch ( Throwable $exception ) {
+			return self::vwv_error( 'boundary' );
+		}
+		$namespace = hash( 'sha256', wp_json_encode( $data ) );
+		$digest    = hash( 'sha256', wp_json_encode( $binding ) );
+		if ( is_wp_error( $observation ) ) {
+			return $observation;
+		}
+		if ( ! is_array( $observation ) || array_diff( array_keys( $observation ), array( 'schema', 'namespace', 'epoch', 'binding', 'actor', 'session' ) ) || 1 !== ( $observation['schema'] ?? null ) || ! is_int( $observation['epoch'] ?? null ) || $observation['epoch'] < 0 || ( $observation['namespace'] ?? null ) !== $namespace || ( $observation['binding'] ?? null ) !== $digest || ( $observation['actor'] ?? null ) !== $actor['user'] || ( $observation['session'] ?? null ) !== $actor['session'] ) {
+			return self::vwv_error( 'boundary' );
+		}
+		return $observation;
+	}
+
+
+	/**
+	 * Applies an exact prepared configuration inside the caller's existing CAS.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Candidate admission state.
+	 * @param string     $provider Selected provider identifier.
+	 * @param array      $settings Validated public configuration with prepared revision.
+	 * @param array|null $expected Exact old configuration, or null for an absent row.
+	 * @param array      $actor Actual native account and session snapshot.
+	 * @return array|WP_Error Next whole state or rejection; no persistence is performed.
+	 */
+	public static function vwv_configure_state( array $state, $provider, array $settings, $expected, array $actor ) {
+		return self::vwv_configure_candidate( $state, $provider, $settings, $expected, $actor, true );
+	}
+
+	/**
+	 * Shares configuration validation with the unchanged public wrapper contract.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Candidate admission state.
+	 * @param string     $provider Selected provider.
+	 * @param array      $settings Prepared configuration including revision.
+	 * @param array|null $expected Exact previous row or absence.
+	 * @param array      $actor Actual initiating actor.
+	 * @param bool       $required Whether the runtime boundary is mandatory.
+	 * @return array|WP_Error Next whole candidate or rejection.
+	 */
+	private static function vwv_configure_candidate( array $state, $provider, array $settings, $expected, array $actor, $required ) {
+		$before = $state;
+		if ( ! self::vwv_actor_current( $actor ) || $actor['user'] < 1 || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && ! is_array( $expected ) ) || ! is_string( $settings['revision'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $settings['revision'] ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		if ( ! is_string( $provider ) || ! isset( self::vwv_controls()[ $provider ] ) || array_diff( array_keys( $settings ), array( 'enabled', 'account', 'origin', 'revision' ) ) || ! is_bool( $settings['enabled'] ?? null ) || ! self::vwv_identifier( $settings['account'] ?? null ) || ! self::vwv_origin( $provider, $settings['origin'] ?? null ) ) {
+			return self::vwv_error( 'configuration' );
+		}
+		$data = self::vwv_namespace( $state );
+		if ( is_wp_error( $data ) || ( $data['providers'][ $provider ] ?? null ) !== $expected ) {
+			return self::vwv_error( 'configuration' );
+		}
+		$observation = self::vwv_boundary( $state, 'configure', array( $provider, $expected, $settings ), $actor );
+		if ( is_wp_error( $observation ) || ( $required && null === $observation ) ) {
+			return is_wp_error( $observation ) ? $observation : self::vwv_error( 'boundary' );
+		}
+		$data['providers'][ $provider ] = $settings;
+		$state['audience']              = $data;
+		return self::vwv_privacy_publish( $before, $state );
+	}
+
+
+	/**
+	 * Applies an exact prepared file assignment in the caller's candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Candidate admission state.
+	 * @param int        $file Existing native file ID.
+	 * @param array      $assignment Prepared targets, purpose, double flag and revision.
+	 * @param array|null $expected Exact previous assignment, or null for absence.
+	 * @param array      $actor Actual native account and session snapshot.
+	 * @return array|WP_Error Next whole state or rejection without persistence.
+	 */
+	public static function vwv_assign_state( array $state, $file, array $assignment, $expected, array $actor ) {
+		return self::vwv_assign_candidate( $state, $file, $assignment, $expected, $actor, true );
+	}
+
+	/**
+	 * Shares assignment validation and fresh native ownership checks.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Candidate admission state.
+	 * @param int        $file Existing file ID.
+	 * @param array      $assignment Prepared immutable assignment.
+	 * @param array|null $expected Exact previous assignment or absence.
+	 * @param array      $actor Actual initiating account and session.
+	 * @param bool       $required Whether a typed boundary is mandatory.
+	 * @return array|WP_Error Next whole candidate or rejection.
+	 */
+	private static function vwv_assign_candidate( array $state, $file, array $assignment, $expected, array $actor, $required ) {
+		$before = $state;
+		$record = is_int( $file ) && $file > 0 ? VWV_Store::vwv_record( $file ) : null;
+		if ( ! self::vwv_actor_current( $actor ) || ! is_array( $record ) || ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || ( $record['owner'] ?? null ) !== $actor['user'] ) ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		if ( array_diff( array_keys( $assignment ), array( 'targets', 'purpose', 'double', 'revision' ) ) || ! is_array( $assignment['targets'] ?? null ) || ! self::vwv_identifier( $assignment['purpose'] ?? null ) || ! is_bool( $assignment['double'] ?? null ) || ! is_string( $assignment['revision'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $assignment['revision'] ) || ( null !== $expected && ! is_array( $expected ) ) ) {
+			return self::vwv_error( 'assignment' );
+		}
+		$targets = self::vwv_targets( $assignment['targets'] );
+		$data    = self::vwv_namespace( $state );
+		if ( is_wp_error( $targets ) || $targets !== $assignment['targets'] || is_wp_error( $data ) || ( $data['files'][ $file ] ?? null ) !== $expected ) {
+			return self::vwv_error( 'assignment' );
+		}
+		$boundary = self::vwv_boundary( $state, 'assign', array( $file, $expected, $assignment ), $actor );
+		if ( is_wp_error( $boundary ) || ( $required && null === $boundary ) ) {
+			return is_wp_error( $boundary ) ? $boundary : self::vwv_error( 'boundary' );
+		}
+		$data['files'][ $file ] = $assignment;
+		$state['audience']      = $data;
+		return self::vwv_privacy_publish( $before, $state );
+	}
+
+	/**
+	 * Matches a current verified subject to an existing consent owner.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Existing consent receipt.
+	 * @param array $subject Actual current verified subject.
+	 * @return bool Whether the same account or exact guest continuity owns it.
+	 */
+	private static function vwv_owner_current( array $row, array $subject ) {
+		$owner = $row['subject'] ?? null;
+		return self::vwv_person( $owner ) && $owner['user'] === $subject['user'] && $owner['email'] === $subject['email'] && ( $subject['user'] > 0 ? (bool) get_userdata( $subject['user'] ) : $owner['session'] === $subject['session'] );
+	}
+	/**
+	 * Computes the original intended receipt without recording consent.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Native file ID.
+	 * @param string $operation Server operation digest.
+	 * @param int    $user Actual subject ID, zero for a guest.
+	 * @param string $session Native continuity digest.
+	 * @return string|WP_Error Intended ID or invalid input.
+	 */
+	public static function vwv_intended_receipt( int $file, string $operation, int $user, string $session ) {
+		if ( $file < 1 || $user < 0 || ! self::vwv_digest( $operation, 64 ) || ! self::vwv_digest( $session, 64 ) ) {
+			return self::vwv_error( 'consent' );
+		}
+		return hash( 'sha256', $session . ':' . $user . ':' . $file . ':' . $operation );
+	}
+
+	/**
+	 * Publishes a strict candidate through the genuine privacy barrier.
+	 *
+	 * @since 1.0.0
+	 * @param array $before Original candidate.
+	 * @param array $next Authorized domain candidate.
+	 * @return array|WP_Error Candidate or unavailable privacy integration.
+	 */
+	private static function vwv_privacy_publish( array $before, array $next ) {
+		if ( null === self::$vwv_boundary ) {
+			return $next;
+		}
+		if ( ! is_callable( array( 'VWV_Reports', 'vwv_audience_write' ) ) ) {
+			return self::vwv_error( 'boundary' );
+		}
+		return VWV_Reports::vwv_audience_write( $before, $next, 'audience' );
 	}
 }

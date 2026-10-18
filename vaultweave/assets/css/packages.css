@@ -1,0 +1,83 @@
+.vwv-package-ui {
+	margin: 20px 0;
+	padding: 20px;
+	border: 1px solid #d7dce5;
+	border-radius: 4px;
+	background: #fff;
+	color: #172033;
+}
+.vwv-package-ui fieldset {
+	min-width: 0;
+	margin: 16px 0;
+	padding: 16px;
+	border: 1px solid #d7dce5;
+	border-radius: 4px;
+}
+.vwv-package-ui legend {
+	padding: 0 6px;
+	font-weight: 600;
+}
+.vwv-package-ui label {
+	display: block;
+	margin: 8px 0;
+}
+.vwv-package-ui input[type="text"], .vwv-package-ui input[type="password"] {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 480px;
+	padding: 10px;
+	border: 1px solid #687489;
+	border-radius: 4px;
+	background: #fff;
+	color: #172033;
+}
+.vwv-package-ui button, .vwv-package-ui a[data-vwv-package-save] {
+	display: inline-block;
+	margin: 8px 8px 8px 0;
+	padding: 10px 14px;
+	border: 1px solid #1047dc;
+	border-radius: 4px;
+	background: #1047dc;
+	color: #fff;
+	font: inherit;
+	text-decoration: none;
+	cursor: pointer;
+}
+.vwv-package-ui button:disabled {
+	border-color: #687489;
+	background: #e8ebf0;
+	color: #495365;
+	cursor: default;
+}
+.vwv-package-ui button:focus-visible, .vwv-package-ui a:focus-visible, .vwv-package-ui input:focus-visible, .vwv-package-ui output:focus {
+	outline: 2px solid #1047dc;
+	outline-offset: 3px;
+}
+.vwv-package-ui output {
+	display: block;
+	margin-top: 16px;
+	padding: 12px;
+	border-left: 3px solid #1047dc;
+	background: #f1f5ff;
+	color: #172033;
+}
+.vwv-public .vwv-package-ui [hidden] {
+	display: none;
+}
+.vwv-public .vwv-package-ui input[type="checkbox"] {
+	display: inline-block;
+	width: 20px;
+	height: 20px;
+	min-height: 0;
+	margin: 0 8px 0 0;
+	vertical-align: middle;
+}
+.vwv-package-member {
+	padding: 10px 0;
+	border-bottom: 1px solid #d7dce5;
+}
+@media (max-width: 600px) {
+	.vwv-package-ui button {
+		width: 100%;
+	}
+}

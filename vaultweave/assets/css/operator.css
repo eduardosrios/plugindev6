@@ -1,0 +1,89 @@
+.vwv-operator {
+	color: #17243b;
+	background: #fff;
+	max-width: 960px;
+}
+.vwv-operator h1, .vwv-operator h3, .vwv-operator h4 {
+	color: #1047dc;
+	background: #fff;
+}
+.vwv-operator-card {
+	border: 1px solid #d3dcef;
+	border-radius: 4px;
+	margin: 16px 0;
+	padding: 16px;
+}
+.vwv-operator-field {
+	display: block;
+	font-weight: 600;
+	margin: 12px 0;
+}
+.vwv-operator input[type="text"], .vwv-operator input[type="password"], .vwv-operator input[type="number"] {
+	box-sizing: border-box;
+	display: block;
+	min-height: 44px;
+	width: 100%;
+	max-width: 560px;
+	margin-top: 4px;
+	border: 1px solid #51617e;
+	border-radius: 4px;
+	padding: 8px;
+	color: #17243b;
+	background: #fff;
+}
+.vwv-operator-choice {
+	align-items: center;
+	display: inline-flex;
+	gap: 8px;
+	min-height: 44px;
+	padding-right: 16px;
+}
+.vwv-operator button {
+	min-height: 44px;
+	margin: 8px 0;
+	border: 1px solid #1047dc;
+	border-radius: 4px;
+	padding: 8px 16px;
+	color: #fff;
+	background: #1047dc;
+	cursor: pointer;
+}
+.vwv-operator :focus-visible {
+	outline: 3px solid #1047dc;
+	outline-offset: 3px;
+}
+.vwv-operator button:disabled {
+	cursor: wait;
+	opacity: .65;
+}
+.vwv-operator-key {
+	border-top: 1px solid #d3dcef;
+	padding: 12px 0;
+	overflow-wrap: anywhere;
+}
+.vwv-operator-warning, .vwv-operator-feedback {
+	border-left: 4px solid #1047dc;
+	padding: 12px;
+	color: #17243b;
+	background: #f1f5ff;
+}
+.vwv-operator [role="alert"] {
+	border-left-color: #a52222;
+}
+.vwv-operator-secret {
+	display: block;
+	overflow-wrap: anywhere;
+	padding: 16px;
+	border: 1px solid #51617e;
+	border-radius: 4px;
+	color: #17243b;
+	background: #fff;
+}
+.vwv-operator code {
+	overflow-wrap: anywhere;
+}
+.vwv-operator-response {
+	margin: 16px auto;
+	padding: 16px;
+	font: 16px/1.5 system-ui, sans-serif;
+}

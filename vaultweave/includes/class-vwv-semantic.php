@@ -84,8 +84,20 @@ final class VWV_Semantic {
 		}
 		$next['schema']   = 1;
 		$next['revision'] = $previous ? $previous['revision'] + 1 : 1;
-		$changed          = $previous ? update_metadata( $type, $id, $key, wp_slash( $next ), $previous ) : add_metadata( $type, $id, $key, wp_slash( $next ), true );
-		$retained         = self::vwv_read( $id, $type );
+		$guard            = static function ( $check, $object_id, $meta_key ) use ( $id, $key ) {
+			return $object_id === $id && $meta_key === $key ? false : $check;
+		};
+		if ( 'user' === $type && $previous ) {
+			add_filter( 'add_user_metadata', $guard, PHP_INT_MAX, 3 );
+		}
+		try {
+			$changed = $previous ? update_metadata( $type, $id, $key, wp_slash( $next ), $previous ) : add_metadata( $type, $id, $key, wp_slash( $next ), true );
+		} finally {
+			if ( 'user' === $type && $previous ) {
+				remove_filter( 'add_user_metadata', $guard, PHP_INT_MAX );
+			}
+		}
+		$retained = self::vwv_read( $id, $type );
 		return $changed && ! is_wp_error( $retained ) && $retained === $next ? true : VWV_AI::vwv_error( 'conflict' );
 	}
 
@@ -371,11 +383,12 @@ final class VWV_Semantic {
 	 * Reads the current user's bounded live definitions.
 	 *
 	 * @since 1.0.0
+	 * @param int|null $user Optional. Trusted subject, or null for the current user.
 	 * @return array|WP_Error Private definitions; never another user's data.
 	 */
-	private static function vwv_collection_state() {
-		$user = get_current_user_id();
-		if ( ! $user ) {
+	private static function vwv_collection_state( $user = null ) {
+		$user = null === $user ? get_current_user_id() : $user;
+		if ( ! is_int( $user ) || $user < 1 ) {
 			return VWV_AI::vwv_error( 'permission' );
 		}
 		$state = self::vwv_read( $user, 'user' );
@@ -403,6 +416,27 @@ final class VWV_Semantic {
 	 * @return string|WP_Error Saved opaque key or failure.
 	 */
 	public static function vwv_collection_save( $key, $name, $question, array $ids, $threshold = 0.0, array $contexts = array() ) {
+		return VWV_Reports::vwv_collection_write(
+			get_current_user_id(),
+			static function () use ( $key, $name, $question, $ids, $threshold, $contexts ) {
+				return self::vwv_collection_save_owned( $key, $name, $question, $ids, $threshold, $contexts );
+			}
+		);
+	}
+
+	/**
+	 * Persists a definition only inside the current user's shared write claim.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Existing opaque key, or empty for a new definition.
+	 * @param string $name Plain customer label.
+	 * @param string $question Bounded saved query.
+	 * @param array  $ids Explicit positive file scope.
+	 * @param float  $threshold Minimum cosine score.
+	 * @param array  $contexts File-keyed server proofs.
+	 * @return string|WP_Error Saved key or explicit failure.
+	 */
+	private static function vwv_collection_save_owned( $key, $name, $question, array $ids, $threshold, array $contexts ) {
 		$state = self::vwv_collection_state();
 		$ids   = self::vwv_ids( $ids );
 		if ( is_wp_error( $state ) || is_wp_error( $ids ) || ! is_string( $key ) || ( '' !== $key && ! isset( $state['items'][ $key ] ) ) || ! VWV_AI::vwv_text( $name, 160 ) || sanitize_text_field( $name ) !== $name || ! VWV_AI::vwv_text( $question ) || ( ! is_int( $threshold ) && ! is_float( $threshold ) ) || ! is_finite( (float) $threshold ) || $threshold < -1 || $threshold > 1 ) {
@@ -446,6 +480,14 @@ final class VWV_Semantic {
 		if ( is_wp_error( $state ) ) {
 			return $state;
 		}
+		$files = array();
+		foreach ( $state['items'] ?? array() as $item ) {
+			$files = array_merge( $files, $item['ids'] );
+		}
+		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array_values( array_unique( $files, SORT_REGULAR ) ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
 		$result = array();
 		foreach ( $state['items'] ?? array() as $key => $item ) {
 			$item['ids']    = array_values(
@@ -469,6 +511,22 @@ final class VWV_Semantic {
 	 * @return true|WP_Error Verified deletion or failure.
 	 */
 	public static function vwv_collection_delete( $key ) {
+		return VWV_Reports::vwv_collection_write(
+			get_current_user_id(),
+			static function () use ( $key ) {
+				return self::vwv_collection_delete_owned( $key );
+			}
+		);
+	}
+
+	/**
+	 * Removes one definition while the current user owns the shared write claim.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Exact own definition key.
+	 * @return true|WP_Error Verified mutation or failure.
+	 */
+	private static function vwv_collection_delete_owned( $key ) {
 		$state = self::vwv_collection_state();
 		if ( is_wp_error( $state ) || ! is_string( $key ) || ! isset( $state['items'][ $key ] ) ) {
 			return VWV_AI::vwv_error( 'collection' );
@@ -476,6 +534,47 @@ final class VWV_Semantic {
 		$next = $state;
 		unset( $next['items'][ $key ] );
 		return self::vwv_commit( get_current_user_id(), $state, $next, 'user' );
+	}
+
+	/**
+	 * Reads an exact subject only inside the current owned native privacy call.
+	 *
+	 * @since 1.0.0
+	 * @param int $subject Verified privacy subject ID.
+	 * @return array|WP_Error Unique complete state, or explicit failure.
+	 */
+	public static function vwv_privacy_collections( int $subject ) {
+		$allowed = VWV_Reports::vwv_privacy_subject( $subject );
+		return is_wp_error( $allowed ) ? $allowed : self::vwv_collection_state( $subject );
+	}
+
+	/**
+	 * Replaces an exact prior definition set with an empty nonpersonal tombstone.
+	 *
+	 * No delete-by-selected-ID race or empty previous-value CAS is permitted.
+	 * Uncoordinated third-party writes are outside the shared-lease guarantee.
+	 *
+	 * @since 1.0.0
+	 * @param int   $subject Verified privacy subject ID.
+	 * @param array $expected Complete validated snapshot read under the same claim.
+	 * @return bool|WP_Error Whether personal definitions were removed, or conflict.
+	 */
+	public static function vwv_privacy_clear_collections( int $subject, array $expected ) {
+		$allowed = VWV_Reports::vwv_privacy_subject( $subject, 'erase' );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+		$current = self::vwv_collection_state( $subject );
+		if ( is_wp_error( $current ) || $current !== $expected ) {
+			return VWV_AI::vwv_error( 'conflict' );
+		}
+		if ( ! $current || ! $current['items'] ) {
+			return false;
+		}
+		$next          = $current;
+		$next['items'] = array();
+		$changed       = self::vwv_commit( $subject, $current, $next, 'user' );
+		return is_wp_error( $changed ) ? $changed : true;
 	}
 
 	/**

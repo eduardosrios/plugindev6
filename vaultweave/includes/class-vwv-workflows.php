@@ -14,6 +14,384 @@ defined( 'ABSPATH' ) || exit;
  * @since 1.0.0
  */
 final class VWV_Workflows {
+	/**
+	 * Request-local native observations; never persisted permissions.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_gate_prepared = array();
+
+	/**
+	 * Exact nested candidate observation, restored after each scope read.
+	 *
+	 * @since 1.0.0
+	 * @var array|null
+	 */
+	private static $vwv_gate_context = null;
+
+
+	/**
+	 * Trusted purpose composition callback; never a browser authorization flag.
+	 *
+	 * @since 1.0.0
+	 * @var callable|null
+	 */
+	private static $vwv_email_purpose = null;
+
+	/**
+	 * Exact nested purpose observation, limited to the current request.
+	 *
+	 * @since 1.0.0
+	 * @var array|null
+	 */
+	private static $vwv_purpose_context = null;
+
+	/**
+	 * Installs the real Audience/Social composition and privacy validator.
+	 *
+	 * @since 1.0.0
+	 * @param callable $boundary Pure typed current-candidate validator.
+	 * @return void
+	 */
+	public static function vwv_set_email_purpose( callable $boundary ) {
+		self::$vwv_email_purpose = $boundary;
+	}
+
+	/**
+	 * Recognizes the two email purposes without extending delivery gates.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $kind Candidate purpose.
+	 * @return bool Whether this is a selected email purpose.
+	 */
+	private static function vwv_purpose_kind( $kind ) {
+		return in_array( $kind, array( 'audience_email', 'social_registration' ), true );
+	}
+
+	/**
+	 * Recognizes an exact lowercase SHA256 value.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Candidate digest.
+	 * @return bool Whether the value is canonical.
+	 */
+	private static function vwv_purpose_digest( $value ) {
+		return is_string( $value ) && 1 === preg_match( '/^[a-f0-9]{64}$/D', $value );
+	}
+
+	/**
+	 * Validates hash references without copying domain permission logic.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Selected purpose.
+	 * @param array  $binding Server-derived immutable operation references.
+	 * @return bool Whether the shape is exact.
+	 */
+	private static function vwv_purpose_binding( $kind, array $binding ) {
+		if ( ! self::vwv_purpose_kind( $kind ) || array_keys( $binding ) !== array( 'schema', 'file', 'receipt', 'purpose', 'targets', 'configuration', 'operation' ) || 1 !== $binding['schema'] || ! is_int( $binding['file'] ) || ( 'audience_email' === $kind ? $binding['file'] < 1 : 0 !== $binding['file'] ) ) {
+			return false;
+		}
+		foreach ( array( 'receipt', 'purpose', 'targets', 'configuration', 'operation' ) as $field ) {
+			if ( ! self::vwv_purpose_digest( $binding[ $field ] ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Checks the native interactive subject or original mail recipient.
+	 *
+	 * @since 1.0.0
+	 * @param array  $subject Exact private subject.
+	 * @param string $phase Current purpose phase.
+	 * @return bool Whether native account facts remain current.
+	 */
+	private static function vwv_purpose_subject( array $subject, $phase ) {
+		if ( array_keys( $subject ) !== array( 'user', 'email', 'session' ) || ! is_int( $subject['user'] ) || $subject['user'] < 0 || ! is_string( $subject['email'] ) || strtolower( $subject['email'] ) !== $subject['email'] || ! is_email( $subject['email'] ) || strlen( $subject['email'] ) > 254 || ! self::vwv_purpose_digest( $subject['session'] ) ) {
+			return false;
+		}
+		$account = $subject['user'] ? get_userdata( $subject['user'] ) : false;
+		if ( $subject['user'] && ( ! $account || strtolower( $account->user_email ) !== $subject['email'] ) ) {
+			return false;
+		}
+		if ( 'mail' !== $phase ) {
+			if ( get_current_user_id() !== $subject['user'] || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+				return false;
+			}
+			if ( $subject['user'] ) {
+				$session = wp_get_session_token();
+				if ( '' === $session || ! hash_equals( $subject['session'], hash( 'sha256', $session ) ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Reads typed current domain/privacy evidence from its real composition.
+	 *
+	 * The callback must be pure inside a metadata candidate. Guest continuity
+	 * resolution is allowed only for the initial outside-CAS request seed.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current candidate.
+	 * @param string $phase Current phase.
+	 * @param string $kind Selected purpose.
+	 * @param array  $binding Exact server references.
+	 * @param array  $subject Native subject or initial guest seed.
+	 * @param bool   $resolve Whether this is the initial outside-CAS guest seed.
+	 * @return array|WP_Error Exact typed evidence.
+	 */
+	private static function vwv_purpose_boundary( array $state, $phase, $kind, array $binding, array $subject, $resolve = false ) {
+		if ( ! is_callable( self::$vwv_email_purpose ) || ! in_array( $phase, array( 'request', 'resend', 'confirm', 'proof', 'mail' ), true ) || ! self::vwv_purpose_binding( $kind, $binding ) || ( 'social_registration' === $kind && 0 !== ( $subject['user'] ?? null ) ) ) {
+			return self::vwv_error( 'purpose_unavailable' );
+		}
+		$seed = $resolve && null === self::$vwv_purpose_context && 'request' === $phase && 0 === ( $subject['user'] ?? null ) && '' === ( $subject['session'] ?? null );
+		if ( $seed ) {
+			if ( array_keys( $subject ) !== array( 'user', 'email', 'session' ) || 0 !== get_current_user_id() || ( defined( 'WP_CLI' ) && WP_CLI ) || ! is_string( $subject['email'] ) || strtolower( $subject['email'] ) !== $subject['email'] || ! is_email( $subject['email'] ) || strlen( $subject['email'] ) > 254 ) {
+				return self::vwv_error( 'identity' );
+			}
+		} elseif ( ! self::vwv_purpose_subject( $subject, $phase ) ) {
+			return self::vwv_error( 'identity' );
+		}
+		$evidence = call_user_func( self::$vwv_email_purpose, $state, $phase, $kind, $binding, $subject );
+		if ( is_wp_error( $evidence ) ) {
+			return $evidence;
+		}
+		if ( ! is_array( $evidence ) || array_keys( $evidence ) !== array( 'schema', 'kind', 'binding', 'user', 'email', 'session', 'configuration', 'privacy' ) || 1 !== $evidence['schema'] || $kind !== $evidence['kind'] || hash( 'sha256', wp_json_encode( $binding ) ) !== $evidence['binding'] || $binding['configuration'] !== $evidence['configuration'] || ! is_array( $evidence['privacy'] ) || array_keys( $evidence['privacy'] ) !== array( 'schema', 'epoch', 'namespace' ) || 1 !== $evidence['privacy']['schema'] || ! is_int( $evidence['privacy']['epoch'] ) || $evidence['privacy']['epoch'] < 0 || $evidence['privacy']['epoch'] >= PHP_INT_MAX - 1 || hash( 'sha256', wp_json_encode( $state['workflows'] ?? array() ) ) !== $evidence['privacy']['namespace'] ) {
+			return self::vwv_error( 'purpose_boundary' );
+		}
+		$resolved = array(
+			'user'    => $evidence['user'],
+			'email'   => $evidence['email'],
+			'session' => $evidence['session'],
+		);
+		if ( ! self::vwv_purpose_subject( $resolved, $phase ) || ( $seed ? ( $subject['user'] !== $resolved['user'] || $subject['email'] !== $resolved['email'] ) : $subject !== $resolved ) ) {
+			return self::vwv_error( 'identity' );
+		}
+		$work = $state['reports']['privacy_work'] ?? array(
+			'schema' => 1,
+			'epoch'  => 0,
+			'lease'  => null,
+			'runs'   => array(),
+		);
+		if ( ! is_array( $work ) || 1 !== ( $work['schema'] ?? null ) || ! array_key_exists( 'lease', $work ) || null !== $work['lease'] || ( $work['epoch'] ?? null ) !== $evidence['privacy']['epoch'] ) {
+			return self::vwv_error( 'privacy_busy' );
+		}
+		return $evidence;
+	}
+
+	/**
+	 * Advances the genuine attested privacy epoch in the same mutation.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Unmodified candidate before the workflow write.
+	 * @param array $config Current purpose scope evidence.
+	 * @return array|WP_Error Candidate with one epoch advancement.
+	 */
+	private static function vwv_purpose_advance( array $state, array $config ) {
+		$privacy = $config['purpose_privacy'] ?? null;
+		$work    = $state['reports']['privacy_work'] ?? array(
+			'schema' => 1,
+			'epoch'  => 0,
+			'lease'  => null,
+			'runs'   => array(),
+		);
+		if ( ! is_array( $privacy ) || ! is_array( $work ) || ! array_key_exists( 'lease', $work ) || null !== $work['lease'] || ( $work['epoch'] ?? null ) !== $privacy['epoch'] || hash( 'sha256', wp_json_encode( $state['workflows'] ?? array() ) ) !== $privacy['namespace'] ) {
+			return self::vwv_error( 'privacy_busy' );
+		}
+		$work['epoch']                    = $privacy['epoch'] + 1;
+		$state['reports']['privacy_work'] = $work;
+		return $state;
+	}
+
+	/**
+	 * Runs one exact purpose scope, restoring any enclosing observation.
+	 *
+	 * @since 1.0.0
+	 * @param string   $kind Selected purpose.
+	 * @param array    $binding Exact server references.
+	 * @param array    $subject Exact native subject.
+	 * @param string   $phase Current phase.
+	 * @param callable $callback Internal engine operation.
+	 * @return mixed Actual engine result.
+	 */
+	private static function vwv_purpose_with( $kind, array $binding, array $subject, $phase, callable $callback ) {
+		$previous                  = self::$vwv_purpose_context;
+		self::$vwv_purpose_context = array(
+			'kind'     => $kind,
+			'binding'  => $binding,
+			'subject'  => $subject,
+			'phase'    => $phase,
+			'boundary' => self::$vwv_email_purpose,
+			'deadline' => hrtime( true ) + 30 * 1000000000,
+		);
+		try {
+			return $callback();
+		} finally {
+			self::$vwv_purpose_context = $previous;
+		}
+	}
+
+	/**
+	 * Produces the compatible existing email config from a private purpose.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current candidate.
+	 * @param string $kind Purpose kind.
+	 * @param int    $file Bound file or zero registration scope.
+	 * @param int    $user Original native subject.
+	 * @param string $required Binding digest.
+	 * @param string $grant Must remain empty.
+	 * @return array|WP_Error Compatible email config.
+	 */
+	private static function vwv_purpose_scope( array $state, $kind, $file, $user, $required, $grant ) {
+		$context = self::$vwv_purpose_context;
+		if ( ! is_array( $context ) || $context['deadline'] < hrtime( true ) || self::$vwv_email_purpose !== $context['boundary'] || $kind !== $context['kind'] || $file !== $context['binding']['file'] || $user !== $context['subject']['user'] || '' !== $grant || hash( 'sha256', wp_json_encode( $context['binding'] ) ) !== $required ) {
+			return self::vwv_error( 'purpose_scope' );
+		}
+		$evidence = self::vwv_purpose_boundary( $state, $context['phase'], $kind, $context['binding'], $context['subject'] );
+		if ( is_wp_error( $evidence ) ) {
+			return $evidence;
+		}
+		return array(
+			'mode'            => 'email',
+			'manual'          => false,
+			'trust_seconds'   => 600,
+			'fingerprint'     => hash( 'sha256', wp_json_encode( array( $kind, $context['binding'], $context['subject'], $evidence['configuration'] ) ) ),
+			'purpose_privacy' => $evidence['privacy'],
+		);
+	}
+
+	/**
+	 * Requests the existing email challenge for an exact customer purpose.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind audience_email or social_registration.
+	 * @param array  $binding Server-built operation references.
+	 * @param string $email Recipient address; account address wins.
+	 * @return array|WP_Error Existing challenge/job references.
+	 */
+	public static function vwv_email_purpose_request( $kind, array $binding, $email ) {
+		if ( ! self::vwv_purpose_binding( $kind, $binding ) || ! is_string( $email ) ) {
+			return self::vwv_error( 'purpose' );
+		}
+		$user    = get_current_user_id();
+		$account = $user ? get_userdata( $user ) : false;
+		$session = $user ? wp_get_session_token() : '';
+		$subject = array(
+			'user'    => $user,
+			'email'   => strtolower( $account ? $account->user_email : $email ),
+			'session' => '' !== $session ? hash( 'sha256', $session ) : '',
+		);
+		$state   = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$evidence = self::vwv_purpose_boundary( $state, 'request', $kind, $binding, $subject, true );
+		if ( is_wp_error( $evidence ) ) {
+			return $evidence;
+		}
+		$subject['session'] = $evidence['session'];
+		return self::vwv_purpose_with(
+			$kind,
+			$binding,
+			$subject,
+			'request',
+			static function () use ( $kind, $binding, $subject ) {
+				return self::vwv_email_request( $binding['file'], hash( 'sha256', wp_json_encode( $binding ) ), '', $subject['email'], $kind );
+			}
+		);
+	}
+
+	/**
+	 * Enters a stored challenge scope without accepting caller identity flags.
+	 *
+	 * @since 1.0.0
+	 * @param string   $id Existing challenge ID.
+	 * @param string   $phase Current phase.
+	 * @param callable $callback Internal same-method invocation.
+	 * @return mixed Null for ordinary challenges; actual purpose result otherwise.
+	 */
+	private static function vwv_purpose_challenge( $id, $phase, callable $callback ) {
+		if ( null !== self::$vwv_purpose_context ) {
+			return null;
+		}
+		$state = VWV_Admission::vwv_read();
+		$row   = is_wp_error( $state ) ? null : ( $state['workflows']['challenges'][ $id ] ?? null );
+		if ( ! is_array( $row ) || ! self::vwv_purpose_kind( $row['kind'] ?? null ) ) {
+			return null;
+		}
+		if ( ! is_array( $row['purpose'] ?? null ) || ! self::vwv_purpose_binding( $row['kind'], $row['purpose'] ) ) {
+			return self::vwv_error( 'purpose' );
+		}
+		$subject = array(
+			'user'    => $row['user'] ?? null,
+			'email'   => $row['email'] ?? null,
+			'session' => $row['session'] ?? null,
+		);
+		$checked = self::vwv_purpose_boundary( $state, $phase, $row['kind'], $row['purpose'], $subject );
+		if ( is_wp_error( $checked ) ) {
+			return $checked;
+		}
+		return self::vwv_purpose_with( $row['kind'], $row['purpose'], $subject, $phase, $callback );
+	}
+
+	/**
+	 * Reads an exact email/purpose proof without granting delivery authority.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current supplied candidate.
+	 * @param string $kind Selected purpose.
+	 * @param array  $binding Exact server operation references.
+	 * @param array  $subject Exact current native subject.
+	 * @return array|WP_Error Scoped confirmation facts only.
+	 */
+	public static function vwv_email_purpose_verified( array $state, $kind, array $binding, array $subject ) {
+		if ( ! self::vwv_purpose_binding( $kind, $binding ) || ! self::vwv_purpose_subject( $subject, 'proof' ) ) {
+			return self::vwv_error( 'purpose' );
+		}
+		return self::vwv_purpose_with(
+			$kind,
+			$binding,
+			$subject,
+			'proof',
+			static function () use ( $state, $kind, $binding, $subject ) {
+				$required = hash( 'sha256', wp_json_encode( $binding ) );
+				$config   = self::vwv_scope( $state, $kind, $binding['file'], $subject['user'] ?? null, $required, '' );
+				$key      = hash( 'sha256', 'purpose:' . self::vwv_key( $kind, $binding['file'], $subject['user'] ?? null, $required, '' ) );
+				$proof    = $state['workflows']['proofs'][ $key ] ?? null;
+				if ( is_wp_error( $config ) || ! is_array( $proof ) || ( $proof['kind'] ?? null ) !== $kind || ( $proof['file'] ?? null ) !== $binding['file'] || ( $proof['required'] ?? null ) !== $required || '' !== ( $proof['grant'] ?? null ) || ( $proof['purpose'] ?? null ) !== $binding || ( $proof['user'] ?? null ) !== ( $subject['user'] ?? null ) || ( $proof['email'] ?? null ) !== ( $subject['email'] ?? null ) || ( $proof['session'] ?? null ) !== ( $subject['session'] ?? null ) || ! is_int( $proof['expires'] ?? null ) || $proof['expires'] <= time() || ! is_int( $proof['accepted'] ?? null ) || $proof['accepted'] < 0 || $proof['accepted'] > time() || ! is_string( $proof['fingerprint'] ?? null ) || ! hash_equals( $config['fingerprint'], $proof['fingerprint'] ?? '' ) ) {
+					return self::vwv_error( 'purpose_proof' );
+				}
+				return array(
+					'user'        => $subject['user'],
+					'email'       => $subject['email'],
+					'session'     => $subject['session'],
+					'receipt'     => $binding['receipt'],
+					'purpose'     => $binding['purpose'],
+					'verified_at' => $proof['accepted'],
+					'expires'     => $proof['expires'],
+				);
+			}
+		);
+	}
+
+
+	/**
+	 * Rechecks the stored row against the exact private subject and references.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Fresh existing challenge.
+	 * @return bool Whether no candidate replacement changed its authority facts.
+	 */
+	private static function vwv_purpose_row( array $row ) {
+		$context = self::$vwv_purpose_context;
+		return is_array( $context ) && self::vwv_purpose_digest( $row['fingerprint'] ?? null ) && ( $row['kind'] ?? null ) === $context['kind'] && ( $row['purpose'] ?? null ) === $context['binding'] && ( $row['file'] ?? null ) === $context['binding']['file'] && ( $row['user'] ?? null ) === $context['subject']['user'] && ( $row['email'] ?? null ) === $context['subject']['email'] && ( $row['session'] ?? null ) === $context['subject']['session'] && '' === ( $row['grant'] ?? null ) && hash( 'sha256', wp_json_encode( $context['binding'] ) ) === ( $row['required'] ?? null );
+	}
 
 	/**
 	 * Builds a localized domain error without exposing secrets.
@@ -59,22 +437,25 @@ final class VWV_Workflows {
 	/**
 	 * Configures one file's workflow without changing its authoritative policy.
 	 *
-	 * Terms use text; form uses manual approval; factor uses email or totp.
+	 * Terms use text; forms use email/manual approval or a native form; factors use email or totp.
 	 * Main must separately set the same requirement ID in the policy layer.
 	 *
 	 * @since 1.0.0
-	 * @param int    $file File ID.
-	 * @param string $kind Terms, factor or form email gate.
-	 * @param string $required Canonical requirement ID.
-	 * @param array  $options Optional. Enabled/mode/manual/text/trust_seconds patch.
+	 * @param int         $file File ID.
+	 * @param string      $kind Terms, factor or form gate.
+	 * @param string      $required Canonical requirement ID.
+	 * @param array       $options Optional. Enabled/mode/manual/text/trust_seconds/source patch.
+	 * @param string|null $expected Optional. Exact prior revision, empty for create-only, null for existing overwrite behavior.
 	 * @return array|WP_Error Saved requirement definition.
 	 */
-	public static function vwv_configure( $file, $kind, $required, array $options = array() ) {
+	public static function vwv_configure( $file, $kind, $required, array $options = array(), $expected = null ) {
 		$permission = self::vwv_manage( $file );
-		if ( is_wp_error( $permission ) ) {
-			return $permission;
+		$actor      = get_current_user_id();
+		$session    = wp_get_session_token();
+		if ( is_wp_error( $permission ) || ! is_string( $session ) ) {
+			return is_wp_error( $permission ) ? $permission : self::vwv_error( 'permission' );
 		}
-		if ( ! in_array( $kind, array( 'terms', 'factor', 'form' ), true ) || ! self::vwv_identifier( $required ) || array_diff( array_keys( $options ), array( 'enabled', 'mode', 'manual', 'text', 'trust_seconds' ) ) ) {
+		if ( ! in_array( $kind, array( 'terms', 'factor', 'form' ), true ) || ! self::vwv_identifier( $required ) || array_diff( array_keys( $options ), array( 'enabled', 'mode', 'manual', 'text', 'trust_seconds', 'source' ) ) ) {
 			return self::vwv_error( 'configuration' );
 		}
 		$config = array_merge(
@@ -90,11 +471,21 @@ final class VWV_Workflows {
 		if ( ! is_bool( $config['enabled'] ) || ! is_bool( $config['manual'] ) || ! in_array( $config['mode'], array( 'email', 'totp' ), true ) || ! is_string( $config['text'] ) || strlen( $config['text'] ) > 32768 || ! is_int( $config['trust_seconds'] ) || $config['trust_seconds'] < 60 || $config['trust_seconds'] > 30 * DAY_IN_SECONDS || ( 'factor' !== $kind && 'email' !== $config['mode'] ) || ( 'terms' === $kind && '' === trim( $config['text'] ) ) ) {
 			return self::vwv_error( 'configuration' );
 		}
+		$source = $options['source'] ?? 'email';
+		if ( ! in_array( $source, array( 'email', 'native_form' ), true ) || ( 'form' !== $kind && array_key_exists( 'source', $options ) ) || ( 'native_form' === $source && $config['manual'] ) || ( null !== $expected && '' !== $expected && ( ! is_string( $expected ) || ! preg_match( '/^[a-f0-9]{32}$/D', $expected ) ) ) ) {
+			return self::vwv_error( 'configuration' );
+		}
+		if ( 'form' === $kind ) {
+			$config['source'] = $source;
+		}
 		$config['text']     = wp_kses_post( $config['text'] );
 		$config['id']       = $required;
 		$config['revision'] = bin2hex( random_bytes( 16 ) );
 		$result             = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $kind, $config ) {
+			static function ( $state ) use ( $file, $kind, $config, $actor, $session, $expected ) {
+				if ( get_current_user_id() !== $actor || wp_get_session_token() !== $session || is_wp_error( self::vwv_manage( $file ) ) || ( null !== $expected && ( $state['workflows']['requirements'][ $file ][ $kind ][ $config['id'] ]['revision'] ?? '' ) !== $expected ) ) {
+					return self::vwv_error( 'revision' );
+				}
 				$requirements = VWV_Policy::vwv_requirements( $state, $file, $kind );
 				if ( is_wp_error( $requirements ) ) {
 					return $requirements;
@@ -127,23 +518,39 @@ final class VWV_Workflows {
 	 * @return array|WP_Error Config and stable effective-scope fingerprint.
 	 */
 	private static function vwv_scope( array $state, $kind, $file, $user, $required, $grant ) {
+		if ( self::vwv_purpose_kind( $kind ) ) {
+			return self::vwv_purpose_scope( $state, $kind, $file, $user, $required, $grant );
+		}
 		if ( ! is_int( $file ) || $file < 1 || ! is_int( $user ) || $user < 0 || ! is_string( $grant ) || ( '' !== $grant && ! self::vwv_identifier( $grant ) ) || ! in_array( $kind, array( 'terms', 'factor', 'form' ), true ) || ! self::vwv_identifier( $required ) || ( ! $user && '' === $grant ) ) {
-			return self::vwv_error( 'scope' );
+			return self::vwv_gate_scope_error( 'scope' );
 		}
 		$config = $state['workflows']['requirements'][ $file ][ $kind ][ $required ] ?? null;
 		if ( ! is_array( $config ) || true !== ( $config['enabled'] ?? false ) || ( $config['id'] ?? null ) !== $required ) {
-			return self::vwv_error( 'disabled' );
+			return self::vwv_gate_scope_error( 'disabled' );
 		}
-		$requirements = VWV_Policy::vwv_requirements( $state, $file, $kind );
-		$fingerprint  = VWV_Policy::vwv_gate_fingerprint( $state, $file, $kind );
-		if ( is_wp_error( $requirements ) || is_wp_error( $fingerprint ) || ! in_array( $required, $requirements, true ) ) {
-			return self::vwv_error( 'revision' );
+		if ( 'form' === $kind && ( ! in_array( $config['source'] ?? 'email', array( 'email', 'native_form' ), true ) || ( 'native_form' === ( $config['source'] ?? 'email' ) && true === ( $config['manual'] ?? false ) ) ) ) {
+			return self::vwv_gate_scope_error( 'configuration' );
+		}
+		$prepared = self::$vwv_gate_context;
+		if ( null !== $prepared ) {
+			$requirements = $prepared['requirements'];
+			$fingerprint  = $prepared['fingerprint'];
+			if ( ! is_string( $config['revision'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $config['revision'] ) || ! in_array( $config['mode'] ?? null, array( 'email', 'totp' ), true ) ) {
+				return self::vwv_gate_scope_error( 'configuration' );
+			}
+		} else {
+			$requirements = VWV_Policy::vwv_requirements( $state, $file, $kind );
+			$fingerprint  = VWV_Policy::vwv_gate_fingerprint( $state, $file, $kind );
+		}
+		$invalid = null !== $prepared ? $requirements instanceof WP_Error || $fingerprint instanceof WP_Error : is_wp_error( $requirements ) || is_wp_error( $fingerprint );
+		if ( $invalid || ! in_array( $required, $requirements, true ) ) {
+			return self::vwv_gate_scope_error( 'revision' );
 		}
 		$grant_data = array();
 		if ( '' !== $grant ) {
 			$grant_data = $state['grants'][ $grant ] ?? null;
 			if ( ! is_array( $grant_data ) || ( $grant_data['file'] ?? null ) !== $file || false !== ( $grant_data['revoked'] ?? null ) || ! is_int( $grant_data['user'] ?? null ) || ( $grant_data['user'] && $user !== $grant_data['user'] ) || ! is_int( $grant_data['expires'] ?? null ) || ( $grant_data['expires'] && $grant_data['expires'] <= time() ) ) {
-				return self::vwv_error( 'grant' );
+				return self::vwv_gate_scope_error( 'grant' );
 			}
 		}
 		$factor_revision       = 'factor' === $kind && 'totp' === $config['mode'] ? ( $state['workflows']['factors'][ $user ]['revision'] ?? '' ) : '';
@@ -178,6 +585,14 @@ final class VWV_Workflows {
 	 * @return array Candidate state with a time-bounded proof.
 	 */
 	private static function vwv_prove( array $state, array $subject, array $config, $email = '' ) {
+		$session = '';
+		if ( 'factor' === $subject['kind'] ) {
+			$native  = get_current_user_id() === $subject['user'] ? wp_get_session_token() : '';
+			$session = 'email' === $config['mode'] ? ( $subject['session'] ?? '' ) : ( '' !== $native ? hash( 'sha256', $native ) : '' );
+			if ( ! $subject['user'] || ! is_string( $session ) || ! preg_match( '/^[a-f0-9]{64}$/D', $session ) ) {
+				return $state;
+			}
+		}
 		$key                                  = self::vwv_key( $subject['kind'], $subject['file'], $subject['user'], $subject['required'], $subject['grant'] );
 		$state['workflows']['proofs'][ $key ] = array_merge(
 			array_intersect_key( $subject, array_flip( array( 'kind', 'file', 'user', 'required', 'grant' ) ) ),
@@ -186,8 +601,17 @@ final class VWV_Workflows {
 				'accepted'    => time(),
 				'expires'     => time() + $config['trust_seconds'],
 				'email'       => $email,
+				'session'     => $session,
 			)
 		);
+		if ( self::vwv_purpose_kind( $subject['kind'] ) ) {
+			$proof = $state['workflows']['proofs'][ $key ];
+			unset( $state['workflows']['proofs'][ $key ] );
+			$proof['purpose'] = $subject['purpose'];
+			$proof['session'] = $subject['session'];
+			$proof['expires'] = min( $subject['expires'], $proof['expires'] );
+			$state['workflows']['proofs'][ hash( 'sha256', 'purpose:' . $key ) ] = $proof;
+		}
 		return $state;
 	}
 
@@ -213,13 +637,24 @@ final class VWV_Workflows {
 		}
 		$key   = self::vwv_key( $kind, $file, $user, $required, $grant );
 		$proof = $state['workflows']['proofs'][ $key ] ?? null;
-		if ( is_array( $proof ) && $user && '' !== ( $proof['email'] ?? '' ) ) {
-			$account = get_userdata( $user );
-			if ( ! $account || strtolower( $account->user_email ) !== $proof['email'] ) {
+		if ( 'form' === $kind && 'native_form' === ( $config['source'] ?? 'email' ) ) {
+			return self::vwv_form_gate_state( $state, $file, $user, $required, $grant );
+		} elseif ( is_array( $proof ) && isset( $proof['native'] ) ) {
+			return false;
+		}
+		$session = '';
+		if ( 'factor' === $kind ) {
+			$session = get_current_user_id() === $user && $user ? wp_get_session_token() : '';
+			if ( ( defined( 'WP_CLI' ) && WP_CLI ) || '' === $session || ! is_array( $proof ) || ! is_string( $proof['session'] ?? null ) || ! hash_equals( $proof['session'], hash( 'sha256', $session ) ) ) {
 				return false;
 			}
 		}
-		return is_array( $proof ) && is_int( $proof['expires'] ?? null ) && $proof['expires'] > time() && is_string( $proof['fingerprint'] ?? null ) && hash_equals( $config['fingerprint'], $proof['fingerprint'] );
+		$email = null;
+		if ( is_array( $proof ) && $user && '' !== ( $proof['email'] ?? '' ) ) {
+			$account = get_userdata( $user );
+			$email   = $account ? strtolower( $account->user_email ) : null;
+		}
+		return self::vwv_gate_proof( $config, $proof, $kind, $user, '' !== $session ? hash( 'sha256', $session ) : '', $email );
 	}
 
 	/**
@@ -261,15 +696,22 @@ final class VWV_Workflows {
 	 * @param int    $file File ID.
 	 * @param string $required Current terms requirement ID.
 	 * @param string $grant Optional. Scoped private grant. Default empty.
+	 * @param string $revision Optional. Exact displayed definition revision. Default empty for trusted legacy callers.
 	 * @return true|WP_Error Recorded current acceptance or error.
 	 */
-	public static function vwv_accept_terms( $file, $required, $grant = '' ) {
+	public static function vwv_accept_terms( $file, $required, $grant = '', $revision = '' ) {
+		if ( ! is_string( $revision ) || ( '' !== $revision && ! preg_match( '/^[a-f0-9]{32}$/D', $revision ) ) ) {
+			return self::vwv_error( 'revision' );
+		}
 		$user   = get_current_user_id();
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $required, $grant, $user ) {
+			static function ( $state ) use ( $file, $required, $grant, $user, $revision ) {
 				$config = self::vwv_scope( $state, 'terms', $file, $user, $required, $grant );
 				if ( is_wp_error( $config ) ) {
 					return $config;
+				}
+				if ( '' !== $revision && ! hash_equals( $config['revision'], $revision ) ) {
+					return self::vwv_error( 'revision' );
 				}
 				return self::vwv_prove(
 					$state,
@@ -324,8 +766,14 @@ final class VWV_Workflows {
 	 * @return array|WP_Error Opaque challenge/job IDs; no usable unverified proof.
 	 */
 	public static function vwv_email_request( $file, $required, $grant = '', $email = '', $kind = 'form' ) {
-		$user = get_current_user_id();
-		if ( ! in_array( $kind, array( 'form', 'factor' ), true ) || ! is_string( $email ) ) {
+		$user    = get_current_user_id();
+		$purpose = self::vwv_purpose_kind( $kind );
+		$session = $purpose ? ( self::$vwv_purpose_context['subject']['session'] ?? '' ) : ( 'factor' === $kind ? wp_get_session_token() : '' );
+		if ( 'factor' === $kind && ( ( defined( 'WP_CLI' ) && WP_CLI ) || ! $user || '' === $session ) ) {
+			return self::vwv_error( 'identity' );
+		}
+		$session = $purpose ? $session : ( '' !== $session ? hash( 'sha256', $session ) : '' );
+		if ( ( ! $purpose && ! in_array( $kind, array( 'form', 'factor' ), true ) ) || ! is_string( $email ) ) {
 			return self::vwv_error( 'email' );
 		}
 		$account = $user ? get_userdata( $user ) : false;
@@ -339,16 +787,20 @@ final class VWV_Workflows {
 		$id     = bin2hex( random_bytes( 16 ) );
 		$hash   = self::vwv_digest( self::vwv_code( $id ) );
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $required, $grant, $kind, $user, $email, $id, $hash ) {
+			static function ( $state ) use ( $file, $required, $grant, $kind, $user, $email, $id, $hash, $session, $purpose ) {
 				$config = self::vwv_scope( $state, $kind, $file, $user, $required, $grant );
 				if ( is_wp_error( $config ) || 'email' !== ( $config['mode'] ?? '' ) ) {
 					return self::vwv_error( 'disabled' );
 				}
-				$key  = self::vwv_key( $kind, $file, $user, $required, $grant );
-				$rate = $state['workflows']['rates'][ $key ] ?? array(
+				$key      = self::vwv_key( $kind, $file, $user, $required, $grant );
+				$rate_key = $purpose ? hash( 'sha256', wp_json_encode( array( $kind, $file, $user, $session, $email ) ) ) : $key;
+				$rate     = $state['workflows']['rates'][ $rate_key ] ?? array(
 					'started' => time(),
 					'count'   => 0,
 				);
+				if ( $purpose && ( ! is_array( $rate ) || ! is_int( $rate['started'] ?? null ) || $rate['started'] < 0 || $rate['started'] > time() || ! is_int( $rate['count'] ?? null ) || $rate['count'] < 0 ) ) {
+					return self::vwv_error( 'rate' );
+				}
 				if ( time() - $rate['started'] >= 900 ) {
 					$rate = array(
 						'started' => time(),
@@ -358,14 +810,27 @@ final class VWV_Workflows {
 				if ( $rate['count'] >= 5 ) {
 					return self::vwv_error( 'rate' );
 				}
+				if ( $purpose ) {
+					$state = self::vwv_purpose_advance( $state, $config );
+					if ( is_wp_error( $state ) ) {
+						return $state;
+					}
+					foreach ( array( 'challenges', 'proofs' ) as $collection ) {
+						foreach ( $state['workflows'][ $collection ] ?? array() as $previous => $row ) {
+							if ( ( $row['kind'] ?? null ) === $kind && ( $row['file'] ?? null ) === $file && ( $row['user'] ?? null ) === $user && ( $row['email'] ?? null ) === $email && ( $row['session'] ?? null ) === $session ) {
+								unset( $state['workflows'][ $collection ][ $previous ] );
+							}
+						}
+					}
+				}
 				foreach ( $state['workflows']['challenges'] ?? array() as $previous => $challenge ) {
 					if ( ( $challenge['key'] ?? '' ) === $key ) {
 						unset( $state['workflows']['challenges'][ $previous ] );
 					}
 				}
 				++$rate['count'];
-				$state['workflows']['rates'][ $key ]     = $rate;
-				$state['workflows']['challenges'][ $id ] = array(
+				$state['workflows']['rates'][ $rate_key ] = $rate;
+				$state['workflows']['challenges'][ $id ]  = array(
 					'key'         => $key,
 					'kind'        => $kind,
 					'file'        => $file,
@@ -382,7 +847,11 @@ final class VWV_Workflows {
 					'declined'    => false,
 					'resends'     => 0,
 					'last_mail'   => time(),
+					'session'     => $session,
 				);
+				if ( $purpose ) {
+					$state['workflows']['challenges'][ $id ]['purpose'] = self::$vwv_purpose_context['binding'];
+				}
 				return $state;
 			}
 		);
@@ -434,12 +903,40 @@ final class VWV_Workflows {
 		if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{32}$/D', $id ) ) {
 			return self::vwv_error( 'challenge' );
 		}
-		$user   = get_current_user_id();
-		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $user ) {
+
+		$scoped = self::vwv_purpose_challenge(
+			$id,
+			'resend',
+			static function () use ( $id ) {
+				return self::vwv_resend( $id );
+			}
+		);
+		if ( null !== $scoped ) {
+			return $scoped;
+		}
+		$user    = get_current_user_id();
+		$session = wp_get_session_token();
+		$result  = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $id, $user, $session ) {
 				$challenge = $state['workflows']['challenges'][ $id ] ?? null;
 				if ( ! is_array( $challenge ) || $challenge['user'] !== $user || $challenge['verified'] || $challenge['declined'] || $challenge['expires'] <= time() || $challenge['last_mail'] > time() - 60 || $challenge['resends'] >= 3 ) {
 					return self::vwv_error( 'resend' );
+				}
+				if ( 'factor' === $challenge['kind'] && ( ( defined( 'WP_CLI' ) && WP_CLI ) || ! $user || '' === $session || ! is_string( $challenge['session'] ?? null ) || ! hash_equals( $challenge['session'], hash( 'sha256', $session ) ) ) ) {
+					return self::vwv_error( 'identity' );
+				}
+				if ( self::vwv_purpose_kind( $challenge['kind'] ) ) {
+					if ( ! self::vwv_purpose_row( $challenge ) ) {
+						return self::vwv_error( 'purpose' );
+					}
+					$config = self::vwv_scope( $state, $challenge['kind'], $challenge['file'], $user, $challenge['required'], $challenge['grant'] );
+					if ( is_wp_error( $config ) || ! hash_equals( $config['fingerprint'], $challenge['fingerprint'] ) ) {
+						return self::vwv_error( 'revision' );
+					}
+					$state = self::vwv_purpose_advance( $state, $config );
+					if ( is_wp_error( $state ) ) {
+						return $state;
+					}
 				}
 				++$challenge['resends'];
 				$challenge['last_mail']                  = time();
@@ -462,13 +959,31 @@ final class VWV_Workflows {
 		if ( ! is_string( $id ) || ! is_string( $code ) || ! preg_match( '/^[0-9]{6}$/D', $code ) ) {
 			return self::vwv_error( 'code' );
 		}
-		$user   = get_current_user_id();
-		$digest = self::vwv_digest( $code );
-		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $user, $digest ) {
+
+		$scoped = self::vwv_purpose_challenge(
+			$id,
+			'confirm',
+			static function () use ( $id, $code ) {
+				return self::vwv_confirm_email( $id, $code );
+			}
+		);
+		if ( null !== $scoped ) {
+			return $scoped;
+		}
+		$user    = get_current_user_id();
+		$session = wp_get_session_token();
+		$digest  = self::vwv_digest( $code );
+		$result  = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $id, $user, $digest, $session ) {
 				$challenge = $state['workflows']['challenges'][ $id ] ?? null;
 				if ( ! is_array( $challenge ) || $user !== $challenge['user'] || $challenge['verified'] || $challenge['declined'] || $challenge['expires'] <= time() || $challenge['attempts'] >= 5 ) {
 					return self::vwv_error( 'challenge' );
+				}
+				if ( 'factor' === $challenge['kind'] && ( ( defined( 'WP_CLI' ) && WP_CLI ) || ! $user || '' === $session || ! is_string( $challenge['session'] ?? null ) || ! hash_equals( $challenge['session'], hash( 'sha256', $session ) ) ) ) {
+					return self::vwv_error( 'identity' );
+				}
+				if ( self::vwv_purpose_kind( $challenge['kind'] ) && ! self::vwv_purpose_row( $challenge ) ) {
+					return self::vwv_error( 'purpose' );
 				}
 				$config = self::vwv_scope( $state, $challenge['kind'], $challenge['file'], $user, $challenge['required'], $challenge['grant'] );
 				if ( is_wp_error( $config ) || ! hash_equals( $config['fingerprint'], $challenge['fingerprint'] ) ) {
@@ -477,6 +992,12 @@ final class VWV_Workflows {
 				$account = $user ? get_userdata( $user ) : false;
 				if ( $user && ( ! $account || strtolower( $account->user_email ) !== $challenge['email'] ) ) {
 					return self::vwv_error( 'identity' );
+				}
+				if ( self::vwv_purpose_kind( $challenge['kind'] ) ) {
+					$state = self::vwv_purpose_advance( $state, $config );
+					if ( is_wp_error( $state ) ) {
+						return $state;
+					}
 				}
 				++$challenge['attempts'];
 				$challenge['verified'] = hash_equals( $challenge['hash'], $digest );
@@ -586,10 +1107,24 @@ final class VWV_Workflows {
 		if ( ! self::vwv_executor() || ! is_string( $id ) || ! is_int( $resend ) ) {
 			return self::vwv_error( 'permission' );
 		}
+
+		$scoped = self::vwv_purpose_challenge(
+			$id,
+			'mail',
+			static function () use ( $id, $resend ) {
+				return self::vwv_mail_payload( $id, $resend );
+			}
+		);
+		if ( null !== $scoped ) {
+			return $scoped;
+		}
 		$state     = VWV_Admission::vwv_read();
 		$challenge = is_wp_error( $state ) ? null : ( $state['workflows']['challenges'][ $id ] ?? null );
 		if ( ! is_array( $challenge ) || $challenge['resends'] !== $resend || $challenge['expires'] <= time() || $challenge['attempts'] >= 5 || $challenge['verified'] || $challenge['declined'] ) {
 			return self::vwv_error( 'challenge' );
+		}
+		if ( self::vwv_purpose_kind( $challenge['kind'] ) && ! self::vwv_purpose_row( $challenge ) ) {
+			return self::vwv_error( 'purpose' );
 		}
 		$config = self::vwv_scope( $state, $challenge['kind'], $challenge['file'], $challenge['user'], $challenge['required'], $challenge['grant'] );
 		if ( is_wp_error( $config ) || ! hash_equals( $config['fingerprint'], $challenge['fingerprint'] ) ) {
@@ -794,7 +1329,7 @@ final class VWV_Workflows {
 	 */
 	public static function vwv_factor_verify( $file, $required, $code, $grant = '', $recovery = false ) {
 		$user = get_current_user_id();
-		if ( ! $user || ! is_string( $code ) || ! is_bool( $recovery ) || ! preg_match( $recovery ? '/^[a-f0-9]{16}$/D' : '/^[0-9]{6}$/D', $code ) ) {
+		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || ! $user || '' === wp_get_session_token() || ! is_string( $code ) || ! is_bool( $recovery ) || ! preg_match( $recovery ? '/^[a-f0-9]{16}$/D' : '/^[0-9]{6}$/D', $code ) ) {
 			return self::vwv_error( 'code' );
 		}
 		$result = VWV_Admission::vwv_change(
@@ -1021,7 +1556,8 @@ final class VWV_Workflows {
 			}
 			$data['files'] = array();
 			foreach ( $sub['digest']['files'] ?? array() as $file ) {
-				if ( VWV_Policy::vwv_visible( $file, $sub['user'] ) && true === VWV_Policy::vwv_check( $file, $sub['user'] ) ) {
+				$matches = 'file' === $sub['kind'] ? $file === $sub['target'] : has_term( $sub['target'], 'vwv_category', $file );
+				if ( $matches && VWV_Policy::vwv_visible( $file, $sub['user'] ) && true === VWV_Policy::vwv_check( $file, $sub['user'] ) ) {
 					$public = VWV_Policy::vwv_public_record( $file, $sub['user'] );
 					if ( ! is_wp_error( $public ) ) {
 						$data['files'][] = $public;
@@ -1068,13 +1604,18 @@ final class VWV_Workflows {
 	 * @return int|WP_Error Actual event sequence, reused on republish/import retry.
 	 */
 	public static function vwv_new_file_event( $file ) {
-		$record     = VWV_Store::vwv_record( $file );
-		$permission = self::vwv_manage( $file );
-		if ( is_wp_error( $record ) || ( is_wp_error( $permission ) && ! self::vwv_executor() ) || 'protected' !== ( $record['status'] ?? '' ) ) {
+		$record  = VWV_Store::vwv_record( $file );
+		$key     = is_wp_error( $record ) ? null : ( $record['integration']['notices']['first'] ?? null );
+		$receipt = is_string( $key ) ? ( $record['integration']['notices']['operations'][ $key ] ?? null ) : null;
+		if ( ! is_int( $file ) || $file < 1 || is_wp_error( $record ) || 'protected' !== $record['status'] || ! is_array( $receipt ) || true !== ( $receipt['first'] ?? null ) || ! VWV_Store::vwv_notice_receipt( $file, $receipt ) ) {
 			return self::vwv_error( 'event' );
 		}
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file ) {
+			static function ( $state ) use ( $file, $key, $receipt ) {
+				$current = VWV_Store::vwv_record( $file );
+				if ( is_wp_error( $current ) || 'protected' !== $current['status'] || ( $current['integration']['notices']['operations'][ $key ] ?? null ) !== $receipt ) {
+					return self::vwv_error( 'event' );
+				}
 				if ( isset( $state['workflows']['events'][ $file ] ) ) {
 					return $state;
 				}
@@ -1087,7 +1628,7 @@ final class VWV_Workflows {
 				$state['workflows']['events'][ $file ] = array(
 					'file'     => $file,
 					'sequence' => $sequence,
-					'created'  => time(),
+					'created'  => $receipt['time'],
 				);
 				return $state;
 			}
@@ -1114,45 +1655,64 @@ final class VWV_Workflows {
 			if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $id ) ) {
 				return self::vwv_error( 'subscription' );
 			}
+			$state = VWV_Admission::vwv_read();
+			if ( $state instanceof WP_Error ) {
+				$jobs[ $id ] = $state;
+				continue;
+			}
+			$prepared = self::vwv_digest_prepare( $state, $id );
+			if ( $prepared instanceof WP_Error ) {
+				$jobs[ $id ] = $prepared;
+				continue;
+			}
 			$operation = bin2hex( random_bytes( 16 ) );
-			$result    = VWV_Admission::vwv_change(
-				static function ( $state ) use ( $id, $operation ) {
-					$sub = $state['workflows']['subscriptions'][ $id ] ?? null;
-					if ( ! is_array( $sub ) || 'active' !== $sub['status'] || isset( $sub['digest'] ) || $sub['next_due'] > time() ) {
-						return $state;
-					}
-					$files   = array();
-					$cursor  = $sub['cursor'];
-					$scanned = 0;
-					foreach ( $state['workflows']['events'] ?? array() as $event ) {
-						if ( $event['sequence'] <= $sub['cursor'] ) {
-							continue;
+			$result    = VWV_Policy::vwv_with_entitlements(
+				$state,
+				$prepared['targets'],
+				static function () use ( $id, $operation, $prepared ) {
+					return VWV_Admission::vwv_change(
+						static function ( $state ) use ( $id, $operation, $prepared ) {
+							if ( self::vwv_digest_selection( $state, $id ) !== $prepared['selection'] || ! self::vwv_digest_records_current( $prepared['records'] ) ) {
+								return self::vwv_digest_observation_error();
+							}
+							$sub = $state['workflows']['subscriptions'][ $id ] ?? null;
+							if ( ! is_array( $sub ) || 'active' !== $sub['status'] || isset( $sub['digest'] ) || $sub['next_due'] > time() ) {
+								return $state;
+							}
+							$files   = array();
+							$cursor  = $sub['cursor'];
+							$scanned = 0;
+							foreach ( $state['workflows']['events'] ?? array() as $event ) {
+								if ( $event['sequence'] <= $sub['cursor'] ) {
+									continue;
+								}
+								$cursor = max( $cursor, $event['sequence'] );
+								++$scanned;
+								$file  = $event['file'];
+								$match = 'file' === $sub['kind'] ? $file === $sub['target'] : has_term( $sub['target'], 'vwv_category', $file );
+								if ( $match && VWV_Policy::vwv_visible( $file, $sub['user'] ) && true === VWV_Policy::vwv_check( $file, $sub['user'] ) ) {
+									$files[] = $file;
+								}
+								if ( count( $files ) >= 50 || $scanned >= 200 ) {
+									break;
+								}
+							}
+							if ( $files ) {
+								$sub['digest'] = array(
+									'id'       => $operation,
+									'cursor'   => $cursor,
+									'files'    => $files,
+									'revision' => $sub['revision'],
+									'more'     => $cursor < ( $state['workflows']['sequence'] ?? 0 ),
+								);
+							} else {
+								$sub['cursor']   = $cursor;
+								$sub['next_due'] = $cursor < ( $state['workflows']['sequence'] ?? 0 ) ? time() : time() + ( 'daily' === $sub['frequency'] ? DAY_IN_SECONDS : 7 * DAY_IN_SECONDS );
+							}
+							$state['workflows']['subscriptions'][ $id ] = $sub;
+							return $state;
 						}
-						$cursor = max( $cursor, $event['sequence'] );
-						++$scanned;
-						$file  = $event['file'];
-						$match = 'file' === $sub['kind'] ? $file === $sub['target'] : has_term( $sub['target'], 'vwv_category', $file );
-						if ( $match && VWV_Policy::vwv_visible( $file, $sub['user'] ) && true === VWV_Policy::vwv_check( $file, $sub['user'] ) ) {
-							$files[] = $file;
-						}
-						if ( count( $files ) >= 50 || $scanned >= 200 ) {
-							break;
-						}
-					}
-					if ( $files ) {
-						$sub['digest'] = array(
-							'id'       => $operation,
-							'cursor'   => $cursor,
-							'files'    => $files,
-							'revision' => $sub['revision'],
-							'more'     => $cursor < ( $state['workflows']['sequence'] ?? 0 ),
-						);
-					} else {
-						$sub['cursor']   = $cursor;
-						$sub['next_due'] = $cursor < ( $state['workflows']['sequence'] ?? 0 ) ? time() : time() + ( 'daily' === $sub['frequency'] ? DAY_IN_SECONDS : 7 * DAY_IN_SECONDS );
-					}
-					$state['workflows']['subscriptions'][ $id ] = $sub;
-					return $state;
+					);
 				}
 			);
 			if ( is_wp_error( $result ) ) {
@@ -1202,5 +1762,2411 @@ final class VWV_Workflows {
 			}
 		);
 		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Binds an approved current form proof to its exact operation-issued grant.
+	 *
+	 * Terms and factor are never transferred. Existing source and target expiry
+	 * bounds remain authoritative; binding cannot refresh or extend a proof.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Actual approved email challenge.
+	 * @param int    $grant_id Existing operation-bound native grant.
+	 * @param string $opaque Current trusted manager issuance authorization.
+	 * @return true|WP_Error Genuine target-grant form binding.
+	 */
+	public static function vwv_bind_approved( $id, $grant_id, $opaque ) {
+		if ( ! is_callable( array( 'VWV_Access_Runtime', 'vwv_operation_current' ) ) || ! is_string( $id ) || ! is_int( $grant_id ) || $grant_id < 1 ) {
+			return self::vwv_error( 'approval' );
+		}
+		$owned = VWV_Access_Runtime::vwv_operation_current( $opaque, 'issuance' );
+		if ( is_wp_error( $owned ) || $id !== $owned['context']['challenge'] || is_wp_error( self::vwv_manage( $owned['context']['file'] ) ) ) {
+			return self::vwv_error( 'approval' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $id, $grant_id, $opaque, $owned ) {
+				if ( is_wp_error( VWV_Access_Runtime::vwv_operation_current( $opaque, 'issuance' ) ) ) {
+					return self::vwv_error( 'approval' );
+				}
+				$subject = $state['workflows']['challenges'][ $id ] ?? null;
+				$grant   = $state['grants'][ $grant_id ] ?? null;
+				$context = $owned['context'];
+				if ( ! is_array( $subject ) || 'form' !== ( $subject['kind'] ?? '' ) || ( $subject['file'] ?? null ) !== $context['file'] || ( $subject['user'] ?? null ) !== $context['recipient'] || true !== ( $subject['verified'] ?? null ) || true !== ( $subject['approved'] ?? null ) || false !== ( $subject['declined'] ?? null ) || ! is_string( $subject['grant'] ?? null ) || ! is_string( $subject['required'] ?? null ) || ! is_array( $grant ) || ( $grant['file'] ?? null ) !== $context['file'] || ( $grant['user'] ?? null ) !== $context['recipient'] || false !== ( $grant['revoked'] ?? null ) || ! is_int( $grant['expires'] ?? null ) || $grant['expires'] <= time() || ! is_int( $grant['starts'] ?? null ) || $grant['starts'] > time() || 'vwv_link' !== get_post_type( $grant_id ) || ( $grant['access']['request'] ?? null ) !== $context['request'] || ( $grant['access']['operation'] ?? null ) !== $context['operation'] || ( $grant['access']['challenge'] ?? null ) !== $id || ( $grant['access']['fingerprint'] ?? null ) !== $owned['receipt']['fingerprint'] ) {
+					return self::vwv_error( 'approval' );
+				}
+				$config   = self::vwv_scope( $state, 'form', $subject['file'], $subject['user'], $subject['required'], $subject['grant'] );
+				$old_key  = self::vwv_key( 'form', $subject['file'], $subject['user'], $subject['required'], $subject['grant'] );
+				$previous = $state['workflows']['proofs'][ $old_key ] ?? null;
+				$account  = $subject['user'] ? get_userdata( $subject['user'] ) : false;
+				if ( is_wp_error( $config ) || ! is_array( $previous ) || ! is_int( $previous['expires'] ?? null ) || $previous['expires'] <= time() || ! is_int( $previous['accepted'] ?? null ) || ! is_string( $previous['fingerprint'] ?? null ) || ! hash_equals( $config['fingerprint'], $previous['fingerprint'] ) || ( $previous['email'] ?? null ) !== ( $subject['email'] ?? null ) || ( $subject['user'] && ( ! $account || strtolower( $account->user_email ) !== $subject['email'] ) ) ) {
+					return self::vwv_error( 'revision' );
+				}
+				$subject['grant'] = (string) $grant_id;
+				$target           = self::vwv_scope( $state, 'form', $subject['file'], $subject['user'], $subject['required'], $subject['grant'] );
+				if ( is_wp_error( $target ) ) {
+					return $target;
+				}
+				$state = self::vwv_prove( $state, $subject, $target, $previous['email'] );
+				$key   = self::vwv_key( 'form', $subject['file'], $subject['user'], $subject['required'], $subject['grant'] );
+				$state['workflows']['proofs'][ $key ]['expires']  = min( $previous['expires'], $grant['expires'], $state['workflows']['proofs'][ $key ]['expires'] );
+				$state['workflows']['proofs'][ $key ]['accepted'] = $previous['accepted'];
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Trusted private Reports composition certificate issuer.
+	 *
+	 * @since 1.0.0
+	 * @var callable|null
+	 */
+	private static $vwv_notice_privacy = null;
+
+	/**
+	 * Whether native notice production was explicitly registered by the loader.
+	 *
+	 * @since 1.0.0
+	 * @var bool
+	 */
+	private static $vwv_notice_active = false;
+
+	/**
+	 * Current request's opaque freshly produced download receipts.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_download_proofs = array();
+
+	/**
+	 * Native operations observed in this actual request, indexed by file/kind.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_notice_native = array();
+
+	/**
+	 * Registers the private actual Reports integration certificate issuer.
+	 *
+	 * @since 1.0.0
+	 * @param callable $bridge Pure candidate/subjects/operation certificate issuer.
+	 */
+	public static function vwv_set_notice_privacy( callable $bridge ) {
+		self::$vwv_notice_privacy = $bridge;
+	}
+
+	/**
+	 * Returns the stable pseudonymous erasure suppression locator.
+	 *
+	 * @since 1.0.0
+	 * @param int $subject Native account ID.
+	 * @return string Private HMAC locator, never browser authority.
+	 */
+	private static function vwv_notice_subject( $subject ) {
+		return hash_hmac( 'sha256', 'vwv-notice-subject:' . $subject, wp_salt( 'auth' ) );
+	}
+
+	/**
+	 * Validates the bounded private notice namespace without inventing state.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Admission candidate.
+	 * @return array|WP_Error Valid namespace or actionable capacity/state failure.
+	 */
+	private static function vwv_notice_state( array $state ) {
+		$notice = $state['workflows']['notices'] ?? array(
+			'schema'   => 1,
+			'enabled'  => false,
+			'rules'    => array(),
+			'revision' => hash( 'sha256', 'vwv-notices:1' ),
+			'facts'    => array(),
+			'rows'     => array(),
+			'rates'    => array(),
+			'erased'   => array(),
+		);
+		if ( ! is_array( $notice ) || array_diff( array_keys( $notice ), array( 'schema', 'enabled', 'rules', 'revision', 'facts', 'rows', 'rates', 'erased' ) ) || 1 !== ( $notice['schema'] ?? null ) || ! is_bool( $notice['enabled'] ?? null ) || ! self::vwv_notice_hash( $notice['revision'] ?? null ) ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		foreach ( array(
+			'facts'  => 1000,
+			'rows'   => 5000,
+			'rates'  => 5000,
+			'erased' => 5000,
+			'rules'  => 20,
+		) as $key => $limit ) {
+			if ( ! is_array( $notice[ $key ] ?? null ) || count( $notice[ $key ] ) > $limit ) {
+				return self::vwv_error( 'notice_capacity' );
+			}
+		}
+		if ( strlen( maybe_serialize( $notice ) ) > 1048576 ) {
+			return self::vwv_error( 'notice_capacity' );
+		}
+		if ( ! self::vwv_notice_rules( $notice['rules'] ) ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		foreach ( $notice['facts'] as $key => $fact ) {
+			if ( ! self::vwv_notice_hash( $key ) || ! is_array( $fact ) || 20 !== count( $fact ) || array_diff( array_keys( $fact ), array( 'key', 'kind', 'file', 'scope', 'target', 'operation', 'result', 'time', 'epoch', 'users', 'roles', 'owner', 'grant', 'file_cursor', 'user_cursor', 'done', 'confirmed', 'revision', 'file_high', 'user_high' ) ) || ( $fact['key'] ?? null ) !== $key || ! in_array( $fact['kind'] ?? null, array( 'assignment', 'upload', 'edit', 'delete', 'download' ), true ) || ! in_array( $fact['scope'] ?? null, array( 'file', 'category', 'folder', 'global' ), true ) || ! is_int( $fact['file'] ?? null ) || $fact['file'] < 0 || ! is_int( $fact['target'] ?? null ) || $fact['target'] < 0 || ! self::vwv_notice_hash( $fact['result'] ?? null ) || ! is_string( $fact['operation'] ?? null ) || strlen( $fact['operation'] ) > 128 || ! is_int( $fact['time'] ?? null ) || $fact['time'] < 1 || ! is_int( $fact['epoch'] ?? null ) || $fact['epoch'] < 0 || ! is_bool( $fact['done'] ?? null ) || ! is_bool( $fact['confirmed'] ?? null ) || ! is_bool( $fact['owner'] ?? null ) || ! is_int( $fact['grant'] ?? null ) || $fact['grant'] < 0 || ! self::vwv_notice_hash( $fact['revision'] ?? null ) ) {
+				return self::vwv_error( 'notice_state' );
+			}
+			if ( 'file' === $fact['scope'] ? ( $fact['file'] < 1 || $fact['file'] !== $fact['target'] ) : ( 0 !== $fact['file'] || ( 'global' === $fact['scope'] ? 0 !== $fact['target'] : $fact['target'] < 1 ) ) ) {
+				return self::vwv_error( 'notice_state' );
+			}
+			foreach ( array( 'file_cursor', 'user_cursor', 'file_high', 'user_high' ) as $cursor ) {
+				if ( ! is_int( $fact[ $cursor ] ?? null ) || $fact[ $cursor ] < 0 ) {
+					return self::vwv_error( 'notice_state' );
+				}
+			}
+			if ( ! self::vwv_notice_selectors( $fact['users'] ?? null, $fact['roles'] ?? null ) ) {
+				return self::vwv_error( 'notice_state' );
+			}
+		}
+		foreach ( $notice['rows'] as $key => $row ) {
+			if ( ! self::vwv_notice_hash( $key ) || ! is_array( $row ) || 9 !== count( $row ) || array_diff( array_keys( $row ), array( 'key', 'kind', 'file', 'time', 'user', 'fact', 'binding', 'generation', 'mailed' ) ) || ( $row['key'] ?? null ) !== $key || ! is_int( $row['user'] ?? null ) || $row['user'] < 1 || ! is_int( $row['file'] ?? null ) || $row['file'] < 1 || ! self::vwv_notice_hash( $row['fact'] ?? null ) || ! isset( $notice['facts'][ $row['fact'] ] ) || ! is_int( $row['generation'] ?? null ) || $row['generation'] < 0 || ! is_int( $row['time'] ?? null ) || $row['time'] < 1 || ! is_bool( $row['mailed'] ?? null ) || ! in_array( $row['kind'] ?? null, array( 'assignment', 'upload', 'edit', 'delete', 'download' ), true ) || ! is_array( $row['binding'] ?? null ) || 4 !== count( $row['binding'] ) || array_diff( array_keys( $row['binding'] ), array( 'users', 'roles', 'owner', 'grant' ) ) || ! self::vwv_notice_selectors( $row['binding']['users'] ?? null, $row['binding']['roles'] ?? null ) || ! is_int( $row['binding']['owner'] ?? null ) || $row['binding']['owner'] < 0 || ! is_int( $row['binding']['grant'] ?? null ) || $row['binding']['grant'] < 0 ) {
+				return self::vwv_error( 'notice_state' );
+			}
+		}
+		foreach ( $notice['erased'] as $key => $epoch ) {
+			if ( ! self::vwv_notice_hash( $key ) || ! is_int( $epoch ) || $epoch < 0 ) {
+				return self::vwv_error( 'notice_state' );
+			}
+		}
+		foreach ( $notice['rates'] as $subject => $rate ) {
+			if ( ! is_int( $subject ) || $subject < 1 || ! is_array( $rate ) || count( $rate ) !== 2 || array_diff( array_keys( $rate ), array( 'hour', 'count' ) ) || ! is_int( $rate['hour'] ?? null ) || $rate['hour'] < 0 || ! is_int( $rate['count'] ?? null ) || $rate['count'] < 0 || $rate['count'] > 20 ) {
+				return self::vwv_error( 'notice_state' );
+			}
+		}
+		return $notice;
+	}
+
+	/**
+	 * Checks a fixed lowercase opaque digest.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Candidate digest.
+	 * @return bool Whether exactly 64 lowercase hexadecimal characters.
+	 */
+	private static function vwv_notice_hash( $value ) {
+		return is_string( $value ) && 1 === preg_match( '/^[a-f0-9]{64}$/D', $value );
+	}
+
+	/**
+	 * Checks bounded exact native account and role selectors.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $users Native account IDs.
+	 * @param mixed $roles Native role slugs.
+	 * @return bool Whether both lists are bounded and typed.
+	 */
+	private static function vwv_notice_selectors( $users, $roles ) {
+		if ( ! is_array( $users ) || ! array_is_list( $users ) || count( $users ) > 100 || ! is_array( $roles ) || ! array_is_list( $roles ) || count( $roles ) > 100 ) {
+			return false;
+		}
+		foreach ( $users as $user ) {
+			if ( ! is_int( $user ) || $user < 1 ) {
+				return false;
+			}
+		}
+		foreach ( $roles as $role ) {
+			if ( ! is_string( $role ) || ! preg_match( '/^[a-z0-9_\-]{1,64}$/D', $role ) ) {
+				return false;
+			}
+		}
+		return count( array_unique( $users ) ) === count( $users ) && count( array_unique( $roles ) ) === count( $roles );
+	}
+
+	/**
+	 * Checks the real private Reports composition and current privacy lease.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact Admission candidate.
+	 * @param array  $subjects Actual affected native account IDs.
+	 * @param string $operation Stable internal operation label.
+	 * @return int|WP_Error Actual current epoch, never browser readiness.
+	 */
+	private static function vwv_notice_privacy( array $state, array $subjects, $operation ) {
+		if ( array_key_exists( 'reports', $state ) && ! is_array( $state['reports'] ) ) {
+			return self::vwv_error( 'notice_privacy' );
+		}
+		$reports = $state['reports'] ?? array();
+		$work    = array_key_exists( 'privacy_work', $reports ) ? $reports['privacy_work'] : array(
+			'schema' => 1,
+			'epoch'  => 0,
+			'lease'  => null,
+			'runs'   => array(),
+		);
+		if ( null === self::$vwv_notice_privacy || ! is_array( $work ) || 1 !== ( $work['schema'] ?? null ) || ! is_int( $work['epoch'] ?? null ) || $work['epoch'] < 0 || $work['epoch'] >= PHP_INT_MAX - 1 || ! is_array( $work['runs'] ?? null ) || count( $work['runs'] ) > 8 || ! array_key_exists( 'lease', $work ) || null !== $work['lease'] ) {
+			return self::vwv_error( 'notice_privacy' );
+		}
+		try {
+			$certificate = call_user_func( self::$vwv_notice_privacy, $state, $subjects, $operation );
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'notice_privacy' );
+		}
+		$expected = array(
+			'schema'    => 1,
+			'epoch'     => $work['epoch'],
+			'namespace' => hash( 'sha256', maybe_serialize( $state['workflows']['notices'] ?? array() ) ),
+			'subjects'  => $subjects,
+		);
+		return $certificate === $expected ? $work['epoch'] : self::vwv_error( 'notice_privacy' );
+	}
+
+	/**
+	 * Persists a validated personal namespace in the same Admission candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact current candidate.
+	 * @param array  $notice Proposed notice namespace.
+	 * @param array  $subjects Actual affected accounts.
+	 * @param string $operation Stable internal operation label.
+	 * @return array|WP_Error Pure next candidate with existing privacy epoch advanced.
+	 */
+	private static function vwv_notice_save( array $state, array $notice, array $subjects, $operation ) {
+		$epoch = self::vwv_notice_privacy( $state, $subjects, $operation );
+		if ( is_wp_error( $epoch ) ) {
+			return $epoch;
+		}
+		$state['workflows']['notices'] = $notice;
+		$valid                         = self::vwv_notice_state( $state );
+		if ( is_wp_error( $valid ) ) {
+			return $valid;
+		}
+		if ( ! array_key_exists( 'reports', $state ) ) {
+			$state['reports'] = array();
+		}
+		if ( ! array_key_exists( 'privacy_work', $state['reports'] ) ) {
+			$state['reports']['privacy_work'] = array(
+				'schema' => 1,
+				'epoch'  => 0,
+				'lease'  => null,
+				'runs'   => array(),
+			);
+		}
+		$state['reports']['privacy_work']['epoch'] = $epoch + 1;
+		return $state;
+	}
+
+	/**
+	 * Inventories only one subject's existing private notice associations.
+	 *
+	 * The Reports caller owns actual claim authorization. This pure helper adds
+	 * no endpoint, permission, database read or cross-subject export authority.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Reports snapshot candidate.
+	 * @param int   $subject Actual Reports claim subject.
+	 * @return array|WP_Error Subject rows, explicit associations, rate and floor.
+	 */
+	public static function vwv_notice_inventory( array $state, int $subject ) {
+		$notice = self::vwv_notice_state( $state );
+		if ( $subject < 1 || is_wp_error( $notice ) ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		$result = array(
+			'rows'   => array(),
+			'facts'  => array(),
+			'rate'   => $notice['rates'][ $subject ] ?? null,
+			'erased' => $notice['erased'][ self::vwv_notice_subject( $subject ) ] ?? null,
+		);
+		foreach ( $notice['rows'] as $key => $row ) {
+			if ( $row['user'] === $subject ) {
+				$result['rows'][ $key ] = $row;
+			}
+		}
+		foreach ( $notice['facts'] as $key => $fact ) {
+			if ( in_array( $subject, $fact['users'], true ) ) {
+				$result['facts'][ $key ] = array(
+					'kind' => $fact['kind'],
+					'file' => $fact['file'],
+					'time' => $fact['time'],
+				);
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Removes one Reports subject without erasing other recipients or operations.
+	 *
+	 * Reports must authorize its real claim and advance its existing privacy
+	 * epoch after this pure transformation. The floor prevents stale fanout.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Reports erase candidate.
+	 * @param int   $subject Actual Reports claim subject.
+	 * @return array|WP_Error Pure next state with operational facts preserved.
+	 */
+	public static function vwv_notice_erase( array $state, int $subject ) {
+		$notice = self::vwv_notice_state( $state );
+		$epoch  = $state['reports']['privacy_work']['epoch'] ?? null;
+		if ( $subject < 1 || is_wp_error( $notice ) || ! is_int( $epoch ) || $epoch < 0 ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		foreach ( $notice['rows'] as $key => $row ) {
+			if ( $row['user'] === $subject ) {
+				unset( $notice['rows'][ $key ] );
+			}
+		}
+		foreach ( $notice['facts'] as $key => $fact ) {
+			$notice['facts'][ $key ]['users'] = array_values( array_diff( $fact['users'], array( $subject ) ) );
+		}
+		unset( $notice['rates'][ $subject ] );
+		$locator                       = self::vwv_notice_subject( $subject );
+		$notice['erased'][ $locator ]  = max( $notice['erased'][ $locator ] ?? 0, $epoch );
+		$state['workflows']['notices'] = $notice;
+		$valid                         = self::vwv_notice_state( $state );
+		return is_wp_error( $valid ) ? $valid : $state;
+	}
+
+
+	/**
+	 * Creates a typed source fact from actual native operation evidence.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Admission candidate.
+	 * @param array $source Validated native source, never a request DTO.
+	 * @return array|WP_Error Pure next candidate with a deduplicated durable fact.
+	 */
+	private static function vwv_notice_fact( array $state, array $source ) {
+		$notice = self::vwv_notice_state( $state );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$key = hash( 'sha256', maybe_serialize( array( $source['kind'], $source['scope'], $source['target'], $source['operation'], $source['result'] ) ) );
+		if ( isset( $notice['facts'][ $key ] ) ) {
+			return $state;
+		}
+		$epoch = self::vwv_notice_privacy( $state, $source['users'], 'event' );
+		if ( is_wp_error( $epoch ) ) {
+			return $epoch;
+		}
+		$high_users              = get_users(
+			array(
+				'fields'  => 'ID',
+				'number'  => 1,
+				'orderby' => 'ID',
+				'order'   => 'DESC',
+			)
+		);
+		$notice['facts'][ $key ] = array_merge(
+			array(
+				'key'         => $key,
+				'file'        => 0,
+				'time'        => time(),
+				'epoch'       => $epoch,
+				'users'       => array(),
+				'roles'       => array(),
+				'owner'       => false,
+				'grant'       => 0,
+				'file_cursor' => 0,
+				'user_cursor' => 0,
+				'file_high'   => self::vwv_notice_highwater( 'vwv_file' ),
+				'user_high'   => $high_users ? (int) $high_users[0] : 0,
+				'done'        => false,
+				'confirmed'   => true,
+				'revision'    => $notice['revision'],
+			),
+			$source
+		);
+		return self::vwv_notice_save( $state, $notice, $source['users'], 'event' );
+	}
+
+	/**
+	 * Appends assignment evidence to the same real policy or grant candidate.
+	 *
+	 * Registration is explicit. Before production registration this returns the
+	 * unchanged candidate, preserving ordinary file access configuration.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual post-mutation Admission candidate.
+	 * @param array $source Actual native scope/grant mutation descriptor.
+	 * @return array|WP_Error Pure next candidate, never an access grant.
+	 */
+	public static function vwv_notice_candidate( array $state, array $source ) {
+		if ( ! self::$vwv_notice_active ) {
+			return $state;
+		}
+		if ( 'assignment' !== ( $source['kind'] ?? null ) || ! is_int( $source['file'] ?? null ) || $source['file'] < 0 || ! is_int( $source['target'] ?? null ) || $source['target'] < 0 || ! in_array( $source['scope'] ?? null, array( 'file', 'category', 'folder', 'global' ), true ) || ! is_string( $source['operation'] ?? null ) || ! preg_match( '/^[a-zA-Z0-9_.:\-]{1,128}$/D', $source['operation'] ) || ! is_int( $source['grant'] ?? null ) || $source['grant'] < 0 ) {
+			return self::vwv_error( 'notice_source' );
+		}
+		if ( $source['grant'] ) {
+			$grant = $state['grants'][ $source['grant'] ] ?? null;
+			if ( ! is_array( $grant ) || ( $grant['file'] ?? null ) !== $source['file'] || ! is_int( $grant['user'] ?? null ) || $grant['user'] < 1 || true === ( $grant['revoked'] ?? true ) || 'bearer' === ( $grant['mode'] ?? null ) || (string) $source['grant'] !== $source['operation'] || 'file' !== $source['scope'] || $source['target'] !== $source['file'] ) {
+				return self::vwv_error( 'notice_source' );
+			}
+			$users  = array( $grant['user'] );
+			$roles  = array();
+			$result = hash( 'sha256', maybe_serialize( array( $grant['file'], $grant['user'], $grant['mode'], $grant['created'] ?? null ) ) );
+		} else {
+			$key    = 'file' === $source['scope'] ? $source['target'] : ( 'global' === $source['scope'] ? 'global' : $source['scope'] . ':' . $source['target'] );
+			$policy = $state['policies'][ $key ] ?? null;
+			$users  = $source['users'] ?? array();
+			$roles  = $source['roles'] ?? array();
+			if ( ! is_array( $policy ) || 'selected' !== ( $policy['audience'] ?? null ) || ! self::vwv_notice_selectors( $users, $roles ) || array_diff( $users, $policy['users'] ?? array() ) || array_diff( $roles, $policy['roles'] ?? array() ) || ( 'file' === $source['scope'] && ( $source['file'] < 1 || $source['file'] !== $source['target'] ) ) ) {
+				return self::vwv_error( 'notice_source' );
+			}
+			if ( ! $users && ! $roles ) {
+				return $state;
+			}
+			$result = hash( 'sha256', maybe_serialize( $policy ) );
+		}
+		return self::vwv_notice_fact(
+			$state,
+			array(
+				'kind'      => 'assignment',
+				'file'      => $source['file'],
+				'scope'     => $source['scope'],
+				'target'    => $source['target'],
+				'operation' => $source['operation'],
+				'result'    => $result,
+				'users'     => $users,
+				'roles'     => $roles,
+				'grant'     => $source['grant'],
+				'owner'     => false,
+			)
+		);
+	}
+
+	/**
+	 * Records actual signed publication evidence, then acknowledges independently.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Native file ID.
+	 * @param string $operation Persisted 64-character operation key.
+	 * @return array|WP_Error Actual sequence/fact receipt or explicit recovery need.
+	 */
+	public static function vwv_commit_record_event( int $file, string $operation ) {
+		$record  = VWV_Store::vwv_record( $file );
+		$receipt = is_wp_error( $record ) ? null : ( $record['integration']['notices']['operations'][ $operation ] ?? null );
+		if ( ! self::vwv_notice_hash( $operation ) || ! is_array( $receipt ) || ! VWV_Store::vwv_notice_receipt( $file, $receipt ) || 'protected' !== ( $record['status'] ?? null ) ) {
+			return self::vwv_error( 'notice_source' );
+		}
+		$sequence = true === $receipt['first'] ? self::vwv_new_file_event( $file ) : 0;
+		if ( is_wp_error( $sequence ) ) {
+			return $sequence;
+		}
+		if ( true === ( $receipt['ack'] ?? null ) ) {
+			return array(
+				'sequence'  => $sequence,
+				'operation' => $operation,
+			);
+		}
+		if ( ! self::$vwv_notice_active ) {
+			return self::vwv_error( 'notice_unavailable' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $file, $operation, $receipt ) {
+				$fresh = VWV_Store::vwv_record( $file );
+				if ( is_wp_error( $fresh ) || 'protected' !== $fresh['status'] || ( $fresh['integration']['notices']['operations'][ $operation ] ?? null ) !== $receipt ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$policy = $state['policies'][ $file ] ?? VWV_Policy::vwv_defaults();
+				return self::vwv_notice_fact(
+					$state,
+					array(
+						'kind'      => $receipt['kind'],
+						'file'      => $file,
+						'scope'     => 'file',
+						'target'    => $file,
+						'operation' => $operation,
+						'result'    => $receipt['result'],
+						'time'      => $receipt['time'],
+						'users'     => 'selected' === ( $policy['audience'] ?? null ) ? $policy['users'] : array(),
+						'roles'     => 'selected' === ( $policy['audience'] ?? null ) ? $policy['roles'] : array(),
+						'owner'     => true,
+					)
+				);
+			}
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		$saved = VWV_Store::vwv_mutate_record(
+			$file,
+			static function ( $candidate ) use ( $operation, $receipt ) {
+				$actual = $candidate['integration']['notices']['operations'][ $operation ] ?? null;
+				if ( ! is_array( $actual ) ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$expected        = $receipt;
+				$expected['ack'] = $actual['ack'];
+				if ( $actual !== $expected ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$integration = $candidate['integration'];
+				$integration['notices']['operations'][ $operation ]['ack'] = true;
+				return array( 'integration' => $integration );
+			}
+		);
+		return is_wp_error( $saved ) ? $saved : array(
+			'sequence'  => $sequence,
+			'operation' => $operation,
+		);
+	}
+
+	/**
+	 * Reserves a request-local receipt immediately before real outcome insertion.
+	 *
+	 * @since 1.0.0
+	 * @param string $request_id Actual native response operation ID.
+	 * @return string|WP_Error Opaque one-use receipt, never browser proof.
+	 */
+	public static function vwv_download_begin( string $request_id ) {
+		if ( ! self::$vwv_notice_active || ! preg_match( '/^[a-f0-9]{32,128}$/D', $request_id ) || count( self::$vwv_download_proofs ) >= 100 ) {
+			return self::vwv_error( 'notice_unavailable' );
+		}
+		$proof                               = bin2hex( random_bytes( 32 ) );
+		self::$vwv_download_proofs[ $proof ] = array(
+			'request' => $request_id,
+			'actor'   => get_current_user_id(),
+			'session' => hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'auth' ) ),
+			'started' => time(),
+			'before'  => self::vwv_notice_highwater( 'vwv_event' ),
+		);
+		return $proof;
+	}
+
+	/**
+	 * Consumes only the current freshly inserted privacy-permitted outcome.
+	 *
+	 * @since 1.0.0
+	 * @param int    $event_id Actual positive Store event receipt ID.
+	 * @param string $proof Request-local opaque producer reservation.
+	 * @return array|WP_Error Actual fact commit or denied stale/forged outcome.
+	 */
+	public static function vwv_download_notice( int $event_id, string $proof ) {
+		$producer = self::$vwv_download_proofs[ $proof ] ?? null;
+		unset( self::$vwv_download_proofs[ $proof ] );
+		$post            = get_post( $event_id );
+		$event           = get_post_meta( $event_id, '_vwv_event', true );
+		$settings        = VWV_Store::vwv_settings();
+		$current_actor   = get_current_user_id();
+		$current_session = hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'auth' ) );
+		if ( ! is_array( $producer ) || ! $post || 'vwv_event' !== $post->post_type || 'private' !== $post->post_status || ! $settings['logging_enabled'] || ! is_array( $event ) || ( $event['request_id'] ?? null ) !== $producer['request'] || ( $event['actor'] ?? null ) !== $producer['actor'] || $producer['actor'] !== $current_actor || $producer['session'] !== $current_session || 30 < time() - $producer['started'] || ( $event['time'] ?? 0 ) < $producer['started'] || 'GET' !== ( $event['method'] ?? null ) || 'success' !== ( $event['outcome'] ?? null ) || 'preview' === ( $event['delivery'] ?? null ) || ! is_int( $event['bytes'] ?? null ) || $event['bytes'] < 1 || ! is_int( $event['file'] ?? null ) || $event['file'] < 1 || $event_id <= $producer['before'] ) {
+			return self::vwv_error( 'notice_source' );
+		}
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $event_id, $event, $producer ) {
+				if ( get_current_user_id() !== $producer['actor'] || ! hash_equals( $producer['session'], hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'auth' ) ) ) || ! VWV_Store::vwv_settings()['logging_enabled'] || get_post_meta( $event_id, '_vwv_event', true ) !== $event || is_wp_error( VWV_Store::vwv_record( $event['file'] ) ) ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				return self::vwv_notice_fact(
+					$state,
+					array(
+						'kind'      => 'download',
+						'file'      => $event['file'],
+						'scope'     => 'file',
+						'target'    => $event['file'],
+						'operation' => 'download:' . $event['request_id'],
+						'result'    => hash( 'sha256', maybe_serialize( array( $event['request_id'], $event['file'] ) ) ),
+						'time'      => $event['time'],
+						'users'     => array(),
+						'roles'     => array(),
+						'owner'     => true,
+					)
+				);
+			}
+		);
+	}
+
+	/**
+	 * Reads the actual native ID high-water mark before fresh event production.
+	 *
+	 * @since 1.0.0
+	 * @param string $type Exact internal native post type.
+	 * @return int Highest native private post ID, or zero for none.
+	 */
+	private static function vwv_notice_highwater( $type ) {
+		$ids = get_posts(
+			array(
+				'post_type'      => $type,
+				'post_status'    => 'private',
+				'posts_per_page' => 1,
+				'fields'         => 'ids',
+				'orderby'        => 'ID',
+				'order'          => 'DESC',
+			)
+		);
+		return $ids ? (int) $ids[0] : 0;
+	}
+
+
+	/**
+	 * Reads current selectors for one file without granting access.
+	 *
+	 * @since 1.0.0
+	 * @param array $notice Current namespace.
+	 * @param array $fact Actual source fact.
+	 * @param int   $file Native file being expanded.
+	 * @param array $state Exact current Admission candidate.
+	 * @return array Native users/roles and current-owner selection.
+	 */
+	private static function vwv_notice_targets( array $notice, array $fact, $file, array $state ) {
+		if ( class_exists( 'VWV_Demos' ) && true !== VWV_Demos::vwv_notice_eligible( $state, $fact, $file ) ) {
+			return array(
+				'users' => array(),
+				'roles' => array(),
+				'owner' => false,
+			);
+		}
+		$scope    = 'file' === $fact['scope'] ? $file : ( 'global' === $fact['scope'] ? 'global' : $fact['scope'] . ':' . $fact['target'] );
+		$policy   = $state['policies'][ $scope ] ?? VWV_Policy::vwv_defaults();
+		$selected = is_array( $policy ) && 'selected' === ( $policy['audience'] ?? null );
+		$targets  = array(
+			'users' => ( $fact['grant'] ?? 0 ) ? $fact['users'] : array_values( array_intersect( $fact['users'], $selected ? $policy['users'] : array() ) ),
+			'roles' => array_values( array_intersect( $fact['roles'], $selected ? $policy['roles'] : array() ) ),
+			'owner' => $fact['owner'],
+		);
+		foreach ( $notice['rules'] as $rule ) {
+			if ( ! in_array( $fact['kind'], $rule['kinds'], true ) || ( $rule['files'] && ! in_array( $file, $rule['files'], true ) ) ) {
+				continue;
+			}
+			if ( $rule['categories'] && ! has_term( $rule['categories'], 'vwv_category', $file ) ) {
+				continue;
+			}
+			$targets['users'] = array_values( array_unique( array_merge( $targets['users'], $rule['users'] ) ) );
+			$targets['roles'] = array_values( array_unique( array_merge( $targets['roles'], $rule['roles'] ) ) );
+			$targets['owner'] = $targets['owner'] || $rule['owner'];
+		}
+		return $targets;
+	}
+
+	/**
+	 * Rechecks a persisted recipient binding without treating it as file authority.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current exact Admission snapshot.
+	 * @param array $row Persisted subject receipt.
+	 * @return bool Current subject binding and safe metadata/deletion eligibility.
+	 */
+	private static function vwv_notice_allowed( array $state, array $row ) {
+		$notice  = self::vwv_notice_state( $state );
+		$account = get_userdata( $row['user'] );
+		$fact    = is_wp_error( $notice ) ? null : ( $notice['facts'][ $row['fact'] ] ?? null );
+		if ( ! $account || ! is_array( $fact ) || ! $fact['confirmed'] || $row['generation'] <= ( $notice['erased'][ self::vwv_notice_subject( $row['user'] ) ] ?? -1 ) ) {
+			return false;
+		}
+		$binding = $row['binding'];
+		if ( 'delete' !== $row['kind'] ) {
+			$current_targets  = self::vwv_notice_targets( $notice, $fact, $row['file'], $state );
+			$binding['users'] = array_values( array_intersect( $binding['users'], $current_targets['users'] ) );
+			$binding['roles'] = array_values( array_intersect( $binding['roles'], $current_targets['roles'] ) );
+			$binding['owner'] = $current_targets['owner'] ? $binding['owner'] : 0;
+		}
+
+		$record = VWV_Store::vwv_record( $row['file'] );
+		$match  = in_array( $row['user'], $binding['users'], true ) || array_intersect( $account->roles, $binding['roles'] );
+		if ( $binding['owner'] && ! is_wp_error( $record ) && $record['owner'] === $row['user'] && $binding['owner'] === $row['user'] ) {
+			$match = true;
+		}
+		if ( 'assignment' === $fact['kind'] && ! $binding['grant'] ) {
+			if ( in_array( $fact['scope'], array( 'category', 'folder' ), true ) ) {
+				$children = get_term_children( $fact['target'], 'vwv_' . $fact['scope'] );
+				if ( is_wp_error( $children ) || count( $children ) > 1000 || ! has_term( array_merge( array( $fact['target'] ), array_map( 'intval', $children ) ), 'vwv_' . $fact['scope'], $row['file'] ) ) {
+					return false;
+				}
+			}
+			$scope  = 'file' === $fact['scope'] ? $fact['target'] : ( 'global' === $fact['scope'] ? 'global' : $fact['scope'] . ':' . $fact['target'] );
+			$policy = $state['policies'][ $scope ] ?? null;
+			$match  = is_array( $policy ) && 'selected' === ( $policy['audience'] ?? null ) && ( in_array( $row['user'], array_intersect( $binding['users'], $policy['users'] ?? array() ), true ) || array_intersect( $account->roles, $binding['roles'], $policy['roles'] ?? array() ) );
+		}
+		if ( $binding['grant'] ) {
+			$grant = $state['grants'][ $binding['grant'] ] ?? null;
+			$match = is_array( $grant ) && ( $grant['file'] ?? null ) === $row['file'] && ( $grant['user'] ?? null ) === $row['user'] && false === ( $grant['revoked'] ?? null ) && ( ! ( $grant['starts'] ?? 0 ) || $grant['starts'] <= time() ) && ( ! ( $grant['expires'] ?? 0 ) || $grant['expires'] > time() );
+		}
+		if ( ! $match ) {
+			return false;
+		}
+		if ( 'delete' === $row['kind'] ) {
+			return ! get_post( $row['file'] ) && 'delete' === $fact['kind'];
+		}
+		return ! is_wp_error( $record ) && 'protected' === $record['status'] && ! is_wp_error( VWV_Policy::vwv_public_record( $row['file'], $row['user'] ) );
+	}
+
+	/**
+	 * Projects actual current account receipts to the existing four-key bridge.
+	 *
+	 * @since 1.0.0
+	 * @param int $subject Actual current native account.
+	 * @return array|WP_Error Current-policy-safe rows or unavailable state.
+	 */
+	public static function vwv_notice_rows( int $subject ) {
+		if ( $subject < 1 || get_current_user_id() !== $subject || ! self::$vwv_notice_active ) {
+			return self::vwv_error( 'notice_unavailable' );
+		}
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$result = array();
+		foreach ( $notice['rows'] as $row ) {
+			if ( $row['user'] === $subject && self::vwv_notice_allowed( $state, $row ) ) {
+				$result[] = array(
+					'key'  => $row['key'],
+					'kind' => $row['kind'],
+					'file' => $row['file'],
+					'time' => $row['time'],
+				);
+			}
+		}
+		return count( $result ) > 200 ? self::vwv_error( 'notice_capacity' ) : $result;
+	}
+
+	/**
+	 * Authorizes only a genuine generic deletion receipt for the actual subject.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Persisted opaque recipient receipt key.
+	 * @param int    $file Deleted native file ID.
+	 * @param int    $subject Actual current account.
+	 * @return bool|WP_Error Generic deletion eligibility, never removed metadata.
+	 */
+	public static function vwv_deletion_notice( string $key, int $file, int $subject ) {
+		if ( $subject < 1 || get_current_user_id() !== $subject || ! self::vwv_notice_hash( $key ) || ! self::$vwv_notice_active ) {
+			return false;
+		}
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		$row    = is_wp_error( $notice ) ? null : ( $notice['rows'][ $key ] ?? null );
+		return is_array( $row ) && $row['user'] === $subject && $row['file'] === $file && 'delete' === $row['kind'] && self::vwv_notice_allowed( $state, $row );
+	}
+
+	/**
+	 * Reads bounded native recipients after an actual account ID cursor.
+	 *
+	 * @since 1.0.0
+	 * @param array $targets Actual native users/roles/owner selectors.
+	 * @param int   $owner Actual native file owner.
+	 * @param int   $after Exclusive native account ID cursor.
+	 * @param int   $high Inclusive source-time native account upper bound.
+	 * @return array Native account IDs, at most 100 per step.
+	 */
+	private static function vwv_notice_users( array $targets, $owner, $after, $high = PHP_INT_MAX ) {
+		$users = $targets['users'];
+		if ( $targets['owner'] && $owner > 0 ) {
+			$users[] = $owner;
+		}
+		$users  = array_values( array_unique( $users ) );
+		$token  = bin2hex( random_bytes( 16 ) );
+		$filter = static function ( $query ) use ( $token, $after, $high ) {
+			global $wpdb;
+			if ( ( $query->query_vars['vwv_notice_cursor'] ?? null ) !== $token ) {
+				return;
+			}
+			$query->query_where .= $wpdb->prepare( " AND {$wpdb->users}.ID > %d AND {$wpdb->users}.ID <= %d", $after, $high );
+		};
+		if ( ! $users && ! $targets['roles'] ) {
+			return array();
+		}
+		add_action( 'pre_user_query', $filter );
+		try {
+			$args = array(
+				'fields'            => 'ID',
+				'number'            => 100,
+				'orderby'           => 'ID',
+				'order'             => 'ASC',
+				'vwv_notice_cursor' => $token,
+			);
+			if ( ! $targets['roles'] ) {
+				$args['include'] = $users;
+			}
+			if ( $targets['roles'] ) {
+				$args['role__in'] = $targets['roles'];
+			}
+			$ids = array_map( 'intval', get_users( $args ) );
+			foreach ( $users as $id ) {
+				if ( $id > $after && $id <= $high && get_userdata( $id ) ) {
+					$ids[] = $id;
+				}
+			}
+			$ids = array_values( array_unique( $ids ) );
+			sort( $ids, SORT_NUMERIC );
+			return array_slice( $ids, 0, 100 );
+		} finally {
+			remove_action( 'pre_user_query', $filter );
+		}
+	}
+
+	/**
+	 * Finds one actual scoped file after the persistent native ID cursor.
+	 *
+	 * @since 1.0.0
+	 * @param array $fact Actual source fact and cursor.
+	 * @return int Next native file ID, or zero at the end.
+	 */
+	private static function vwv_notice_file( array $fact ) {
+		if ( 'file' === $fact['scope'] ) {
+			return $fact['file_cursor'] < $fact['file'] ? $fact['file'] : 0;
+		}
+		$token  = bin2hex( random_bytes( 16 ) );
+		$filter = static function ( $where, $query ) use ( $token, $fact ) {
+			global $wpdb;
+			if ( $query->get( 'vwv_notice_cursor' ) === $token ) {
+				$where .= $wpdb->prepare( " AND {$wpdb->posts}.ID > %d AND {$wpdb->posts}.ID <= %d", $fact['file_cursor'], $fact['file_high'] );
+			}
+			return $where;
+		};
+		$args   = array(
+			'post_type'         => 'vwv_file',
+			'post_status'       => 'private',
+			'posts_per_page'    => 1,
+			'orderby'           => 'ID',
+			'order'             => 'ASC',
+			'fields'            => 'ids',
+			'suppress_filters'  => false,
+			'vwv_notice_cursor' => $token,
+		);
+		add_filter( 'posts_where', $filter, 10, 2 );
+		try {
+			$ids = get_posts( $args );
+			return $ids ? (int) $ids[0] : 0;
+		} finally {
+			remove_filter( 'posts_where', $filter, 10 );
+		}
+	}
+
+	/**
+	 * Derives a live native selector binding without creating byte permission.
+	 *
+	 * @since 1.0.0
+	 * @param int   $user Actual native recipient.
+	 * @param array $targets Actual current selectors.
+	 * @param array $record Actual native file record.
+	 * @param array $fact Actual source fact.
+	 * @return array|false Live selector binding or no match.
+	 */
+	private static function vwv_notice_binding( $user, array $targets, array $record, array $fact ) {
+		$account = get_userdata( $user );
+		if ( ! $account || is_wp_error( VWV_Policy::vwv_public_record( $record['id'], $user ) ) ) {
+			return false;
+		}
+		$binding = array(
+			'users' => in_array( $user, $targets['users'], true ) ? array( $user ) : array(),
+			'roles' => array_values( array_intersect( $account->roles, $targets['roles'] ) ),
+			'owner' => $targets['owner'] && $record['owner'] === $user ? $user : 0,
+			'grant' => $fact['grant'],
+		);
+		return $binding['users'] || $binding['roles'] || $binding['owner'] || $binding['grant'] ? $binding : false;
+	}
+
+	/**
+	 * Advances one genuine source fact through bounded native recipient expansion.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Actual persisted source fact key.
+	 * @return array|WP_Error Actual committed progress and receipt count.
+	 */
+	private static function vwv_notice_expand( $key ) {
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		$fact   = is_wp_error( $notice ) ? null : ( $notice['facts'][ $key ] ?? null );
+		if ( ! is_array( $fact ) || $fact['done'] || ! $fact['confirmed'] ) {
+			return is_wp_error( $notice ) ? $notice : array( 'created' => 0 );
+		}
+		$file   = self::vwv_notice_file( $fact );
+		$record = $file ? VWV_Store::vwv_record( $file ) : null;
+		if ( $file && in_array( $fact['scope'], array( 'category', 'folder' ), true ) ) {
+			$children = get_term_children( $fact['target'], 'vwv_' . $fact['scope'] );
+			if ( is_wp_error( $children ) || count( $children ) > 1000 ) {
+				return self::vwv_error( 'notice_scope' );
+			}
+			$terms = array_merge( array( $fact['target'] ), array_map( 'intval', $children ) );
+			if ( ! has_term( $terms, 'vwv_' . $fact['scope'], $file ) ) {
+				$record = null;
+			}
+		}
+
+		$targets  = $file ? self::vwv_notice_targets( $notice, $fact, $file, $state ) : array(
+			'users' => array(),
+			'roles' => array(),
+			'owner' => false,
+		);
+		$users    = is_array( $record ) && 'protected' === $record['status'] ? self::vwv_notice_users( $targets, $record['owner'], $fact['user_cursor'], $fact['user_high'] ) : array();
+		$bindings = array();
+		foreach ( $users as $user ) {
+			$binding = self::vwv_notice_binding( $user, $targets, $record, $fact );
+			if ( $binding ) {
+				$bindings[ $user ] = $binding;
+			}
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $key, $fact, $file, $record, $users, $bindings ) {
+				$next = self::vwv_notice_state( $candidate );
+				if ( is_wp_error( $next ) || ( $next['facts'][ $key ] ?? null ) !== $fact || ( is_array( $record ) && VWV_Store::vwv_record( $file ) !== $record ) ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				if ( $fact['revision'] !== $next['revision'] ) {
+					$next['facts'][ $key ]['done'] = true;
+					return self::vwv_notice_save( $candidate, $next, array(), 'cancel_fanout' );
+				}
+				foreach ( $bindings as $user => $binding ) {
+					if ( $fact['epoch'] <= ( $next['erased'][ self::vwv_notice_subject( $user ) ] ?? -1 ) ) {
+						continue;
+					}
+					$row_key = hash( 'sha256', $key . ':' . $file . ':' . $user );
+					$row     = array(
+						'key'        => $row_key,
+						'kind'       => $fact['kind'],
+						'file'       => $file,
+						'time'       => $fact['time'],
+						'user'       => $user,
+						'fact'       => $key,
+						'binding'    => $binding,
+						'generation' => $fact['epoch'],
+						'mailed'     => false,
+					);
+					if ( self::vwv_notice_allowed( array_replace_recursive( $candidate, array( 'workflows' => array( 'notices' => $next ) ) ), $row ) ) {
+						$count = count(
+							array_filter(
+								$next['rows'],
+								static function ( $existing ) use ( $user ) {
+									return $existing['user'] === $user;
+								}
+							)
+						);
+						if ( ! isset( $next['rows'][ $row_key ] ) && $count >= 200 ) {
+							return self::vwv_error( 'notice_capacity' );
+						}
+						$next['rows'][ $row_key ] = $next['rows'][ $row_key ] ?? $row;
+					}
+				}
+				if ( $fact['revision'] !== $next['revision'] ) {
+					$next['facts'][ $key ]['done'] = true;
+				} elseif ( ! $file ) {
+					$next['facts'][ $key ]['done'] = true;
+				} elseif ( count( $users ) < 100 ) {
+					$next['facts'][ $key ]['file_cursor'] = $file;
+					$next['facts'][ $key ]['user_cursor'] = 0;
+					$next['facts'][ $key ]['done']        = 'file' === $fact['scope'];
+				} else {
+					$next['facts'][ $key ]['user_cursor'] = max( $users );
+				}
+				return self::vwv_notice_save( $candidate, $next, array_keys( $bindings ), 'fanout' );
+			}
+		);
+		return is_wp_error( $result ) ? $result : array( 'created' => count( $result['workflows']['notices']['rows'] ) - count( $notice['rows'] ) );
+	}
+
+
+	/**
+	 * Installs structural hooks while every effect requires current privacy authority.
+	 *
+	 * @since 1.0.0
+	 * @return true|WP_Error Current readiness result; hooks remain installed on privacy failure.
+	 */
+	public static function vwv_register_notice_hooks() {
+		if ( ! self::$vwv_notice_active ) {
+			self::$vwv_notice_active = true;
+			add_action( 'pre_post_update', array( __CLASS__, 'vwv_notice_pre_edit' ), 10, 2 );
+			add_action( 'post_updated', array( __CLASS__, 'vwv_notice_post_edit' ), 10, 3 );
+			add_action( 'before_delete_post', array( __CLASS__, 'vwv_notice_pre_delete' ), 10, 2 );
+			add_action( 'after_delete_post', array( __CLASS__, 'vwv_notice_post_delete' ), 10, 2 );
+		}
+		$state   = VWV_Admission::vwv_read();
+		$privacy = is_wp_error( $state ) ? $state : self::vwv_notice_privacy( $state, array(), 'register' );
+		return is_wp_error( $privacy ) ? $privacy : true;
+	}
+
+	/**
+	 * Hashes exact unslashed native editable post metadata.
+	 *
+	 * @since 1.0.0
+	 * @param array $data Actual native title/content/author values.
+	 * @return string Metadata identity without retaining removed private text.
+	 */
+	private static function vwv_notice_post_result( array $data ) {
+		return hash( 'sha256', maybe_serialize( array( $data['post_title'] ?? '', $data['post_content'] ?? '', (int) ( $data['post_author'] ?? 0 ) ) ) );
+	}
+
+	/**
+	 * Captures genuine native post-update intent before its database write.
+	 *
+	 * The native pre_post_update data is already unslashed by WordPress.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Native post ID supplied by WordPress.
+	 * @param array $data Actual intended unslashed native post fields.
+	 */
+	public static function vwv_notice_pre_edit( $file, $data ) {
+		$record = VWV_Store::vwv_record( $file );
+		$post   = get_post( $file );
+		if ( ! self::$vwv_notice_active || ! is_array( $data ) || is_wp_error( $record ) || ! $post || 'protected' !== $record['status'] || is_wp_error( self::vwv_manage( $file ) ) ) {
+			return;
+		}
+		$result = self::vwv_notice_post_result( $data );
+		$before = self::vwv_notice_post_result(
+			array(
+				'post_title'   => $post->post_title,
+				'post_content' => $post->post_content,
+				'post_author'  => $post->post_author,
+			)
+		);
+		if ( $result === $before ) {
+			return;
+		}
+		$operation = 'post:' . wp_generate_uuid4();
+		$saved     = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $file, $result, $operation ) {
+				$policy = $state['policies'][ $file ] ?? VWV_Policy::vwv_defaults();
+				return self::vwv_notice_fact(
+					$state,
+					array(
+						'kind'      => 'edit',
+						'file'      => $file,
+						'scope'     => 'file',
+						'target'    => $file,
+						'operation' => $operation,
+						'result'    => $result,
+						'confirmed' => false,
+						'users'     => 'selected' === $policy['audience'] ? $policy['users'] : array(),
+						'roles'     => 'selected' === $policy['audience'] ? $policy['roles'] : array(),
+						'owner'     => true,
+					)
+				);
+			}
+		);
+		if ( is_wp_error( $saved ) ) {
+			wp_die( esc_html( $saved->get_error_message() ), '', array( 'response' => 409 ) );
+		}
+		self::$vwv_notice_native[ $file ]['edit'] = $operation;
+	}
+
+	/**
+	 * Confirms native metadata only after the actual completed post update.
+	 *
+	 * @since 1.0.0
+	 * @param int     $file Actual native file ID.
+	 * @param WP_Post $after Actual saved post.
+	 * @param WP_Post $before Native previous post, supplied by WordPress.
+	 */
+	public static function vwv_notice_post_edit( $file, $after, $before ) {
+		if ( ! self::$vwv_notice_active || ! $after instanceof WP_Post || ! $before instanceof WP_Post || 'vwv_file' !== $after->post_type || $after->ID !== $file ) {
+			return;
+		}
+		self::vwv_notice_confirm_native( $file, false, self::$vwv_notice_native[ $file ]['edit'] ?? '' );
+		unset( self::$vwv_notice_native[ $file ]['edit'] );
+	}
+
+	/**
+	 * Captures exact authorized generic recipients before actual native deletion.
+	 *
+	 * A bounded snapshot must finish before deletion; capacity failure is visible
+	 * and blocks this native mutation rather than silently dropping recipients.
+	 *
+	 * @since 1.0.0
+	 * @param int     $file Actual native post ID.
+	 * @param WP_Post $post Actual native post being deleted.
+	 */
+	public static function vwv_notice_pre_delete( $file, $post ) {
+		$record = VWV_Store::vwv_record( $file );
+		if ( ! self::$vwv_notice_active || ! $post instanceof WP_Post || 'vwv_file' !== $post->post_type || is_wp_error( $record ) || 'protected' !== $record['status'] || is_wp_error( self::vwv_manage( $file ) ) ) {
+			return;
+		}
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		if ( is_wp_error( $notice ) ) {
+			wp_die( esc_html( $notice->get_error_message() ), '', array( 'response' => 409 ) );
+		}
+		$policy  = $state['policies'][ $file ] ?? VWV_Policy::vwv_defaults();
+		$source  = array(
+			'kind'      => 'delete',
+			'file'      => $file,
+			'scope'     => 'file',
+			'target'    => $file,
+			'operation' => 'delete:' . wp_generate_uuid4(),
+			'result'    => self::vwv_notice_post_result(
+				array(
+					'post_title'   => $post->post_title,
+					'post_content' => $post->post_content,
+					'post_author'  => $post->post_author,
+				)
+			),
+			'confirmed' => false,
+			'users'     => 'selected' === $policy['audience'] ? $policy['users'] : array(),
+			'roles'     => 'selected' === $policy['audience'] ? $policy['roles'] : array(),
+			'owner'     => true,
+		);
+		$targets = self::vwv_notice_targets( $notice, $source, $file, $state );
+		$users   = self::vwv_notice_users( $targets, $record['owner'], 0 );
+		if ( count( $users ) === 100 && self::vwv_notice_users( $targets, $record['owner'], max( $users ) ) ) {
+			wp_die( esc_html__( 'The deletion recipient snapshot exceeds its safe bound. Narrow the recipient scope before retrying.', 'vaultweave' ), '', array( 'response' => 409 ) );
+		}
+		$bindings = array();
+		foreach ( $users as $user ) {
+			$binding = self::vwv_notice_binding( $user, $targets, $record, array( 'grant' => 0 ) );
+			if ( $binding ) {
+				if ( $binding['owner'] ) {
+					$binding['users'] = array_values( array_unique( array_merge( $binding['users'], array( $user ) ) ) );
+				}
+				$bindings[ $user ] = $binding;
+			}
+		}
+		$saved = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $source, $record, $file, $bindings ) {
+				if ( VWV_Store::vwv_record( $file ) !== $record ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$next = self::vwv_notice_fact( $candidate, $source );
+				if ( is_wp_error( $next ) ) {
+					return $next;
+				}
+				$notice = self::vwv_notice_state( $next );
+				$key    = hash( 'sha256', maybe_serialize( array( $source['kind'], $source['scope'], $source['target'], $source['operation'], $source['result'] ) ) );
+				$fact   = $notice['facts'][ $key ];
+				foreach ( $bindings as $user => $binding ) {
+					if ( $fact['epoch'] <= ( $notice['erased'][ self::vwv_notice_subject( $user ) ] ?? -1 ) ) {
+						continue;
+					}
+					$count = count(
+						array_filter(
+							$notice['rows'],
+							static function ( $row ) use ( $user ) {
+								return $row['user'] === $user;
+							}
+						)
+					);
+					if ( $count >= 200 ) {
+						return self::vwv_error( 'notice_capacity' );
+					}
+					$row_key                    = hash( 'sha256', $key . ':' . $file . ':' . $user );
+					$notice['rows'][ $row_key ] = array(
+						'key'        => $row_key,
+						'kind'       => 'delete',
+						'file'       => $file,
+						'time'       => $fact['time'],
+						'user'       => $user,
+						'fact'       => $key,
+						'binding'    => $binding,
+						'generation' => $fact['epoch'],
+						'mailed'     => false,
+					);
+				}
+				$notice['facts'][ $key ]['done'] = true;
+				return self::vwv_notice_save( $next, $notice, array_keys( $bindings ), 'delete_snapshot' );
+			}
+		);
+		if ( is_wp_error( $saved ) ) {
+			wp_die( esc_html( $saved->get_error_message() ), '', array( 'response' => 409 ) );
+		}
+		self::$vwv_notice_native[ $file ]['delete'] = $source['operation'];
+	}
+
+	/**
+	 * Confirms native deletion after WordPress has cleared its post cache.
+	 *
+	 * @since 1.0.0
+	 * @param int     $file Native deleted post ID.
+	 * @param WP_Post $post Actual former post, never rendered or retained.
+	 */
+	public static function vwv_notice_post_delete( $file, $post ) {
+		if ( self::$vwv_notice_active && $post instanceof WP_Post && 'vwv_file' === $post->post_type && $post->ID === $file && ! get_post( $file ) ) {
+			self::vwv_notice_confirm_native( $file, true, self::$vwv_notice_native[ $file ]['delete'] ?? '' );
+			unset( self::$vwv_notice_native[ $file ]['delete'] );
+		}
+	}
+
+	/**
+	 * Reconciles only a genuine pre-hook intent against the actual native result.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Actual native file identity.
+	 * @param bool   $deleted Whether checking the actual deletion boundary.
+	 * @param string $operation Exact request-local native intent, empty is not proof.
+	 * @return array|WP_Error Pure-confirmed actual outcome or recovery failure.
+	 */
+	private static function vwv_notice_confirm_native( $file, $deleted, $operation ) {
+		if ( '' === $operation ) {
+			return self::vwv_error( 'notice_uncertain' );
+		}
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $file, $deleted, $operation ) {
+				$notice = self::vwv_notice_state( $state );
+				if ( is_wp_error( $notice ) ) {
+					return $notice;
+				}
+				$post = get_post( $file );
+				foreach ( $notice['facts'] as $key => $fact ) {
+					if ( $fact['file'] !== $file || $fact['operation'] !== $operation || $fact['confirmed'] || ! str_starts_with( $fact['operation'], $deleted ? 'delete:' : 'post:' ) ) {
+						continue;
+					}
+					$matches = $deleted ? ! $post : $post && self::vwv_notice_post_result(
+						array(
+							'post_title'   => $post->post_title,
+							'post_content' => $post->post_content,
+							'post_author'  => $post->post_author,
+						)
+					) === $fact['result'];
+					if ( $matches ) {
+						$notice['facts'][ $key ]['confirmed'] = true;
+					}
+				}
+				return self::vwv_notice_save( $state, $notice, array(), 'native_confirm' );
+			}
+		);
+	}
+
+
+	/**
+	 * Repairs pending confirmations with their existing native deduplication key.
+	 *
+	 * @since 1.0.0
+	 * @param int $limit Optional. Bounded scan count, default 25, maximum 100.
+	 * @return array|WP_Error Actual queued native jobs, not delivery success.
+	 */
+	public static function vwv_reconcile_subscriptions( int $limit = 25 ) {
+		if ( ! self::vwv_executor() || $limit < 1 || $limit > 100 ) {
+			return self::vwv_error( 'permission' );
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$subscriptions = $state['workflows']['subscriptions'] ?? array();
+		$after         = $state['maintenance']['confirmation_cursor'] ?? '';
+		if ( ! is_array( $subscriptions ) || count( $subscriptions ) > 10000 || ! is_string( $after ) ) {
+			return self::vwv_error( 'subscription' );
+		}
+		ksort( $subscriptions, SORT_STRING );
+		$result = array();
+		$last   = '';
+		$count  = 0;
+		foreach ( $subscriptions as $key => $sub ) {
+			if ( strcmp( $key, $after ) <= 0 ) {
+				continue;
+			}
+			$last = $key;
+			++$count;
+			$account = is_array( $sub ) ? get_userdata( $sub['user'] ?? 0 ) : false;
+			if ( $account && 'pending' === ( $sub['status'] ?? null ) && ( $sub['expires'] ?? 0 ) > time() && ( $sub['attempts'] ?? 5 ) < 5 && strtolower( $account->user_email ) === ( $sub['email'] ?? null ) ) {
+				$result[ $key ] = VWV_Store::vwv_job(
+					'subscription_confirm',
+					array(
+						'subscription' => $key,
+						'revision'     => $sub['revision'],
+					),
+					$key . ':' . $sub['revision']
+				);
+			}
+			if ( $count >= $limit ) {
+				break;
+			}
+		}
+		$next  = $count >= $limit ? $last : '';
+		$saved = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $next ) {
+				$candidate['maintenance']['confirmation_cursor'] = $next;
+				return $candidate;
+			}
+		);
+		return is_wp_error( $saved ) ? $saved : $result;
+	}
+
+	/**
+	 * Reconciles durable real producers and queues their actual recipient jobs.
+	 *
+	 * @since 1.0.0
+	 * @param int $limit Optional. At most 100 native records/facts/rows, default 25.
+	 * @return array|WP_Error Actual bounded progress, jobs and preserved errors.
+	 */
+	public static function vwv_reconcile_notices( int $limit = 25 ) {
+		if ( ! self::vwv_executor() || $limit < 1 || $limit > 100 ) {
+			return self::vwv_error( 'permission' );
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$offset = $state['maintenance']['notice_record_offset'] ?? 0;
+		if ( ! is_int( $offset ) || $offset < 0 ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		$ids    = get_posts(
+			array(
+				'post_type'      => 'vwv_file',
+				'post_status'    => 'private',
+				'fields'         => 'ids',
+				'posts_per_page' => $limit,
+				'offset'         => $offset,
+				'orderby'        => 'ID',
+				'order'          => 'ASC',
+			)
+		);
+		$result = array(
+			'records' => array(),
+			'facts'   => array(),
+			'jobs'    => array(),
+		);
+		foreach ( $ids as $id ) {
+			$id     = (int) $id;
+			$record = VWV_Store::vwv_record( $id );
+			foreach ( is_wp_error( $record ) ? array() : ( $record['integration']['notices']['operations'] ?? array() ) as $key => $receipt ) {
+				if ( false === ( $receipt['ack'] ?? null ) ) {
+					$result['records'][ $key ] = self::vwv_commit_record_event( $id, $key );
+				}
+			}
+		}
+		$next_offset = count( $ids ) < $limit ? 0 : $offset + count( $ids );
+		$saved       = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $next_offset ) {
+				$candidate['maintenance']['notice_record_offset'] = $next_offset;
+				return $candidate;
+			}
+		);
+		if ( is_wp_error( $saved ) || ! self::$vwv_notice_active ) {
+			return is_wp_error( $saved ) ? $saved : $result;
+		}
+		$notice = self::vwv_notice_state( $saved );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$after_fact = $saved['maintenance']['notice_fact_cursor'] ?? '';
+		if ( ! is_string( $after_fact ) ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		ksort( $notice['facts'], SORT_STRING );
+		$scanned   = 0;
+		$last_fact = '';
+		foreach ( $notice['facts'] as $key => $fact ) {
+			if ( strcmp( $key, $after_fact ) <= 0 ) {
+				continue;
+			}
+			$last_fact = $key;
+			if ( ! $fact['done'] && $fact['confirmed'] ) {
+				$result['facts'][ $key ] = self::vwv_notice_expand( $key );
+			}
+			if ( ++$scanned >= $limit ) {
+				break;
+			}
+		}
+		$fact_progress = self::vwv_notice_cursor( 'notice_fact_cursor', $after_fact, $scanned >= $limit ? $last_fact : '' );
+		if ( is_wp_error( $fact_progress ) ) {
+			return $fact_progress;
+		}
+		$current = VWV_Admission::vwv_read();
+		$notice  = is_wp_error( $current ) ? $current : self::vwv_notice_state( $current );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$after_row = $current['maintenance']['notice_row_cursor'] ?? '';
+		if ( ! is_string( $after_row ) ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		ksort( $notice['rows'], SORT_STRING );
+		$scanned  = 0;
+		$last_row = '';
+		foreach ( $notice['rows'] as $key => $row ) {
+			if ( strcmp( $key, $after_row ) <= 0 ) {
+				continue;
+			}
+			$last_row = $key;
+			++$scanned;
+			$fact = $notice['facts'][ $row['fact'] ];
+			if ( ! $row['mailed'] && $notice['enabled'] && $fact['revision'] === $notice['revision'] && self::vwv_notice_allowed( $current, $row ) ) {
+				$payload                = array(
+					'notice'   => $key,
+					'revision' => $fact['revision'],
+				);
+				$rate                   = $notice['rates'][ $row['user'] ] ?? null;
+				$hour                   = intdiv( time(), HOUR_IN_SECONDS );
+				$due                    = is_array( $rate ) && $rate['hour'] === $hour && $rate['count'] >= 20 ? ( $hour + 1 ) * HOUR_IN_SECONDS : 0;
+				$job                    = VWV_Store::vwv_job( 'reader_notice', $payload, 'notice:' . $key, $due );
+				$status                 = is_wp_error( $job ) ? $job : VWV_Jobs::vwv_status( $job, 'reader_notice', $payload );
+				$result['jobs'][ $key ] = is_wp_error( $status ) ? $status : $job;
+			}
+			if ( $scanned >= $limit ) {
+				break;
+			}
+		}
+		$row_progress = self::vwv_notice_cursor( 'notice_row_cursor', $after_row, $scanned >= $limit ? $last_row : '' );
+		if ( is_wp_error( $row_progress ) ) {
+			return $row_progress;
+		}
+		return $result;
+	}
+
+	/**
+	 * Resolves one genuine current notice for the native job executor.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Native persisted recipient receipt key.
+	 * @param string $revision Exact configuration revision in the native job.
+	 * @return array|WP_Error Safe current mail model or explicit quiet result.
+	 */
+	public static function vwv_notice_mail_payload( string $key, string $revision ) {
+		if ( ! self::vwv_executor() || ! self::vwv_notice_hash( $key ) || ! self::vwv_notice_hash( $revision ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$row = $notice['rows'][ $key ] ?? null;
+		if ( ! is_array( $row ) || $row['mailed'] || ! $notice['enabled'] || $notice['revision'] !== $revision || $notice['facts'][ $row['fact'] ]['revision'] !== $revision || ! self::vwv_notice_allowed( $state, $row ) ) {
+			return array( 'quiet' => true );
+		}
+		$account = get_userdata( $row['user'] );
+		if ( ! $account || ! is_email( $account->user_email ) ) {
+			return self::vwv_error( 'notice_recipient' );
+		}
+		$data = array(
+			'quiet'     => false,
+			'recipient' => $account->user_email,
+			'user'      => $row['user'],
+			'key'       => $key,
+			'kind'      => $row['kind'],
+			'time'      => $row['time'],
+			'title'     => '',
+			'url'       => '',
+		);
+		if ( 'delete' !== $row['kind'] ) {
+			$public = VWV_Policy::vwv_public_record( $row['file'], $row['user'] );
+			if ( is_wp_error( $public ) ) {
+				return array( 'quiet' => true );
+			}
+			$data['title'] = $public['title'];
+			$data['url']   = VWV_Delivery::vwv_url( $row['file'] );
+		}
+		return $data;
+	}
+
+	/**
+	 * Applies the fixed recipient rate cap only within the exact native job.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Actual recipient receipt key.
+	 * @param int    $job Exact native executing job ID.
+	 * @param array  $payload Exact native job payload.
+	 * @return true|WP_Error Reserved actual attempt or explicit safe rate hold.
+	 */
+	public static function vwv_notice_mail_attempt( string $key, int $job, array $payload ) {
+		if ( ! VWV_Jobs::vwv_is_executing_identity( 'reader_notice', $job, $payload ) || ( $payload['notice'] ?? null ) !== $key ) {
+			return self::vwv_error( 'permission' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $key, $job, $payload ) {
+				$notice = self::vwv_notice_state( $state );
+				$row    = is_wp_error( $notice ) ? null : ( $notice['rows'][ $key ] ?? null );
+				if ( ! is_array( $row ) || ! VWV_Jobs::vwv_is_executing_identity( 'reader_notice', $job, $payload ) || ! $notice['enabled'] || ( $payload['revision'] ?? null ) !== $notice['revision'] || $row['mailed'] || ! self::vwv_notice_allowed( $state, $row ) ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$hour = intdiv( time(), HOUR_IN_SECONDS );
+				$rate = $notice['rates'][ $row['user'] ] ?? array(
+					'hour'  => $hour,
+					'count' => 0,
+				);
+				if ( $rate['hour'] !== $hour ) {
+					$rate = array(
+						'hour'  => $hour,
+						'count' => 0,
+					);
+				}
+				if ( $rate['count'] >= 20 ) {
+					return self::vwv_error( 'notice_rate' );
+				}
+				++$rate['count'];
+				$notice['rates'][ $row['user'] ] = $rate;
+				return self::vwv_notice_save( $state, $notice, array( $row['user'] ), 'mail_attempt' );
+			}
+		);
+		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Acknowledges only actual transport acceptance under the exact native job.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Actual persisted recipient receipt.
+	 * @param int    $job Exact native executing job ID.
+	 * @param array  $payload Exact native job payload.
+	 * @return true|WP_Error Actual acknowledgement or retained uncertain effect.
+	 */
+	public static function vwv_notice_mail_complete( string $key, int $job, array $payload ) {
+		if ( ! VWV_Jobs::vwv_is_executing_identity( 'reader_notice', $job, $payload ) || ( $payload['notice'] ?? null ) !== $key ) {
+			return self::vwv_error( 'permission' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $key, $job, $payload ) {
+				$notice = self::vwv_notice_state( $state );
+				if ( is_wp_error( $notice ) || ! VWV_Jobs::vwv_is_executing_identity( 'reader_notice', $job, $payload ) || ! isset( $notice['rows'][ $key ] ) ) {
+					return self::vwv_error( 'notice_uncertain' );
+				}
+				$notice['rows'][ $key ]['mailed'] = true;
+				return self::vwv_notice_save( $state, $notice, array( $notice['rows'][ $key ]['user'] ), 'mail_ack' );
+			}
+		);
+		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Advances only one exact existing maintenance cursor with no effects.
+	 *
+	 * @since 1.0.0
+	 * @param string $key Fixed internal maintenance cursor name.
+	 * @param string $before Exact previously observed cursor.
+	 * @param string $after Next bounded source position, empty wraps naturally.
+	 * @return array|WP_Error Actual committed progress or a concurrent change.
+	 */
+	private static function vwv_notice_cursor( $key, $before, $after ) {
+		return VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $key, $before, $after ) {
+				if ( ( $candidate['maintenance'][ $key ] ?? '' ) !== $before ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$candidate['maintenance'][ $key ] = $after;
+				return $candidate;
+			}
+		);
+	}
+
+
+	/**
+	 * Checks only the frozen selected rule representation.
+	 *
+	 * @since 1.0.0
+	 * @param array $rules Bounded typed rules, with native IDs and role slugs.
+	 * @return bool Whether no unknown or malformed rule is present.
+	 */
+	private static function vwv_notice_rules( array $rules ) {
+		if ( ! array_is_list( $rules ) || count( $rules ) > 20 ) {
+			return false;
+		}
+		foreach ( $rules as $rule ) {
+			if ( ! is_array( $rule ) || count( $rule ) !== 6 || array_diff( array_keys( $rule ), array( 'kinds', 'files', 'categories', 'users', 'roles', 'owner' ) ) || ! is_bool( $rule['owner'] ?? null ) || ! self::vwv_notice_selectors( $rule['users'] ?? null, $rule['roles'] ?? null ) || ! self::vwv_notice_selectors( $rule['files'] ?? null, array() ) || ! self::vwv_notice_selectors( $rule['categories'] ?? null, array() ) || ! is_array( $rule['kinds'] ?? null ) || ! array_is_list( $rule['kinds'] ) || ! $rule['kinds'] || count( $rule['kinds'] ) > 5 ) {
+				return false;
+			}
+			foreach ( $rule['kinds'] as $kind ) {
+				if ( ! in_array( $kind, array( 'assignment', 'upload', 'edit', 'delete', 'download' ), true ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Reads or saves the sole real manager-owned event configuration.
+	 *
+	 * @since 1.0.0
+	 * @param array|null  $configuration Optional. Validated enabled/rules, null reads.
+	 * @param string|null $expected_revision Optional. Exact revision plus current browser session fence.
+	 * @return array|WP_Error Current typed configuration or explicit denied state.
+	 */
+	public static function vwv_notice_configure( ?array $configuration = null, $expected_revision = null ) {
+		if ( get_current_user_id() < 1 || ! current_user_can( 'manage_vwv' ) ) {
+			return self::vwv_error( 'permission' );
+		}
+		if ( null === $configuration ) {
+			$state  = VWV_Admission::vwv_read();
+			$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+			return is_wp_error( $notice ) ? $notice : array_intersect_key( $notice, array_flip( array( 'enabled', 'rules', 'revision' ) ) );
+		}
+		if ( ( null !== $expected_revision && ( ! self::vwv_notice_hash( $expected_revision ) || '' === wp_get_session_token() ) ) || count( $configuration ) !== 2 || ! is_bool( $configuration['enabled'] ?? null ) || ! is_array( $configuration['rules'] ?? null ) || ! self::vwv_notice_rules( $configuration['rules'] ) ) {
+			return self::vwv_error( 'notice_configuration' );
+		}
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		$result  = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $configuration, $actor, $session, $expected_revision ) {
+				$notice = self::vwv_notice_state( $state );
+				if ( is_wp_error( $notice ) || get_current_user_id() !== $actor || ! current_user_can( 'manage_vwv' ) ) {
+					return self::vwv_error( 'permission' );
+				}
+				if ( null !== $expected_revision && ( $notice['revision'] !== $expected_revision || '' === $session || wp_get_session_token() !== $session ) ) {
+					return self::vwv_error( 'notice_changed' );
+				}
+				$notice['enabled']  = $configuration['enabled'];
+				$notice['rules']    = $configuration['rules'];
+				$notice['revision'] = hash( 'sha256', maybe_serialize( $configuration ) );
+				return self::vwv_notice_save( $state, $notice, array(), 'configure' );
+			}
+		);
+		return is_wp_error( $result ) ? $result : array_intersect_key( $result['workflows']['notices'], array_flip( array( 'enabled', 'rules', 'revision' ) ) );
+	}
+
+	/**
+	 * Prunes only provably terminal receipts under the existing retention choice.
+	 *
+	 * Pending/uncertain effects and erasure suppression floors are never evicted.
+	 * Native job identity remains the effect receipt even after a terminal row.
+	 *
+	 * @since 1.0.0
+	 * @param int $limit Optional. Maximum 100 receipts, default 25.
+	 * @return array|WP_Error Actual removed keys or retained-state failure.
+	 */
+	public static function vwv_prune_notices( int $limit = 25 ) {
+		if ( ! self::vwv_executor() || $limit < 1 || $limit > 100 ) {
+			return self::vwv_error( 'permission' );
+		}
+		$settings = VWV_Store::vwv_settings();
+		$days     = $settings['retention_days'] ?? null;
+		if ( ! is_int( $days ) || $days < 0 ) {
+			return self::vwv_error( 'notice_state' );
+		}
+		if ( 0 === $days ) {
+			return array();
+		}
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$cutoff = time() - $days * DAY_IN_SECONDS;
+		$remove = array();
+		foreach ( $notice['rows'] as $key => $row ) {
+			$fact = $notice['facts'][ $row['fact'] ];
+			if ( $row['time'] >= $cutoff || ! $fact['done'] || ! $fact['confirmed'] ) {
+				continue;
+			}
+			$job    = $state['jobs'][ hash( 'sha256', 'reader_notice:notice:' . $key ) ] ?? null;
+			$quiet  = null === $job && ( ! $notice['enabled'] || $fact['revision'] !== $notice['revision'] );
+			$status = is_int( $job ) ? VWV_Jobs::vwv_status(
+				$job,
+				'reader_notice',
+				array(
+					'notice'   => $key,
+					'revision' => $fact['revision'],
+				)
+			) : null;
+			if ( $quiet || ( is_array( $status ) && 'complete' === $status['status'] ) ) {
+				$remove[ $key ] = $row;
+			}
+			if ( count( $remove ) >= $limit ) {
+				break;
+			}
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $remove, $cutoff, $limit ) {
+				$notice = self::vwv_notice_state( $candidate );
+				if ( is_wp_error( $notice ) ) {
+					return $notice;
+				}
+				$subjects = array();
+				foreach ( $remove as $key => $row ) {
+					if ( ( $notice['rows'][ $key ] ?? null ) !== $row ) {
+						return self::vwv_error( 'notice_changed' );
+					}
+					$subjects[] = $row['user'];
+					unset( $notice['rows'][ $key ] );
+				}
+				$pruned_facts = 0;
+				foreach ( $notice['facts'] as $key => $fact ) {
+					$has_rows = array_filter(
+						$notice['rows'],
+						static function ( $row ) use ( $key ) {
+							return $row['fact'] === $key;
+						}
+					);
+					$upstream = true;
+					if ( in_array( $fact['kind'], array( 'upload', 'edit' ), true ) && self::vwv_notice_hash( $fact['operation'] ) ) {
+						$record   = VWV_Store::vwv_record( $fact['file'] );
+						$receipt  = is_wp_error( $record ) ? null : ( $record['integration']['notices']['operations'][ $fact['operation'] ] ?? null );
+						$upstream = is_array( $receipt ) && true === ( $receipt['ack'] ?? null ) && VWV_Store::vwv_notice_receipt( $fact['file'], $receipt );
+					}
+					if ( $pruned_facts < $limit && $upstream && $fact['done'] && $fact['confirmed'] && $fact['time'] < $cutoff && ! $has_rows ) {
+						unset( $notice['facts'][ $key ] );
+						++$pruned_facts;
+					}
+				}
+				return self::vwv_notice_save( $candidate, $notice, array_values( array_unique( $subjects ) ), 'prune' );
+			}
+		);
+		return is_wp_error( $result ) ? $result : array_keys( $remove );
+	}
+
+	/**
+	 * Reads actual notice setup without granting configuration or mail authority.
+	 *
+	 * @since 1.0.0
+	 * @return array|WP_Error Safe actual manager setup snapshot.
+	 */
+	public static function vwv_notice_setup() {
+		if ( get_current_user_id() < 1 || ! current_user_can( 'manage_vwv' ) || '' === wp_get_session_token() ) {
+			return self::vwv_error( 'permission' );
+		}
+		$state  = VWV_Admission::vwv_read();
+		$notice = is_wp_error( $state ) ? $state : self::vwv_notice_state( $state );
+		if ( is_wp_error( $notice ) ) {
+			return $notice;
+		}
+		$privacy = self::vwv_notice_privacy( $state, array(), 'settings' );
+		$capture = self::$vwv_notice_active && false !== has_action( 'pre_post_update', array( __CLASS__, 'vwv_notice_pre_edit' ) ) && false !== has_action( 'post_updated', array( __CLASS__, 'vwv_notice_post_edit' ) ) && false !== has_action( 'before_delete_post', array( __CLASS__, 'vwv_notice_pre_delete' ) ) && false !== has_action( 'after_delete_post', array( __CLASS__, 'vwv_notice_post_delete' ) );
+		return array(
+			'enabled' => $notice['enabled'],
+			'capture' => $capture,
+			'privacy' => ! is_wp_error( $privacy ),
+			'reason'  => is_wp_error( $privacy ) ? $privacy->get_error_message() : '',
+		);
+	}
+	/**
+	 * Copies only bounded scalar arrays without retaining caller references.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Candidate value.
+	 * @param bool  $valid Whether every value is plain and bounded.
+	 * @param int   $nodes Number of visited values.
+	 * @param int   $depth Current nesting depth.
+	 * @return mixed Independent plain value, or null on failure.
+	 */
+	private static function vwv_gate_copy( $value, &$valid, &$nodes, $depth = 0 ) {
+		++$nodes;
+		if ( $depth > 16 || $nodes > 100000 || is_object( $value ) || is_resource( $value ) || ( is_float( $value ) && ! is_finite( $value ) ) || ( is_string( $value ) && 1 !== preg_match( '//u', $value ) ) ) {
+			$valid = false;
+			return null;
+		}
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		$copy = array();
+		foreach ( $value as $key => $item ) {
+			if ( is_string( $key ) && 1 !== preg_match( '//u', $key ) ) {
+				$valid = false;
+				return null;
+			}
+			$copy[ $key ] = self::vwv_gate_copy( $item, $valid, $nodes, $depth + 1 );
+			if ( ! $valid ) {
+				return null;
+			}
+		}
+		return $copy;
+	}
+
+	/**
+	 * Preserves ordinary errors while avoiding hooks in candidate scope failures.
+	 *
+	 * @since 1.0.0
+	 * @param string $code Existing workflow error suffix.
+	 * @return WP_Error Existing public error or empty private failure.
+	 */
+	private static function vwv_gate_scope_error( $code ) {
+		return null === self::$vwv_gate_context ? self::vwv_error( $code ) : new WP_Error();
+	}
+
+	/**
+	 * Applies the original proof/session/email checks to a current scope.
+	 *
+	 * @since 1.0.0
+	 * @param array       $config Current recomputed scope.
+	 * @param mixed       $proof Current persisted proof.
+	 * @param string      $kind Existing gate kind.
+	 * @param int         $user Exact subject.
+	 * @param string      $session Observed native session digest.
+	 * @param string|null $email Observed current account email, if needed.
+	 * @return bool Whether the existing proof is current.
+	 */
+	private static function vwv_gate_proof( array $config, $proof, $kind, $user, $session, $email ) {
+		if ( 'factor' === $kind && ( ( defined( 'WP_CLI' ) && WP_CLI ) || '' === $session || ! is_array( $proof ) || ! is_string( $proof['session'] ?? null ) || ! hash_equals( $proof['session'], $session ) ) ) {
+			return false;
+		}
+		if ( is_array( $proof ) && $user && '' !== ( $proof['email'] ?? '' ) && $email !== $proof['email'] ) {
+			return false;
+		}
+		return is_array( $proof ) && is_int( $proof['expires'] ?? null ) && $proof['expires'] > time() && is_string( $proof['fingerprint'] ?? null ) && hash_equals( $config['fingerprint'], $proof['fingerprint'] );
+	}
+
+	/**
+	 * Observes native identity, Policy scope and real Forms proof outside retries.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Terms, factor or form.
+	 * @param int    $file Exact protected file.
+	 * @param int    $user Actual current native user, including guest zero.
+	 * @param string $required Existing requirement ID.
+	 * @param string $grant Existing server-validated grant ID or empty string.
+	 * @return object|WP_Error Opaque native observation, never permission.
+	 */
+	public static function vwv_prepare_gate( $kind, $file, $user, $required, $grant ) {
+		if ( ! isset( $_COOKIE ) || ! is_array( $_COOKIE ) || ! in_array( $kind, array( 'terms', 'factor', 'form' ), true ) || count( self::$vwv_gate_prepared ) >= 16 ) {
+			return self::vwv_error( 'gate_preparation' );
+		}
+		$state  = VWV_Admission::vwv_read();
+		$native = $GLOBALS['current_user'] ?? null;
+		if ( is_wp_error( $state ) || ! ( $native instanceof WP_User ) || ! is_int( $user ) || $user < 0 || get_current_user_id() !== $user || $native->ID !== $user || ! ( $native->data instanceof stdClass ) || 'stdClass' !== get_class( $native->data ) ) {
+			return self::vwv_error( 'gate_identity' );
+		}
+		$data_id_present = property_exists( $native->data, 'ID' );
+		$data_id         = $data_id_present ? $native->data->ID : null;
+		$email_present   = property_exists( $native->data, 'user_email' );
+		$native_email    = $email_present ? $native->data->user_email : null;
+		if ( ( $user && ! $data_id_present ) || ( $data_id_present && ( ( ! is_int( $data_id ) && ( ! is_string( $data_id ) || ! ctype_digit( $data_id ) ) ) || (int) $data_id !== $user ) ) || ( $email_present && ! is_string( $native_email ) ) ) {
+			return self::vwv_error( 'gate_identity' );
+		}
+		$config = self::vwv_scope( $state, $kind, $file, $user, $required, $grant );
+		if ( is_wp_error( $config ) ) {
+			return $config;
+		}
+		$defined = defined( 'LOGGED_IN_COOKIE' );
+		$name    = $defined ? LOGGED_IN_COOKIE : '';
+		$present = $defined && array_key_exists( $name, $_COOKIE );
+		$cookie  = null;
+		if ( $present ) {
+			if ( ! is_string( $_COOKIE[ $name ] ) ) {
+				return self::vwv_error( 'gate_identity' );
+			}
+			$encoded = filter_var( wp_unslash( $_COOKIE[ $name ] ), FILTER_SANITIZE_ENCODED );
+			$cookie  = wp_slash( rawurldecode( $encoded ) );
+			if ( $_COOKIE[ $name ] !== $cookie ) {
+				return self::vwv_error( 'gate_identity' );
+			}
+		}
+		$session = wp_get_session_token();
+		$account = $user ? get_userdata( $user ) : null;
+		$email   = $account ? $account->user_email : '';
+		if ( ( $present && ! is_string( $cookie ) ) || ! is_string( $session ) || ( $user && ( ! $present || '' === $cookie || '' === $session || ! $account || ! is_string( $email ) || ( $native->data->user_email ?? null ) !== $email ) ) ) {
+			return self::vwv_error( 'gate_identity' );
+		}
+		$valid        = true;
+		$nodes        = 0;
+		$policies     = self::vwv_gate_copy( $state['policies'] ?? null, $valid, $nodes );
+		$required_map = VWV_Policy::vwv_requirements( $state, $file, $kind );
+		$fingerprint  = VWV_Policy::vwv_gate_fingerprint( $state, $file, $kind );
+		if ( ! $valid || ! is_array( $policies ) || is_wp_error( $required_map ) || ! is_array( $required_map ) || is_wp_error( $fingerprint ) || ! is_string( $fingerprint ) || ! preg_match( '/^[a-f0-9]{64}$/D', $fingerprint ) ) {
+			return self::vwv_error( 'gate_policy' );
+		}
+		$native_form = null;
+		$deadline    = time() + 30;
+		if ( 'form' === $kind && 'native_form' === ( $config['source'] ?? 'email' ) ) {
+			$key   = self::vwv_key( $kind, $file, $user, $required, $grant );
+			$proof = $state['workflows']['proofs'][ $key ] ?? null;
+			if ( ! is_array( $proof ) || ! self::vwv_form_gate_state( $state, $file, $user, $required, $grant ) ) {
+				return self::vwv_error( 'gate_native_form' );
+			}
+			$native_form = self::vwv_gate_native_snapshot( $state, $proof, $file, $required, $grant );
+			if ( null === $native_form ) {
+				return self::vwv_error( 'gate_native_form' );
+			}
+			$deadline = min( $deadline, $native_form['expires'] );
+		}
+		$object = new stdClass();
+		self::$vwv_gate_prepared[ spl_object_id( $object ) ] = array(
+			'object'           => $object,
+			'scope'            => array( $kind, $file, $user, $required, $grant ),
+			'native'           => $native,
+			'data'             => $native->data,
+			'data_id_present'  => $data_id_present,
+			'data_id'          => $data_id,
+			'email_present'    => $email_present,
+			'native_email'     => $native_email,
+			'email'            => $email,
+			'cookie_defined'   => $defined,
+			'cookie_name'      => $name,
+			'cookie_present'   => $present,
+			'cookie'           => $cookie,
+			'session'          => '' !== $session ? hash( 'sha256', $session ) : '',
+			'policies_present' => array_key_exists( 'policies', $state ),
+			'policies'         => $policies,
+			'requirements'     => $required_map,
+			'fingerprint'      => $fingerprint,
+			'deadline'         => $deadline,
+			'native_form'      => $native_form,
+		);
+		return $object;
+	}
+
+	/**
+	 * Checks native observations without getters, hooks or session derivation.
+	 *
+	 * @since 1.0.0
+	 * @param array $prepared Private prepared observation.
+	 * @param int   $user Actual subject.
+	 * @return bool Whether native identity and cookie observations still match.
+	 */
+	private static function vwv_gate_identity( array $prepared, $user ) {
+		$native = $GLOBALS['current_user'] ?? null;
+		if ( ! isset( $_COOKIE ) || ! is_array( $_COOKIE ) || ! ( $native instanceof WP_User ) || $native !== $prepared['native'] || $native->ID !== $user || $native->data !== $prepared['data'] || property_exists( $native->data, 'ID' ) !== $prepared['data_id_present'] || ( $native->data->ID ?? null ) !== $prepared['data_id'] || property_exists( $native->data, 'user_email' ) !== $prepared['email_present'] || ( $native->data->user_email ?? null ) !== $prepared['native_email'] || defined( 'LOGGED_IN_COOKIE' ) !== $prepared['cookie_defined'] ) {
+			return false;
+		}
+		$present = $prepared['cookie_defined'] && array_key_exists( $prepared['cookie_name'], $_COOKIE );
+		return $present === $prepared['cookie_present'] && ( ! $present || ( is_string( $_COOKIE[ $prepared['cookie_name'] ] ) && $prepared['cookie'] === $_COOKIE[ $prepared['cookie_name'] ] ) );
+	}
+
+	/**
+	 * Reads the current proof and exact native dependencies without callbacks.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Actual Admission candidate.
+	 * @param string $kind Existing terms, factor or form kind.
+	 * @param int    $file Exact file.
+	 * @param int    $user Actual native subject.
+	 * @param string $required Exact requirement ID.
+	 * @param string $grant Original validated grant ID or empty string.
+	 * @param object $observation Exact private native observation.
+	 * @return bool Whether the current proof satisfies this existing gate.
+	 */
+	public static function vwv_verified_gate_state( array $state, $kind, $file, $user, $required, $grant, object $observation ) {
+		$valid    = true;
+		$nodes    = 0;
+		$policies = self::vwv_gate_copy( $state['policies'] ?? null, $valid, $nodes );
+		$prepared = self::$vwv_gate_prepared[ spl_object_id( $observation ) ] ?? null;
+		if ( ! $valid || ! is_array( $prepared ) || $prepared['object'] !== $observation || array( $kind, $file, $user, $required, $grant ) !== $prepared['scope'] || $prepared['deadline'] <= time() || ! self::vwv_gate_identity( $prepared, $user ) || 1 !== ( $state['schema'] ?? null ) || array_key_exists( 'policies', $state ) !== $prepared['policies_present'] || $policies !== $prepared['policies'] ) {
+			return false;
+		}
+		$workflows = $state['workflows'] ?? null;
+		if ( ! is_array( $workflows ) || ! is_array( $workflows['requirements'] ?? null ) || ! is_array( $workflows['requirements'][ $file ] ?? null ) || ! is_array( $workflows['requirements'][ $file ][ $kind ] ?? null ) || ! is_array( $workflows['proofs'] ?? null ) || ! is_array( $state['grants'] ?? null ) || ( array_key_exists( 'factors', $workflows ) && ! is_array( $workflows['factors'] ) ) ) {
+			return false;
+		}
+		$key   = self::vwv_key( $kind, $file, $user, $required, $grant );
+		$proof = $workflows['proofs'][ $key ] ?? null;
+		$valid = true;
+		$nodes = 0;
+		self::vwv_gate_copy( array( $workflows['requirements'][ $file ][ $kind ][ $required ] ?? null, $proof, $workflows['factors'][ $user ] ?? null, '' !== $grant ? ( $state['grants'][ $grant ] ?? null ) : null ), $valid, $nodes );
+		if ( ! $valid || ! is_array( $proof ) || ( $proof['kind'] ?? null ) !== $kind || ( $proof['file'] ?? null ) !== $file || ( $proof['user'] ?? null ) !== $user || ( $proof['required'] ?? null ) !== $required || ( $proof['grant'] ?? null ) !== $grant || ! is_int( $proof['accepted'] ?? null ) || $proof['accepted'] < 0 || $proof['accepted'] > time() ) {
+			return false;
+		}
+		$native_form = 'form' === $kind && 'native_form' === ( $workflows['requirements'][ $file ][ $kind ][ $required ]['source'] ?? 'email' );
+		if ( $native_form ) {
+			$snapshot = self::vwv_gate_native_snapshot( $state, $proof, $file, $required, $grant );
+			if ( ! is_array( $prepared['native_form'] ?? null ) || null === $snapshot || $snapshot !== $prepared['native_form'] || $snapshot['expires'] <= time() ) {
+				return false;
+			}
+		} elseif ( null !== ( $prepared['native_form'] ?? null ) || isset( $proof['native'] ) ) {
+			return false;
+		}
+		$previous               = self::$vwv_gate_context;
+		self::$vwv_gate_context = $prepared;
+		try {
+			$config = self::vwv_scope( $state, $kind, $file, $user, $required, $grant );
+			return ! ( $config instanceof WP_Error ) && self::vwv_gate_proof( $config, $proof, $kind, $user, $prepared['session'], $user ? strtolower( $prepared['email'] ) : null );
+		} finally {
+			self::$vwv_gate_context = $previous;
+		}
+	}
+
+	/**
+	 * Releases only the exact request-owned native observation.
+	 *
+	 * @since 1.0.0
+	 * @param object $observation Existing native observation.
+	 * @return void
+	 */
+	public static function vwv_gate_forget( object $observation ) {
+		$key = spl_object_id( $observation );
+		if ( ( self::$vwv_gate_prepared[ $key ]['object'] ?? null ) === $observation ) {
+			unset( self::$vwv_gate_prepared[ $key ] );
+		}
+	}
+	/**
+	 * Selects only the original bounded possible digest event window.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Actual supplied Admission state.
+	 * @param string $id Original subscription identifier.
+	 * @return array|null Detached selection, or unsupported current data.
+	 */
+	private static function vwv_digest_selection( array $state, string $id ): ?array {
+		$workflows = $state['workflows'] ?? array();
+		if ( ! is_array( $workflows ) || ! is_array( $workflows['subscriptions'] ?? array() ) || ! is_array( $workflows['events'] ?? array() ) ) {
+			return null;
+		}
+		$sub      = $workflows['subscriptions'][ $id ] ?? null;
+		$sequence = array( array_key_exists( 'sequence', $workflows ), $workflows['sequence'] ?? null );
+		$events   = array();
+		if ( is_array( $sub ) && 'active' === ( $sub['status'] ?? null ) && ! isset( $sub['digest'] ) ) {
+			if ( ! is_int( $sub['next_due'] ?? null ) || ! is_int( $sub['cursor'] ?? null ) || $sub['cursor'] < 0 || ! is_int( $sub['user'] ?? null ) || $sub['user'] < 1 || ! in_array( $sub['kind'] ?? null, array( 'file', 'category' ), true ) || ! is_int( $sub['target'] ?? null ) || $sub['target'] < 1 || ! in_array( $sub['frequency'] ?? null, array( 'daily', 'weekly' ), true ) ) {
+				return null;
+			}
+			if ( $sub['next_due'] <= time() ) {
+				foreach ( $workflows['events'] ?? array() as $key => $event ) {
+					if ( ! is_array( $event ) || ! is_int( $event['sequence'] ?? null ) || $event['sequence'] < 1 || ! is_int( $event['file'] ?? null ) || $event['file'] < 1 ) {
+						return null;
+					}
+					if ( $event['sequence'] <= $sub['cursor'] ) {
+						continue;
+					}
+					$events[ $key ] = $event;
+					if ( count( $events ) >= 200 ) {
+						break;
+					}
+				}
+			}
+		}
+		$valid = true;
+		$nodes = 0;
+		$copy  = self::vwv_gate_copy(
+			array(
+				'subscription' => $sub,
+				'sequence'     => $sequence,
+				'events'       => $events,
+			),
+			$valid,
+			$nodes
+		);
+		return $valid ? $copy : null;
+	}
+
+	/**
+	 * Prepares exact existing sources and native entitlement targets outside CAS.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Actual freshly read Admission state.
+	 * @param string $id Subscription identifier.
+	 * @return array|WP_Error Prepared bounded selection or safe error.
+	 */
+	private static function vwv_digest_prepare( array $state, string $id ) {
+		$selection = self::vwv_digest_selection( $state, $id );
+		if ( null === $selection ) {
+			return self::vwv_digest_observation_error();
+		}
+		$records = array();
+		$targets = array();
+		foreach ( $selection['events'] as $event ) {
+			$file = $event['file'];
+			if ( 'file' === $selection['subscription']['kind'] && $file !== $selection['subscription']['target'] ) {
+				continue;
+			}
+			if ( array_key_exists( $file, $records ) ) {
+				continue;
+			}
+			$record = VWV_Store::vwv_record( $file );
+			if ( $record instanceof WP_Error ) {
+				$records[ $file ] = null;
+				continue;
+			}
+			if ( ! is_array( $record ) || ! self::vwv_digest_immutable( $record ) ) {
+				return self::vwv_digest_observation_error();
+			}
+			$records[ $file ] = $record;
+			$targets[]        = array(
+				'file' => $file,
+				'user' => $selection['subscription']['user'],
+			);
+		}
+		return array(
+			'selection' => $selection,
+			'records'   => $records,
+			'targets'   => $targets,
+		);
+	}
+
+	/**
+	 * Rejects a changed or resurrected event source before original selection.
+	 *
+	 * @since 1.0.0
+	 * @param array $records Exact prepared current records, with null for absence.
+	 * @return bool Whether all bounded native current records remain exact.
+	 */
+	private static function vwv_digest_records_current( array $records ): bool {
+		foreach ( $records as $file => $expected ) {
+			$current = VWV_Store::vwv_record( $file );
+			if ( $current instanceof WP_Error ) {
+				if ( null !== $expected ) {
+					return false;
+				}
+			} elseif ( ! self::vwv_digest_immutable( $current ) || $current !== $expected ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Checks only selected record trees without imposing global size limits.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Exact selected native record.
+	 * @return bool Whether the value contains no mutable aliases or objects.
+	 */
+	private static function vwv_digest_immutable( $value ): bool {
+		$pending = array( $value );
+		while ( $pending ) {
+			$item = array_pop( $pending );
+			if ( is_array( $item ) ) {
+				foreach ( array_keys( $item ) as $key ) {
+					if ( null !== ReflectionReference::fromArrayElement( $item, $key ) ) {
+						return false;
+					}
+					$pending[] = $item[ $key ];
+				}
+			} elseif ( ! is_null( $item ) && ! is_bool( $item ) && ! is_int( $item ) && ! is_string( $item ) && ( ! is_float( $item ) || ! is_finite( $item ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Returns a fixed candidate error without translation or error hooks.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error A stale or unsupported preparation error.
+	 */
+	private static function vwv_digest_observation_error(): WP_Error {
+		$error         = new WP_Error();
+		$error->errors = array( 'vwv_workflow_entitlement_selection' => array( '' ) );
+		return $error;
+	}
+	/**
+	 * Installs exact native-form proofs after all real publication/grant checks.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Admission candidate.
+	 * @param string $receipt Existing Forms receipt.
+	 * @param string $claim Existing durable effect identity.
+	 * @param string $proof Opaque current native completion handle.
+	 * @return array|WP_Error
+	 */
+	public static function vwv_form_complete_state( array $state, $receipt, $claim, $proof ) {
+		if ( ! class_exists( 'VWV_Forms' ) ) {
+			return self::vwv_error( 'native_form' );
+		}
+		$next = VWV_Forms::vwv_finalize_state( $state, $receipt, $claim, $proof );
+		if ( is_wp_error( $next ) ) {
+			return $next;
+		}
+		$row = $next['forms']['receipts'][ $receipt ];
+		foreach ( $row['effect']['links'] as $link ) {
+			if ( '' === $link['required'] ) {
+				continue;
+			}
+			$config = self::vwv_scope( $next, 'form', $link['file'], $row['user'], $link['required'], $link['grant'] );
+			if ( is_wp_error( $config ) || 'native_form' !== ( $config['source'] ?? 'email' ) ) {
+				return self::vwv_error( 'native_form' );
+			}
+			$subject   = array(
+				'kind'     => 'form',
+				'file'     => $link['file'],
+				'user'     => $row['user'],
+				'required' => $link['required'],
+				'grant'    => $link['grant'],
+			);
+			$next      = self::vwv_prove( $next, $subject, $config, '' );
+			$key       = self::vwv_key( 'form', $link['file'], $row['user'], $link['required'], $link['grant'] );
+			$grant_row = $next['grants'][ $link['grant'] ];
+			$stable    = array_intersect_key( $grant_row, array_flip( array( 'file', 'user', 'mode', 'token_digest', 'revoked', 'starts', 'expires', 'max_uses', 'password_id' ) ) );
+			$next['workflows']['proofs'][ $key ]['native'] = array(
+				'receipt'           => $receipt,
+				'effect'            => $claim,
+				'revision'          => $row['revision'],
+				'grant_fingerprint' => hash( 'sha256', wp_json_encode( $stable ) ),
+			);
+		}
+		return $next;
+	}
+
+
+	/**
+	 * Checks a native-form gate against the exact supplied Admission candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current Admission candidate.
+	 * @param int    $file Exact protected file.
+	 * @param int    $user Actual subject.
+	 * @param string $required Canonical native-form requirement.
+	 * @param string $grant Exact scoped grant.
+	 * @return bool
+	 */
+	public static function vwv_form_gate_state( array $state, $file, $user, $required, $grant ) {
+		$config = self::vwv_scope( $state, 'form', $file, $user, $required, $grant );
+		if ( is_wp_error( $config ) || 'native_form' !== ( $config['source'] ?? 'email' ) || ! class_exists( 'VWV_Forms' ) ) {
+			return false;
+		}
+		$key   = self::vwv_key( 'form', $file, $user, $required, $grant );
+		$proof = $state['workflows']['proofs'][ $key ] ?? null;
+		return is_array( $proof ) && is_int( $proof['expires'] ?? null ) && $proof['expires'] > time() && is_string( $proof['fingerprint'] ?? null ) && hash_equals( $config['fingerprint'], $proof['fingerprint'] ) && VWV_Forms::vwv_native_proof( $state, $proof, $file, $user, $required, $grant );
+	}
+	/**
+	 * Copy a native-proof dependency without mutable aliases or a new state limit.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Dependency value.
+	 * @param bool  $valid Whether every visited value is immutable.
+	 * @return mixed Independent value, or null for an unsupported tree.
+	 */
+	private static function vwv_gate_native_copy( $value, bool &$valid ) {
+		$valid = true;
+		$stack = array( $value );
+		while ( $stack ) {
+			$node = array_pop( $stack );
+			if ( is_array( $node ) ) {
+				foreach ( $node as $key => $item ) {
+					if ( null !== ReflectionReference::fromArrayElement( $node, $key ) ) {
+						$valid = false;
+						return null;
+					}
+					$stack[] = $item;
+				}
+			} elseif ( is_object( $node ) || is_resource( $node ) || ( is_float( $node ) && ! is_finite( $node ) ) ) {
+				$valid = false;
+				return null;
+			}
+		}
+		return $value;
+	}
+
+	/**
+	 * Project only the state inputs of an already observed native Forms proof.
+	 *
+	 * This method does not certify a receipt or call Forms. Only the existing
+	 * private observation can attest that real native verification succeeded.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current supplied Admission candidate.
+	 * @param array  $proof Exact Workflow proof.
+	 * @param int    $file Protected target.
+	 * @param string $required Required native-form identifier.
+	 * @param string $grant Output grant identifier, or the account-only empty value.
+	 * @return array|null Immutable projection and actual hard expiry, or null.
+	 */
+	private static function vwv_gate_native_snapshot( array $state, array $proof, int $file, string $required, string $grant ): ?array {
+		if ( ! is_array( $state['forms'] ?? null ) || ! is_array( $state['forms']['receipts'] ?? null ) || ! is_array( $proof['native'] ?? null ) || ! is_string( $proof['native']['receipt'] ?? null ) || ! is_int( $proof['expires'] ?? null ) || ( array_key_exists( 'reports', $state ) && ! is_array( $state['reports'] ) ) ) {
+			return null;
+		}
+		$row = $state['forms']['receipts'][ $proof['native']['receipt'] ] ?? null;
+		if ( ! is_array( $row ) || ! is_int( $row['file'] ?? null ) || ! is_string( $row['grant'] ?? null ) || ! is_array( $row['targets'] ?? null ) || ! array_is_list( $row['targets'] ) || count( $row['targets'] ) > 100 || ! is_array( $state['workflows']['requirements'] ?? null ) || ! is_array( $state['grants'] ?? null ) ) {
+			return null;
+		}
+		$definitions = array();
+		$targets     = $row['targets'];
+		$targets[]   = array(
+			'file'     => $file,
+			'required' => $required,
+		);
+		foreach ( $targets as $target ) {
+			if ( ! is_array( $target ) || ! is_int( $target['file'] ?? null ) || $target['file'] < 1 || ! is_string( $target['required'] ?? null ) || ! self::vwv_identifier( $target['required'] ) || ! is_array( $state['workflows']['requirements'][ $target['file'] ] ?? null ) || ! is_array( $state['workflows']['requirements'][ $target['file'] ]['form'] ?? null ) ) {
+				return null;
+			}
+			$map = $state['workflows']['requirements'][ $target['file'] ]['form'];
+			$definitions[ $target['file'] . ':' . $target['required'] ] = array(
+				'present' => array_key_exists( $target['required'], $map ),
+				'value'   => $map[ $target['required'] ] ?? null,
+			);
+		}
+		$ids = array();
+		if ( $row['file'] > 0 && '' !== $row['grant'] ) {
+			$ids[] = $row['grant'];
+		}
+		if ( '' !== $grant && ! in_array( $grant, $ids, true ) ) {
+			$ids[] = $grant;
+		}
+		$grants  = array();
+		$expires = $proof['expires'];
+		foreach ( $ids as $id ) {
+			$data = $state['grants'][ $id ] ?? null;
+			if ( ! is_array( $data ) || ! is_int( $data['expires'] ?? null ) ) {
+				return null;
+			}
+			$grants[ $id ] = array_intersect_key( $data, array_flip( array( 'file', 'user', 'mode', 'token_digest', 'revoked', 'starts', 'expires', 'max_uses', 'password_id' ) ) );
+			if ( $data['expires'] > 0 ) {
+				$expires = min( $expires, $data['expires'] );
+			}
+		}
+		$reports = $state['reports'] ?? array();
+		$values  = array(
+			'forms'           => $state['forms'],
+			'privacy_present' => array_key_exists( 'privacy_work', $reports ),
+			'privacy_work'    => $reports['privacy_work'] ?? null,
+			'proof'           => $proof,
+			'definitions'     => $definitions,
+			'grants'          => $grants,
+			'expires'         => $expires,
+		);
+		$valid   = true;
+		$copy    = self::vwv_gate_native_copy( $values, $valid );
+		return $valid ? $copy : null;
+	}
+	/**
+	 * Projects current native mail subjects for private template composition.
+	 *
+	 * @since 1.0.0
+	 * @param string $type Existing workflow mail operation.
+	 * @param array  $payload Original native job payload.
+	 * @param array  $current Exact freshly prepared mail model.
+	 * @return array|WP_Error Private recipient and ordered file parts.
+	 */
+	public static function vwv_template_mail_subject( string $type, array $payload, array $current ) {
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$row = null;
+		if ( 'workflow_email' === $type ) {
+			if ( array_diff( array_keys( $payload ), array( 'challenge', 'resend' ) ) || ! is_string( $payload['challenge'] ?? null ) || ! is_int( $payload['resend'] ?? null ) ) {
+				return self::vwv_error( 'template_mail' );
+			}
+			$fresh = self::vwv_mail_payload( $payload['challenge'] ?? null, $payload['resend'] ?? null );
+			$row   = $state['workflows']['challenges'][ $payload['challenge'] ?? '' ] ?? null;
+		} elseif ( in_array( $type, array( 'subscription_confirm', 'reader_digest' ), true ) ) {
+			$keys = 'reader_digest' === $type ? array( 'subscription', 'revision', 'operation' ) : array( 'subscription', 'revision' );
+			if ( array_diff( array_keys( $payload ), $keys ) || ! is_string( $payload['subscription'] ?? null ) || ! is_string( $payload['revision'] ?? null ) || ( 'reader_digest' === $type && ! is_string( $payload['operation'] ?? null ) ) ) {
+				return self::vwv_error( 'template_mail' );
+			}
+			$fresh = self::vwv_subscription_payload( $payload['subscription'] ?? null, $payload['revision'] ?? null, 'reader_digest' === $type ? ( $payload['operation'] ?? null ) : '' );
+			$row   = $state['workflows']['subscriptions'][ $payload['subscription'] ?? '' ] ?? null;
+		} elseif ( 'reader_notice' === $type ) {
+			if ( array_diff( array_keys( $payload ), array( 'notice', 'revision' ) ) || ! is_string( $payload['notice'] ?? null ) || ! is_string( $payload['revision'] ?? null ) ) {
+				return self::vwv_error( 'template_mail' );
+			}
+			$fresh = self::vwv_notice_mail_payload( $payload['notice'], $payload['revision'] );
+			$row   = $state['workflows']['notices']['rows'][ $payload['notice'] ] ?? null;
+		} else {
+			return self::vwv_error( 'template_mail' );
+		}
+		$after = VWV_Admission::vwv_read();
+		if ( is_wp_error( $fresh ) || $fresh !== $current || ! is_array( $row ) || ! is_email( $fresh['recipient'] ?? '' ) || is_wp_error( $after ) || ( $after['workflows'] ?? null ) !== ( $state['workflows'] ?? null ) ) {
+			return self::vwv_error( 'template_mail' );
+		}
+		$user = $row['user'] ?? null;
+		if ( ! is_int( $user ) || $user < 0 || ( $user && ! get_userdata( $user ) ) ) {
+			return self::vwv_error( 'template_mail' );
+		}
+		$parts = array();
+		if ( 'reader_digest' === $type ) {
+			foreach ( $fresh['files'] as $file ) {
+				$part = self::vwv_template_mail_part( $file['id'] ?? null, $user, VWV_Delivery::vwv_url( $file['id'] ?? 0 ), $file['title'] ?? null );
+				if ( is_wp_error( $part ) ) {
+					return $part;
+				}
+				$parts[] = $part;
+			}
+		} else {
+			$file = 'subscription_confirm' === $type ? ( 'file' === ( $row['kind'] ?? null ) ? ( $row['target'] ?? null ) : 0 ) : ( $row['file'] ?? null );
+			if ( 'reader_notice' === $type && 'delete' === $row['kind'] ) {
+				$file = 0;
+			}
+			if ( ! is_int( $file ) || $file < 0 ) {
+				return self::vwv_error( 'template_mail' );
+			}
+			if ( $file > 0 ) {
+				/* translators: %s: one-time verification code. */
+				$message = 'reader_notice' === $type ? $fresh['title'] : sprintf( __( 'Your VaultWeave verification code is: %s', 'vaultweave' ), $fresh['code'] );
+				$url     = 'reader_notice' === $type ? $fresh['url'] : VWV_Delivery::vwv_url( $file );
+				$part    = self::vwv_template_mail_part( $file, $user, $url, $message );
+				if ( is_wp_error( $part ) ) {
+					return $part;
+				}
+				$parts[] = $part;
+			}
+		}
+		return array(
+			'recipient' => $fresh['recipient'],
+			'parts'     => $parts,
+		);
+	}
+
+	/**
+	 * Checks one already validated file subject without granting access.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $file Native file ID.
+	 * @param int   $user Actual native recipient, zero for a genuine guest.
+	 * @param mixed $url Existing same-file controlled URL.
+	 * @param mixed $message Original per-file text.
+	 * @return array|WP_Error Private immutable scalar projection.
+	 */
+	private static function vwv_template_mail_part( $file, int $user, $url, $message ) {
+		if ( ! is_int( $file ) || $file < 1 || 'vwv_file' !== get_post_type( $file ) || is_wp_error( VWV_Store::vwv_record( $file ) ) || ! is_string( $url ) || VWV_Delivery::vwv_url( $file ) !== $url || ! is_string( $message ) ) {
+			return self::vwv_error( 'template_mail' );
+		}
+		return array(
+			'file'    => $file,
+			'user'    => $user,
+			'url'     => $url,
+			'message' => $message,
+		);
 	}
 }

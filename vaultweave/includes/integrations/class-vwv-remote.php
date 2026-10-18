@@ -42,7 +42,7 @@ final class VWV_Remote {
 			),
 			'cloudfront'   => array(
 				'name'   => 'CloudFront',
-				'fields' => array( 'domain', 'public_key_id', 'distribution_id', 'prefix', 'credentials_expire_at' ),
+				'fields' => array( 'domain', 'public_key_id', 'distribution_id', 'prefix', 'credentials_expire_at', 'origin_provider' ),
 			),
 			'drive'        => array(
 				'name'   => 'Google Drive',
@@ -141,12 +141,23 @@ final class VWV_Remote {
 			}
 			unset( $secrets[ $name ] );
 		}
+		$watch      = $connection['watch'] ?? null;
+		$watch_rows = self::vwv_watch_rows( $connection );
+		if ( is_wp_error( $watch_rows ) ) {
+			return $watch_rows;
+		}
+		$prior_config = $connection['config'];
+		$next_config  = $config;
+		unset( $prior_config['enabled'], $next_config['enabled'] );
+		if ( ! empty( $watch_rows ) && ( $prior_config !== $next_config || ! empty( $clear ) || ! empty( array_filter( $secret_patch, static fn ( $value ) => '' !== $value ) ) ) ) {
+			return self::vwv_error( 'watch_reconfigure' );
+		}
 		$sealed = $preserve_only ? $connection['secret'] : self::vwv_seal( $provider, 'credentials', $secrets );
 		if ( is_wp_error( $sealed ) ) {
 			return $sealed;
 		}
-		$root  = self::vwv_root( $provider, $config );
-		$next  = array_merge(
+		$root = self::vwv_root( $provider, $config );
+		$next = array_merge(
 			self::vwv_default(),
 			array(
 				'revision' => $revision + 1,
@@ -154,13 +165,17 @@ final class VWV_Remote {
 				'secret'   => $sealed,
 				'root'     => $root,
 				'auth'     => $connection['auth'] + 1,
+				'subject'  => get_current_user_id(),
 				'seen'     => $connection['seen'],
 			)
 		);
+		if ( is_array( $watch ) ) {
+			$next['watch'] = $watch;
+		}
 		$saved = self::vwv_change(
-			static function ( $remote ) use ( $provider, $revision, $next, $connection ) {
+			static function ( $remote ) use ( $provider, $revision, $next, $connection, $watch ) {
 				$current = $remote['providers'][ $provider ] ?? self::vwv_default();
-				if ( $revision !== $current['revision'] || $connection['auth'] !== $current['auth'] ) {
+				if ( $revision !== $current['revision'] || $connection['auth'] !== $current['auth'] || ( $current['watch'] ?? null ) !== $watch ) {
 					return self::vwv_error( 'stale' );
 				}
 				$remote['providers'][ $provider ] = $next;
@@ -378,6 +393,13 @@ final class VWV_Remote {
 				return $selected;
 			}
 		}
+		if ( isset( $input['watch_ticket'] ) ) {
+			if ( 'watch_stop' !== $operation || ! is_string( $input['watch_ticket'] ) || ! preg_match( '/^[a-f0-9]{32}$/D', $input['watch_ticket'] ) ) {
+				return self::vwv_error( 'input' );
+			}
+			$connection['_vwv_watch_ticket'] = $input['watch_ticket'];
+			unset( $input['watch_ticket'] );
+		}
 		if ( in_array( $operation, array( 'watch', 'watch_renew', 'watch_stop' ), true ) ) {
 			$watch = self::vwv_watch_prepare( $provider, $operation, $connection );
 			if ( is_wp_error( $watch ) ) {
@@ -400,7 +422,7 @@ final class VWV_Remote {
 			if ( is_wp_error( $accepted ) ) {
 				return $accepted;
 			}
-			unset( $reply['data']['clientState'] );
+			unset( $reply['data']['clientState'], $reply['data']['token'] );
 		}
 		return self::vwv_result( $provider, $operation, $seed, $connection, $reply );
 	}
@@ -577,21 +599,33 @@ final class VWV_Remote {
 		if ( is_wp_error( $config ) || ! empty( self::vwv_missing( $provider, $config ) ) ) {
 			return self::vwv_error( 'setup' );
 		}
-		$watch        = $connection['watch'] ?? array();
-		$watch_secret = empty( $watch ) ? array() : self::vwv_open( $provider, 'watch:' . $watch['ticket'], $watch['secret'] );
-		if ( is_wp_error( $watch_secret ) ) {
-			return $watch_secret;
-		}
-		if ( ! empty( $watch_secret ) ) {
-			if ( time() >= $watch['expires'] ) {
+		$watch = array();
+		if ( in_array( $provider, array( 'drive', 'onedrive' ), true ) ) {
+			$rows = self::vwv_watch_rows( $connection );
+			if ( is_wp_error( $rows ) ) {
+				return $rows;
+			}
+			$id = $headers['x-goog-channel-id'] ?? '';
+			if ( 'onedrive' === $provider ) {
+				$notice = json_decode( $body, true );
+				$id     = $notice['value'][0]['subscriptionId'] ?? '';
+			}
+			foreach ( $rows as $row ) {
+				if ( is_string( $id ) && hash_equals( $row['channel_id'], $id ) ) {
+					$watch = $row;
+					break;
+				}
+			}
+			if ( empty( $watch ) || time() >= $watch['expires'] ) {
 				return self::vwv_error( 'reconnect' );
 			}
-			$config['channel_token'] = $watch_secret['token'];
-		}
-		foreach ( array( 'channel_id', 'resource_id' ) as $name ) {
-			if ( isset( $watch[ $name ] ) ) {
-				$config[ $name ] = $watch[ $name ];
+			$secret = self::vwv_open( $provider, 'watch:' . $watch['ticket'], $watch['secret'] );
+			if ( is_wp_error( $secret ) || ! is_string( $secret['token'] ?? null ) ) {
+				return self::vwv_error( 'credential' );
 			}
+			$config['channel_token'] = $secret['token'];
+			$config['channel_id']    = $watch['channel_id'];
+			$config['resource_id']   = $watch['resource_id'];
 		}
 		$pending_resource = 'drive' === $provider && true === ( $watch['pending'] ?? false ) && 'sync' === ( $headers['x-goog-resource-state'] ?? '' ) ? ( $headers['x-goog-resource-id'] ?? '' ) : '';
 		if ( is_string( $pending_resource ) && '' !== $pending_resource && '' === ( $config['resource_id'] ?? '' ) ) {
@@ -612,7 +646,7 @@ final class VWV_Remote {
 		$hint  = $reply['replay_key'] ?? ( $provider . ':' . $connection['revision'] . ':' . $connection['sync'] );
 		$key   = hash( 'sha256', $hint );
 		$saved = self::vwv_change(
-			static function ( $remote ) use ( $provider, $connection, $key, $pending_resource ) {
+			static function ( $remote ) use ( $provider, $connection, $key, $pending_resource, $watch ) {
 				$current = self::vwv_current( $remote, $provider, $connection );
 				if ( is_wp_error( $current ) ) {
 					return $current;
@@ -623,8 +657,14 @@ final class VWV_Remote {
 				if ( 1024 <= count( $current['seen'] ) ) {
 					return self::vwv_error( 'capacity' );
 				}
+				if ( ! empty( $watch ) ) {
+					$rows = self::vwv_watch_rows( $current );
+					if ( is_wp_error( $rows ) || ! in_array( $watch, $rows, true ) ) {
+						return self::vwv_error( 'stale' );
+					}
+				}
 				if ( '' !== $pending_resource ) {
-					if ( ( $current['watch']['ticket'] ?? '' ) !== ( $connection['watch']['ticket'] ?? null ) || ( '' !== $current['watch']['resource_id'] && $pending_resource !== $current['watch']['resource_id'] ) ) {
+					if ( ( $current['watch']['ticket'] ?? '' ) !== $watch['ticket'] || ( '' !== $watch['resource_id'] && $pending_resource !== $watch['resource_id'] ) ) {
 						return self::vwv_error( 'state' );
 					}
 					$current['watch']['resource_id'] = $pending_resource;
@@ -823,7 +863,11 @@ final class VWV_Remote {
 				continue;
 			}
 			/* translators: %s: selected remote provider name. */
-			$message    = sprintf( __( '%s requires customer account setup and live validation. Configure the connection before relying on private remote transfers. Local files are retained.', 'vaultweave' ), self::vwv_providers()[ $provider ]['name'] );
+			$message = sprintf( __( '%s requires customer account setup and live validation. Configure the connection before relying on private remote transfers. Local files are retained.', 'vaultweave' ), self::vwv_providers()[ $provider ]['name'] );
+			$subject = $state['providers'][ $provider ]['subject'] ?? 0;
+			if ( ! is_int( $subject ) || $subject < 1 || ! get_userdata( $subject ) || ! user_can( $subject, 'manage_vwv' ) ) {
+				$message .= ' ' . __( 'Save this connection with a current file manager before using background operations.', 'vaultweave' );
+			}
 			$warnings[] = array(
 				'provider'   => $provider,
 				'revision'   => $connection['revision'],
@@ -871,6 +915,10 @@ final class VWV_Remote {
 			self::vwv_form_identity( $key, $connection['revision'] );
 			self::vwv_control( $key, 'enabled', true === $config['enabled'], 'checkbox' );
 			foreach ( $definition['fields'] as $field ) {
+				if ( 'origin_provider' === $field ) {
+					self::vwv_origin_control( $key, $config['origin_provider'] ?? '' );
+					continue;
+				}
 				$type = in_array( $field, array( 'public', 'whole_bucket' ), true ) ? 'checkbox' : ( in_array( $field, array( 'release_id', 'credentials_expire_at' ), true ) ? 'number' : 'text' );
 				self::vwv_control( $key, $field, $config[ $field ] ?? ( 'number' === $type ? 0 : '' ), $type );
 			}
@@ -889,6 +937,9 @@ final class VWV_Remote {
 					echo '<option value="' . esc_attr( $choice ) . '" ' . selected( $config[ $field ], $choice, false ) . '>' . esc_html( self::vwv_label( $choice ) ) . '</option>';
 				}
 				echo '</select></p>';
+			}
+			if ( in_array( $key, array( 's3', 'r2', 'wasabi', 'digitalocean', 'cloudfront' ), true ) ) {
+				echo '<p>' . esc_html__( 'Reusable provider links last at most five minutes and can be shared by their holder. Access is checked when the link is issued; later sign-out or access changes do not revoke it. Unversioned copies can change if someone overwrites them outside VaultWeave. Requests that need continuing restrictions or accounting use controlled delivery. Missing or changed private-origin proof also keeps delivery controlled.', 'vaultweave' ) . '</p>';
 			}
 			self::vwv_control( $key, 'max_bytes', $config['max_bytes'], 'number' );
 			self::vwv_control( $key, 'allow_delete', true === $config['allow_delete'], 'checkbox' );
@@ -964,6 +1015,7 @@ final class VWV_Remote {
 			'jurisdiction'          => __( 'Jurisdiction', 'vaultweave' ),
 			'domain'                => __( 'Assigned distribution domain', 'vaultweave' ),
 			'public_key_id'         => __( 'Trusted public key ID', 'vaultweave' ),
+			'origin_provider'       => __( 'Existing private storage origin', 'vaultweave' ),
 			'distribution_id'       => __( 'Existing distribution ID', 'vaultweave' ),
 			'root_id'               => __( 'Resolved root folder ID', 'vaultweave' ),
 			'shared_drive_id'       => __( 'Shared drive ID', 'vaultweave' ),
@@ -1199,6 +1251,9 @@ final class VWV_Remote {
 		if ( ! in_array( $previous['mode'], array( 'read_only', 'upload', 'bidirectional' ), true ) || ! in_array( $previous['delivery'], array( 'controlled', 'provider_signed' ), true ) || ( in_array( $provider, array( 'box', 'github' ), true ) && 'read_only' !== $previous['mode'] ) || ( $previous['allow_delete'] && 'bidirectional' !== $previous['mode'] ) ) {
 			return self::vwv_error( 'input' );
 		}
+		if ( 'cloudfront' === $provider && isset( $previous['origin_provider'] ) && ! in_array( $previous['origin_provider'], array( '', 's3', 'r2', 'wasabi', 'digitalocean' ), true ) ) {
+			return self::vwv_error( 'input' );
+		}
 		return $previous;
 	}
 
@@ -1342,7 +1397,7 @@ final class VWV_Remote {
 	private static function vwv_missing( string $provider, array $config, bool $oauth = false ): array {
 		$fields = match ( $provider ) {
 			's3', 'r2', 'wasabi', 'digitalocean' => array( 'bucket', 'region', 'access_key', 'secret_key' ),
-			'cloudfront' => array( 'domain', 'public_key_id', 'private_key', 'distribution_id', 'access_key', 'secret_key' ),
+			'cloudfront' => array( 'domain', 'public_key_id', 'private_key', 'distribution_id', 'access_key', 'secret_key', 'origin_provider' ),
 			'github' => true === ( $config['public'] ?? false ) ? array( 'owner', 'repo' ) : array( 'owner', 'repo', 'access_token' ),
 			'dropbox' => array( 'client_id', 'client_secret', 'redirect_uri' ),
 			default => array( 'client_id', 'client_secret', 'redirect_uri', 'root_id' ),
@@ -1424,6 +1479,7 @@ final class VWV_Remote {
 			'status'            => $status,
 			'missing'           => $missing,
 			'has_saved_secrets' => '' !== $connection['secret'],
+			'subject'           => is_int( $connection['subject'] ?? null ) ? $connection['subject'] : 0,
 			'live_validation'   => 'DEFERRED-EXTERNAL-VALIDATION',
 		);
 	}
@@ -1710,13 +1766,30 @@ final class VWV_Remote {
 		if ( ! in_array( $provider, array( 'drive', 'onedrive' ), true ) ) {
 			return self::vwv_error( 'operation' );
 		}
+		$rows = self::vwv_watch_rows( $connection );
+		if ( is_wp_error( $rows ) ) {
+			return $rows;
+		}
 		if ( 'watch' !== $operation ) {
-			$watch = $connection['watch'] ?? array();
-			if ( empty( $watch ) || true === $watch['pending'] || time() >= $watch['expires'] ) {
-				return self::vwv_error( 'reconnect' );
+			$ticket = $connection['_vwv_watch_ticket'] ?? ( $connection['watch']['ticket'] ?? '' );
+			foreach ( $rows as $row ) {
+				if ( $row['ticket'] === $ticket ) {
+					if ( $row['pending'] || ( 'watch_renew' === $operation && ( 'onedrive' !== $provider || ( $connection['watch']['ticket'] ?? '' ) !== $ticket || time() >= $row['expires'] ) ) ) {
+						return self::vwv_error( 'reconciliation_required' );
+					}
+					$secret = self::vwv_open( $provider, 'watch:' . $ticket, $row['secret'] );
+					return is_wp_error( $secret ) ? $secret : array_merge( $row, $secret );
+				}
 			}
-			$secret = self::vwv_open( $provider, 'watch:' . $watch['ticket'], $watch['secret'] );
-			return is_wp_error( $secret ) ? $secret : array_merge( $watch, $secret );
+			return self::vwv_error( 'state' );
+		}
+		if ( 3 <= count( $rows ) || ( 'onedrive' === $provider && ! empty( $rows ) ) ) {
+			return self::vwv_error( 'capacity' );
+		}
+		foreach ( $rows as $row ) {
+			if ( $row['pending'] ) {
+				return self::vwv_error( 'reconciliation_required' );
+			}
 		}
 		$ticket = bin2hex( random_bytes( 16 ) );
 		$token  = bin2hex( random_bytes( 32 ) );
@@ -1731,12 +1804,13 @@ final class VWV_Remote {
 			'pending'     => true,
 			'expires'     => time() + 180,
 			'secret'      => $sealed,
+			'retiring'    => $rows,
 		);
 		$saved = self::vwv_change(
 			static function ( $remote ) use ( $provider, $connection, $watch ) {
 				$current = self::vwv_current( $remote, $provider, $connection );
-				if ( is_wp_error( $current ) || ( true === ( $current['watch']['pending'] ?? false ) && time() < $current['watch']['expires'] ) ) {
-					return self::vwv_error( 'busy' );
+				if ( is_wp_error( $current ) || ( $current['watch'] ?? array() ) !== ( $connection['watch'] ?? array() ) ) {
+					return self::vwv_error( 'stale' );
 				}
 				$current['watch']                 = $watch;
 				$remote['providers'][ $provider ] = $current;
@@ -1758,26 +1832,57 @@ final class VWV_Remote {
 	 * @return true|WP_Error Recorded channel or safe mismatched/unsupported error.
 	 */
 	private static function vwv_watch_complete( string $provider, string $operation, array $connection, array $watch, array $reply ): true|WP_Error {
-		$data        = $reply['data'] ?? array();
-		$id          = $data['id'] ?? '';
-		$resource_id = $data['resourceId'] ?? '';
-		$expires     = 'drive' === $provider && is_string( $data['expiration'] ?? null ) && ctype_digit( $data['expiration'] ) ? intdiv( (int) $data['expiration'], 1000 ) : ( is_string( $data['expirationDateTime'] ?? null ) ? strtotime( $data['expirationDateTime'] ) : false );
-		if ( 'watch_stop' !== $operation && ( ! is_string( $id ) || '' === $id || 256 < strlen( $id ) || ! is_int( $expires ) || time() >= $expires || ( 'drive' === $provider && ( $id !== $watch['channel_id'] || ! is_string( $resource_id ) || '' === $resource_id || 1024 < strlen( $resource_id ) ) ) ) ) {
+		$data     = $reply['data'] ?? array();
+		$id       = $data['id'] ?? '';
+		$resource = $data['resourceId'] ?? '';
+		$expires  = 'drive' === $provider && is_string( $data['expiration'] ?? null ) && ctype_digit( $data['expiration'] ) && 15 >= strlen( $data['expiration'] ) ? intdiv( (int) $data['expiration'], 1000 ) : ( is_string( $data['expirationDateTime'] ?? null ) ? strtotime( $data['expirationDateTime'] ) : false );
+		if ( 'watch_stop' === $operation ) {
+			if ( 204 !== ( $reply['status'] ?? null ) ) {
+				return self::vwv_error( 'response' );
+			}
+		} elseif ( ! is_string( $id ) || '' === $id || 256 < strlen( $id ) || preg_match( '/[\x00-\x1f\x7f]/', $id ) || ! is_int( $expires ) || time() >= $expires || ( 'watch_renew' === $operation && $id !== $watch['channel_id'] ) || ( 'drive' === $provider && ( $id !== $watch['channel_id'] || ! is_string( $resource ) || '' === $resource || 1024 < strlen( $resource ) || preg_match( '/[\x00-\x1f\x7f]/', $resource ) ) ) ) {
 			return self::vwv_error( 'response' );
 		}
 		$saved = self::vwv_change(
-			static function ( $remote ) use ( $provider, $operation, $connection, $watch, $id, $resource_id, $expires ) {
+			static function ( $remote ) use ( $provider, $operation, $connection, $watch, $id, $resource, $expires ) {
 				$current = self::vwv_current( $remote, $provider, $connection );
-				if ( is_wp_error( $current ) || ( $current['watch']['ticket'] ?? '' ) !== $watch['ticket'] || ( 'drive' === $provider && '' !== $current['watch']['resource_id'] && $resource_id !== $current['watch']['resource_id'] && 'watch_stop' !== $operation ) ) {
+				$rows    = is_wp_error( $current ) ? $current : self::vwv_watch_rows( $current );
+				if ( is_wp_error( $rows ) ) {
+					return $rows;
+				}
+				$found = false;
+				foreach ( $rows as $index => $row ) {
+					if ( $row['ticket'] !== $watch['ticket'] ) {
+						continue;
+					}
+					$found = true;
+					if ( $row['secret'] !== $watch['secret'] || $row['channel_id'] !== $watch['channel_id'] || $row['expires'] !== $watch['expires'] || $row['pending'] !== $watch['pending'] || ( 'watch_stop' === $operation && $row['resource_id'] !== $watch['resource_id'] ) || ( 'drive' === $provider && '' !== $row['resource_id'] && $row['resource_id'] !== $resource && 'watch_stop' !== $operation ) ) {
+						return self::vwv_error( 'stale' );
+					}
+					if ( 'watch_stop' === $operation ) {
+						unset( $rows[ $index ] );
+					} else {
+						$rows[ $index ]['channel_id']  = $id;
+						$rows[ $index ]['resource_id'] = $resource;
+						$rows[ $index ]['expires']     = $expires;
+						$rows[ $index ]['pending']     = false;
+					}
+				}
+				if ( ! $found ) {
 					return self::vwv_error( 'stale' );
 				}
-				if ( 'watch_stop' === $operation ) {
+				$rows             = array_values( $rows );
+				$active           = $current['watch']['ticket'] ?? '';
+				$current['watch'] = array( 'retiring' => $rows );
+				foreach ( $rows as $index => $row ) {
+					if ( $row['ticket'] === $active ) {
+						unset( $rows[ $index ] );
+						$current['watch'] = $row + array( 'retiring' => array_values( $rows ) );
+						break;
+					}
+				}
+				if ( empty( $rows ) && ! isset( $current['watch']['ticket'] ) ) {
 					unset( $current['watch'] );
-				} else {
-					$current['watch']['channel_id']  = $id;
-					$current['watch']['resource_id'] = $resource_id;
-					$current['watch']['expires']     = $expires;
-					$current['watch']['pending']     = false;
 				}
 				$remote['providers'][ $provider ] = $current;
 				return $remote;
@@ -1802,5 +1907,45 @@ final class VWV_Remote {
 				'retained_local' => true,
 			)
 		);
+	}
+	/**
+	 * Validate bounded encrypted native watch rows without exposing tokens.
+	 *
+	 * @param array $connection Current private connection.
+	 * @return array|WP_Error Current and at most two retiring rows.
+	 */
+	private static function vwv_watch_rows( array $connection ): array|WP_Error {
+		$watch = $connection['watch'] ?? array();
+		if ( ! is_array( $watch ) || ! is_array( $watch['retiring'] ?? array() ) || ! array_is_list( $watch['retiring'] ?? array() ) || 2 < count( $watch['retiring'] ?? array() ) ) {
+			return self::vwv_error( 'state' );
+		}
+		$rows = $watch['retiring'] ?? array();
+		if ( isset( $watch['ticket'] ) ) {
+			unset( $watch['retiring'] );
+			array_unshift( $rows, $watch );
+		}
+		$tickets = array();
+		foreach ( $rows as $row ) {
+			if ( ! is_array( $row ) || ! is_string( $row['ticket'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $row['ticket'] ) || isset( $tickets[ $row['ticket'] ] ) || ! is_string( $row['channel_id'] ?? null ) || '' === $row['channel_id'] || 256 < strlen( $row['channel_id'] ) || ! is_string( $row['resource_id'] ?? null ) || 1024 < strlen( $row['resource_id'] ) || ! is_bool( $row['pending'] ?? null ) || ! is_int( $row['expires'] ?? null ) || ! is_string( $row['secret'] ?? null ) || '' === $row['secret'] ) {
+				return self::vwv_error( 'state' );
+			}
+			$tickets[ $row['ticket'] ] = true;
+		}
+		return $rows;
+	}
+	/**
+	 * Select an existing approved origin without accepting a customer URL.
+	 *
+	 * @param string $provider Current CloudFront settings provider.
+	 * @param string $value Saved approved origin selector.
+	 * @return void
+	 */
+	private static function vwv_origin_control( string $provider, string $value ): void {
+		echo '<p><label for="vwv-' . esc_attr( $provider ) . '-origin_provider">' . esc_html__( 'Existing private storage origin', 'vaultweave' ) . '</label> <select id="vwv-' . esc_attr( $provider ) . '-origin_provider" name="config[origin_provider]">';
+		echo '<option value="">' . esc_html__( 'Select an existing storage connection', 'vaultweave' ) . '</option>';
+		foreach ( array( 's3', 'r2', 'wasabi', 'digitalocean' ) as $origin ) {
+			echo '<option value="' . esc_attr( $origin ) . '" ' . selected( $value, $origin, false ) . '>' . esc_html( self::vwv_providers()[ $origin ]['name'] ) . '</option>';
+		}
+		echo '</select></p><p>' . esc_html__( 'Signing requires the actual distribution, trusted key and exact private origin to match this acknowledged copy. Unsupported or changed relationships use controlled delivery. Existing signed URLs can remain usable until expiry.', 'vaultweave' ) . '</p>';
 	}
 }

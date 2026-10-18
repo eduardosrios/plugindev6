@@ -656,6 +656,20 @@ final class VWV_API {
 		if ( ! in_array( $operation, array( 'list', 'search', 'hits', 'zip', 'export' ), true ) && 1 !== count( $files ) ) {
 			return self::vwv_error( 'input' );
 		}
+		$request = $input['request_id'] ?? '';
+		if ( '' !== $request && ( ! is_string( $request ) || ! preg_match( '/^[a-f0-9]{64}$/D', $request ) ) ) {
+			return self::vwv_error( 'input' );
+		}
+		foreach ( $files as $file ) {
+			$check = self::vwv_verify_principal( $principal, $operation, $file );
+			if ( is_wp_error( $check ) ) {
+				return $check;
+			}
+		}
+		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( $files ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
 		$permitted = array();
 		foreach ( $files as $file ) {
 			$check = self::vwv_verify_principal( $principal, $operation, $file );

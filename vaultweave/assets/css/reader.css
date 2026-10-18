@@ -1,0 +1,144 @@
+.vwv-reader {
+	box-sizing: border-box;
+	max-width: 1040px;
+	margin: 24px 0;
+	padding: 24px;
+	border-width: 3px 1px 1px;
+	border-style: solid;
+	border-color: #1047dc #d8e0ed #d8e0ed;
+	border-radius: 4px;
+	background: #fff;
+	color: #17243b;
+	font: 14px/1.5 "Segoe UI", Arial, sans-serif;
+}
+.vwv-reader * {
+	box-sizing: border-box;
+}
+.vwv-reader h2,
+.vwv-reader h3,
+.vwv-reader h4 {
+	font-weight: 600;
+	line-height: 1.4;
+}
+.vwv-reader h2 {
+	margin: 0 0 12px;
+	font-size: 22px;
+}
+.vwv-reader h3 {
+	margin: 24px 0 12px;
+	font-size: 18px;
+}
+.vwv-reader h4 {
+	margin: 0 0 12px;
+	font-size: 14px;
+}
+.vwv-reader p {
+	margin: 8px 0 12px;
+}
+.vwv-reader ul {
+	margin: 12px 0;
+	padding: 0;
+	list-style: none;
+}
+.vwv-reader li {
+	padding: 12px 0;
+	border-bottom: 1px solid #d8e0ed;
+	overflow-wrap: anywhere;
+}
+.vwv-reader form {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 8px;
+	margin: 8px 0;
+}
+.vwv-reader label {
+	display: block;
+	width: 100%;
+	font-weight: 600;
+}
+.vwv-reader input:not([type="hidden"]),
+.vwv-reader select {
+	min-height: 40px;
+	max-width: 100%;
+	padding: 8px 12px;
+	border: 1px solid #526176;
+	border-radius: 3px;
+	background: #fff;
+	color: #17243b;
+	font: inherit;
+}
+.vwv-reader button {
+	min-height: 40px;
+	padding: 8px 16px;
+	border: 1px solid #1047dc;
+	border-radius: 3px;
+	background: #1047dc;
+	color: #fff;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+.vwv-reader button:hover {
+	border-color: #0c339f;
+	background: #0d3ab5;
+	color: #fff;
+}
+.vwv-reader button:disabled {
+	opacity: 0.65;
+	cursor: wait;
+}
+.vwv-reader a {
+	display: inline-block;
+	padding: 4px 0;
+	background: #fff;
+	color: #1047dc;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.vwv-reader button:focus-visible,
+.vwv-reader a:focus-visible,
+.vwv-reader input:focus-visible,
+.vwv-reader select:focus-visible,
+.vwv-reader output:focus-visible {
+	outline: 2px solid #1047dc;
+	outline-offset: 3px;
+}
+.vwv-reader output:not(:empty) {
+	display: block;
+	padding: 12px;
+	border-left: 3px solid #1047dc;
+	background: #f4f7fc;
+	color: #17243b;
+}
+.vwv-reader-target {
+	margin: 12px 0;
+	padding: 12px;
+	border: 1px solid #d8e0ed;
+	border-radius: 3px;
+}
+.vwv-reader-markers strong {
+	margin-right: 8px;
+}
+.vwv-reader time {
+	display: inline-block;
+}
+.vwv-reader nav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 16px;
+	margin-top: 16px;
+}
+@media (max-width: 480px) {
+	.vwv-reader[data-vwv-reader-view] {
+		padding: 16px 12px;
+	}
+	.vwv-reader form[data-vwv-reader] {
+		align-items: stretch;
+	}
+	.vwv-reader button,
+	.vwv-reader input:not([type="hidden"]),
+	.vwv-reader select {
+		width: 100%;
+	}
+}

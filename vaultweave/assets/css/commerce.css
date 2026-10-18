@@ -1,0 +1,84 @@
+.vwv-commerce {
+    background: #fff;
+    color: #182033;
+    border: 1px solid #d6deee;
+    border-radius: 4px;
+    padding: 20px;
+    margin: 20px 0;
+    max-width: 960px;
+}
+.vwv-commerce h2,
+.vwv-commerce h3 {
+    color: #182033;
+    background: #fff;
+    line-height: 1.35;
+}
+.vwv-commerce p {
+    line-height: 1.6;
+}
+.vwv-commerce-field {
+    margin: 14px 0;
+}
+.vwv-commerce-field label {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 5px;
+}
+.vwv-commerce input[type="text"],
+.vwv-commerce input[type="password"],
+.vwv-commerce input[type="number"],
+.vwv-commerce select {
+    box-sizing: border-box;
+    border: 1px solid #69758b;
+    border-radius: 4px;
+    background: #fff;
+    color: #182033;
+    padding: 8px;
+    max-width: 100%;
+    width: 360px;
+}
+.vwv-commerce button {
+    background: #1047dc;
+    color: #fff;
+    border: 1px solid #1047dc;
+    border-radius: 4px;
+    padding: 10px 16px;
+    cursor: pointer;
+    font: inherit;
+    margin: 5px 0;
+}
+.vwv-commerce button:disabled {
+    background: #59657b;
+    color: #fff;
+    border-color: #3b465b;
+    cursor: default;
+}
+.vwv-commerce button:focus,
+.vwv-commerce input:focus,
+.vwv-commerce select:focus,
+.vwv-commerce a:focus {
+    outline: 3px solid #1047dc;
+    outline-offset: 3px;
+}
+.vwv-commerce-error {
+    color: #8e1c28;
+    background: #fff;
+    border-left: 3px solid #8e1c28;
+    padding: 10px;
+}
+.vwv-commerce-recovery {
+    border-top: 1px solid #d6deee;
+    margin-top: 12px;
+    padding-top: 12px;
+}
+.vwv-commerce-host {
+    max-width: 960px;
+    margin: 24px auto;
+    padding: 0 16px;
+    font-family: system-ui, sans-serif;
+}
+@media (max-width: 600px) {
+    .vwv-commerce button {
+        max-width: 100%;
+    }
+}

@@ -19,6 +19,71 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Policy {
 
 	/**
+	 * Prepares actual native entitlement observations outside every mutation.
+	 *
+	 * This supplies binding facts only. The consumer still executes the original
+	 * Policy, source, grant, quota and native effect checks.
+	 *
+	 * @since 1.0.0
+	 * @param array    $state Actual outside Admission snapshot.
+	 * @param array    $targets Exact server-selected file and user pairs.
+	 * @param callable $consume Synchronous outside consumer.
+	 * @return mixed Consumer result or preparation error.
+	 */
+	public static function vwv_with_entitlements( array $state, array $targets, callable $consume ): mixed {
+		if ( ! array_is_list( $targets ) ) {
+			return self::vwv_entitlement_denied();
+		}
+		$checks = array();
+		foreach ( $targets as $target ) {
+			if ( ! is_array( $target ) || array_keys( $target ) !== array( 'file', 'user' ) || ! is_int( $target['file'] ) || $target['file'] < 1 || ! is_int( $target['user'] ) || $target['user'] < 0 ) {
+				return self::vwv_entitlement_denied();
+			}
+			$record   = VWV_Store::vwv_record( $target['file'] );
+			$policies = self::vwv_policies( $state, $target['file'] );
+			$assigned = VWV_Entitlements::vwv_assignments( $state, $target['file'] );
+			foreach ( array( $record, $policies, $assigned ) as $value ) {
+				if ( $value instanceof WP_Error ) {
+					return $value;
+				}
+			}
+			$rules = array();
+			foreach ( $policies as $policy ) {
+				$rules = array_merge( $rules, $policy['entitlements'] );
+			}
+			foreach ( $assigned as $assignment ) {
+				$rules[] = array(
+					'adapter' => $assignment['adapter'],
+					'rule'    => $state['entitlements']['files'][ $target['file'] ][ $assignment['adapter'] ],
+				);
+			}
+			foreach ( $rules as $rule ) {
+				$checks[] = array(
+					'adapter' => $rule['adapter'],
+					'user'    => $target['user'],
+					'file'    => $target['file'],
+					'rule'    => $rule['rule'],
+					'record'  => $record,
+				);
+			}
+		}
+		return VWV_Entitlements::vwv_with_observation( $state, $checks, $consume );
+	}
+
+	/**
+	 * Constructs an entitlement denial without invoking translation or hooks.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Fixed candidate failure for outside presentation.
+	 */
+	private static function vwv_entitlement_denied(): WP_Error {
+		$error         = new WP_Error();
+		$error->errors = array( 'vwv_policy_entitlement' => array( '' ) );
+		return $error;
+	}
+
+
+	/**
 	 * Request-local secret, never persisted, returned or logged.
 	 *
 	 * @since 1.0.0
@@ -215,9 +280,14 @@ final class VWV_Policy {
 		if ( $passwords_to_add && ( array_key_exists( 'passwords', $patch ) || is_wp_error( self::vwv_validate( array( 'passwords' => $passwords_to_add ) ) ) ) ) {
 			return self::vwv_invalid( 'passwords' );
 		}
-		$key    = 'file' === $scope ? $id : ( 'global' === $scope ? 'global' : $scope . ':' . $id );
-		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $key, $patch, $passwords_to_add ) {
+		$key              = 'file' === $scope ? $id : ( 'global' === $scope ? 'global' : $scope . ':' . $id );
+		$notice_operation = wp_generate_uuid4();
+		$result           = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $key, $patch, $passwords_to_add, $scope, $id, $notice_operation, $actor ) {
+				$record = 'file' === $scope ? VWV_Store::vwv_record( $id ) : null;
+				if ( get_current_user_id() !== $actor || ( ! user_can( $actor, 'manage_vwv' ) && ( 'file' !== $scope || is_wp_error( $record ) || $record['owner'] !== $actor || ! user_can( $actor, 'manage_own_vwv' ) ) ) ) {
+					return self::vwv_deny( 'policy_authority' );
+				}
 				if ( ! isset( $state['policies'] ) || ! is_array( $state['policies'] ) ) {
 					return self::vwv_deny( 'policy_state' );
 				}
@@ -240,6 +310,25 @@ final class VWV_Policy {
 					return $next;
 				}
 				$state['policies'][ $key ] = $next;
+				if ( 'selected' === $next['audience'] && class_exists( 'VWV_Workflows' ) ) {
+					$users = array_values( array_diff( $next['users'], 'selected' === $current['audience'] ? $current['users'] : array() ) );
+					$roles = array_values( array_diff( $next['roles'], 'selected' === $current['audience'] ? $current['roles'] : array() ) );
+					if ( $users || $roles ) {
+						return VWV_Workflows::vwv_notice_candidate(
+							$state,
+							array(
+								'kind'      => 'assignment',
+								'file'      => 'file' === $scope ? $id : 0,
+								'scope'     => $scope,
+								'target'    => $id,
+								'operation' => $notice_operation,
+								'grant'     => 0,
+								'users'     => $users,
+								'roles'     => $roles,
+							)
+						);
+					}
+				}
 				return $state;
 			}
 		);
@@ -376,7 +465,7 @@ final class VWV_Policy {
 	 */
 	public static function vwv_check( $id, $user_id, array $context = array() ) {
 		$state = VWV_Admission::vwv_read();
-		return is_wp_error( $state ) ? $state : self::vwv_check_state( $state, $id, $user_id, $context );
+		return is_wp_error( $state ) ? $state : self::vwv_evaluate( $state, $id, $user_id, $context, false );
 	}
 
 	/**
@@ -390,7 +479,7 @@ final class VWV_Policy {
 	 * @return true|WP_Error Strict permission without any counter mutation.
 	 */
 	public static function vwv_check_state( array $state, $id, $user_id, array $context = array() ) {
-		return self::vwv_evaluate( $state, $id, $user_id, $context, false );
+		return self::vwv_evaluate( $state, $id, $user_id, $context, false, false, true );
 	}
 
 	/**
@@ -702,6 +791,31 @@ final class VWV_Policy {
 				}
 			}
 		}
+		$purchases = self::vwv_purchase_limits( $state, $id, $user_id );
+		if ( $purchases instanceof WP_Error ) {
+			return $purchases;
+		}
+		foreach ( $purchases as $purchase ) {
+			if ( ! is_array( $purchase ) || count( $purchase ) !== 5 || array_diff( array_keys( $purchase ), array( 'key', 'count', 'bytes', 'period', 'concurrent' ) ) || ! is_string( $purchase['key'] ?? null ) || 1 !== preg_match( '/^[a-z0-9:_-]{1,160}$/D', $purchase['key'] ) ) {
+				return self::vwv_purchase_error();
+			}
+			foreach ( array( 'count', 'bytes', 'period', 'concurrent' ) as $field ) {
+				if ( ! is_int( $purchase[ $field ] ?? null ) || $purchase[ $field ] < 0 ) {
+					return self::vwv_purchase_error();
+				}
+			}
+			$key = $purchase['key'];
+			if ( isset( $limits[ $key ] ) ) {
+				if ( $limits[ $key ]['period'] !== $purchase['period'] ) {
+					return self::vwv_purchase_error();
+				}
+				foreach ( array( 'count', 'bytes', 'concurrent' ) as $field ) {
+					$limits[ $key ][ $field ] = self::vwv_minimum( $limits[ $key ][ $field ], $purchase[ $field ] );
+				}
+			} else {
+				$limits[ $key ] = $purchase;
+			}
+		}
 		return array_values( $limits );
 	}
 
@@ -734,10 +848,15 @@ final class VWV_Policy {
 	 * @param int   $user_id Actual viewer.
 	 * @param array $context Sealed proofs, or empty for none.
 	 * @param bool  $metadata Whether only metadata discovery is requested.
+	 * @param bool  $checkout Private checkout-only purpose; default false.
+	 * @param bool  $entitlement_candidate Whether native observations must already be held.
 	 * @return true|WP_Error Strict permission or the first denied requirement.
 	 */
-	private static function vwv_evaluate( array $state, $id, $user_id, array $context, $metadata ) {
-		$record   = VWV_Store::vwv_record( $id );
+	private static function vwv_evaluate( array $state, $id, $user_id, array $context, $metadata, $checkout = false, $entitlement_candidate = false ) {
+		$record = VWV_Store::vwv_record( $id );
+		if ( is_wp_error( $record ) || 'protected' !== ( $record['status'] ?? '' ) ) {
+			return self::vwv_deny( 'lifecycle' );
+		}
 		$policies = self::vwv_policies( $state, $id );
 		$claims   = self::vwv_open( $id, $user_id, $context );
 		foreach ( array( $record, $policies, $claims ) as $value ) {
@@ -750,11 +869,15 @@ final class VWV_Policy {
 			if ( ! self::vwv_grant_valid( $grant, $id, $user_id ) || ! hash_equals( $claims['grant_fingerprint'], self::vwv_fingerprint( $grant ) ) ) {
 				return self::vwv_deny( 'grant' );
 			}
+			if ( array_key_exists( 'paypal', $grant ) && ( ! is_callable( array( 'VWV_PayPal', 'vwv_payment_evidence' ) ) || VWV_PayPal::vwv_payment_evidence( $state, (int) $claims['grant_id'] ) instanceof WP_Error ) ) {
+				return self::vwv_deny( 'grant_payment' );
+			}
 			if ( '' !== $grant['password_id'] && ( ( $claims['passwords'][ 'file:' . $id ]['id'] ?? '' ) !== $grant['password_id'] || ! isset( $policies[ 'file:' . $id ]['passwords'][ $grant['password_id'] ] ) ) ) {
 				return self::vwv_deny( 'grant_password' );
 			}
 		}
-		$now = time();
+		$observe = $entitlement_candidate || ( class_exists( 'VWV_Entitlements', false ) && VWV_Entitlements::vwv_observation_active() );
+		$now     = time();
 		foreach ( $policies as $scope => $policy ) {
 			if ( ( 0 < $policy['starts'] && $now < $policy['starts'] ) || ( 0 < $policy['expires'] && $now >= $policy['expires'] ) ) {
 				return self::vwv_deny( 'window' );
@@ -762,7 +885,7 @@ final class VWV_Policy {
 			if ( $metadata && 'hidden' === $policy['visibility'] ) {
 				return self::vwv_deny( 'visibility' );
 			}
-			$public_metadata = $metadata && 'public' === $policy['visibility'];
+			$public_metadata = $metadata && ! $checkout && 'public' === $policy['visibility'];
 			if ( ! $public_metadata && ( ( $policy['login_required'] && 0 === $user_id ) || ! self::vwv_audience( $policy, $record['owner'], $user_id, $claims, 'file:' . $id === $scope ) ) ) {
 				return self::vwv_deny( 'audience' );
 			}
@@ -771,8 +894,8 @@ final class VWV_Policy {
 			}
 			if ( $metadata ) {
 				foreach ( $policy['entitlements'] as $rule ) {
-					if ( ! is_callable( array( 'VWV_Integrations', 'vwv_entitled' ) ) || true !== VWV_Integrations::vwv_entitled( $rule['adapter'], $user_id, $id, $rule['rule'] ) ) {
-						return self::vwv_deny( 'entitlement' );
+					if ( $observe ? ( ! class_exists( 'VWV_Integrations', false ) || ! VWV_Integrations::vwv_observed( $state, $rule['adapter'], $user_id, $id, $rule['rule'], $record ) ) : ( ! is_callable( array( 'VWV_Integrations', 'vwv_entitled' ) ) || true !== VWV_Integrations::vwv_entitled( $rule['adapter'], $user_id, $id, $rule['rule'] ) ) ) {
+						return $observe ? self::vwv_entitlement_denied() : self::vwv_deny( 'entitlement' );
 					}
 				}
 				continue;
@@ -799,15 +922,17 @@ final class VWV_Policy {
 				}
 			}
 			foreach ( $policy['entitlements'] as $rule ) {
-				if ( ! is_callable( array( 'VWV_Integrations', 'vwv_entitled' ) ) || true !== VWV_Integrations::vwv_entitled( $rule['adapter'], $user_id, $id, $rule['rule'] ) ) {
-					return self::vwv_deny( 'entitlement' );
+				if ( $observe ? ( ! class_exists( 'VWV_Integrations', false ) || ! VWV_Integrations::vwv_observed( $state, $rule['adapter'], $user_id, $id, $rule['rule'], $record ) ) : ( ! is_callable( array( 'VWV_Integrations', 'vwv_entitled' ) ) || true !== VWV_Integrations::vwv_entitled( $rule['adapter'], $user_id, $id, $rule['rule'] ) ) ) {
+					return $observe ? self::vwv_entitlement_denied() : self::vwv_deny( 'entitlement' );
 				}
 			}
 		}
-		if ( is_callable( array( 'VWV_Integrations', 'vwv_check_assignments' ) ) ) {
-			return VWV_Integrations::vwv_check_assignments( $state, $id, $user_id );
+		$assigned = $observe ? ( class_exists( 'VWV_Integrations', false ) ? VWV_Integrations::vwv_observed_assignments( $state, $id, $user_id, $record ) : ! array_key_exists( 'entitlements', $state ) ) : ( is_callable( array( 'VWV_Integrations', 'vwv_check_assignments' ) ) ? VWV_Integrations::vwv_check_assignments( $state, $id, $user_id ) : ! array_key_exists( 'entitlements', $state ) );
+		if ( true !== $assigned ) {
+			return $observe ? self::vwv_entitlement_denied() : ( $assigned instanceof WP_Error ? $assigned : self::vwv_deny( 'entitlement' ) );
 		}
-		return array_key_exists( 'entitlements', $state ) ? self::vwv_deny( 'entitlement' ) : true;
+		$purchases = self::vwv_purchase_limits( $state, $id, $user_id, $checkout );
+		return $purchases instanceof WP_Error ? $purchases : true;
 	}
 
 	/**
@@ -1291,5 +1416,689 @@ final class VWV_Policy {
 	 */
 	private static function vwv_deny( $reason ) {
 		return new WP_Error( 'vwv_policy_' . $reason, __( 'Access to this file is not permitted.', 'vaultweave' ) );
+	}
+	/**
+	 * Installs only a newly imported file's policy under genuine native authority.
+	 *
+	 * This does not grant inherited-policy management or replace the native user.
+	 * Existing policies cannot be overwritten by a replayed import request.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id Exact initial private pending native file.
+	 * @param object $proof Opaque request-local Source Runtime import proof.
+	 * @return array|WP_Error Actual normalized saved file policy.
+	 */
+	public static function vwv_import_policy( $id, object $proof ) {
+		$request = VWV_Source_Runtime::vwv_verify_import( $proof );
+		$record  = VWV_Store::vwv_record( $id );
+		if ( is_wp_error( $request ) || ! is_int( $id ) || $id < 1 || ! is_array( $record ) || 'private' !== get_post_status( $id ) || 'pending' !== ( $record['status'] ?? null ) || ( $record['owner'] ?? null ) !== $request['row']['owner'] || ( $record['integration']['import']['operation'] ?? null ) !== $request['operation'] || false !== ( $record['integration']['import']['complete'] ?? null ) || ! empty( $request['context']['target'] ) ) {
+			return self::vwv_deny( 'import_authority' );
+		}
+		$policy = self::vwv_validate( $request['row']['policy']['file'] );
+		if ( is_wp_error( $policy ) || $policy !== $request['row']['policy']['file'] ) {
+			return self::vwv_invalid( 'import_policy' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $id, $proof, $record, $policy ) {
+				if ( is_wp_error( VWV_Source_Runtime::vwv_import_authority( $proof, $state, $id ) ) || VWV_Store::vwv_record( $id ) !== $record || ! is_array( $state['policies'] ?? null ) || array_key_exists( $id, $state['policies'] ) ) {
+					return self::vwv_deny( 'import_changed' );
+				}
+				$state['policies'][ $id ] = $policy;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : $result['policies'][ $id ];
+	}
+
+	/**
+	 * Returns inherited password scope names for currently visible metadata.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Exact protected file ID.
+	 * @return array|WP_Error Scope names only, or unavailable current metadata.
+	 */
+	public static function vwv_password_scopes( $file ) {
+		if ( ! is_int( $file ) || $file < 1 || true !== self::vwv_visible( $file, get_current_user_id() ) ) {
+			return self::vwv_deny( 'visibility' );
+		}
+		$state    = VWV_Admission::vwv_read();
+		$policies = is_wp_error( $state ) ? $state : self::vwv_policies( $state, $file );
+		if ( is_wp_error( $policies ) ) {
+			return $policies;
+		}
+		$scopes = array();
+		foreach ( $policies as $scope => $policy ) {
+			if ( array() !== $policy['passwords'] ) {
+				$scopes[] = $scope;
+			}
+		}
+		return count( $scopes ) > 16 ? self::vwv_deny( 'password_scopes' ) : $scopes;
+	}
+	/**
+	 * Resolves eligibility for an explicitly weaker transferable provider URL.
+	 *
+	 * This checks permission at issuance only. A returned fingerprint is not a
+	 * grant, continuing authorization, byte reservation or remote-object proof.
+	 * The trusted caller must supply fresh Admission state and recheck it after
+	 * transport. Native identity/audience changes cannot revoke an issued URL.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact current authoritative Admission snapshot.
+	 * @param int   $file Protected native file ID.
+	 * @param int   $user Actual current native user, or zero for a public request.
+	 * @param array $sealed_context Existing sealed server context, or no proofs.
+	 * @param int   $ttl Requested positive lifetime, clamped to 300 seconds.
+	 * @return array|WP_Error Expiry/fingerprint only, or controlled-only denial.
+	 */
+	public static function vwv_signed_delivery( array $state, int $file, int $user, array $sealed_context, int $ttl = 300 ): array|WP_Error {
+		if ( $file < 1 || $user < 0 || get_current_user_id() !== $user || $ttl < 1 ) {
+			return self::vwv_deny( 'signed_context' );
+		}
+		$gate_present   = array_key_exists( 'gate_configuration', $state );
+		$gate_namespace = $gate_present ? $state['gate_configuration'] : null;
+		$gate_selection = 'none';
+		if ( is_callable( array( 'VWV_Gate_Configuration', 'vwv_selection' ) ) ) {
+			$gate_selection = VWV_Gate_Configuration::vwv_selection( $state, $file );
+		} elseif ( $gate_present ) {
+			return self::vwv_deny( 'signed_dependency' );
+		}
+		if ( 'none' !== $gate_selection ) {
+			return self::vwv_deny( 'signed_controlled' );
+		}
+		$allowed = self::vwv_evaluate( $state, $file, $user, $sealed_context, false );
+		if ( true !== $allowed ) {
+			return is_wp_error( $allowed ) ? $allowed : self::vwv_deny( 'signed_permission' );
+		}
+		$purchases = self::vwv_purchase_requirements( $state, $file );
+		if ( $purchases instanceof WP_Error || $purchases['commerce'] || $purchases['paypal'] ) {
+			return self::vwv_purchase_error();
+		}
+		$claims   = self::vwv_open( $file, $user, $sealed_context );
+		$policies = self::vwv_policies( $state, $file );
+		$record   = VWV_Store::vwv_record( $file );
+		foreach ( array( $claims, $policies, $record ) as $value ) {
+			if ( is_wp_error( $value ) ) {
+				return $value;
+			}
+		}
+		$known_claims = array( 'grant_id', 'bearer', 'password_id', 'passwords', 'terms', 'factor', 'form', 'file', 'user', 'roles', 'groups', 'email', 'ip', 'referrer', 'grant_fingerprint' );
+		if ( count( $known_claims ) !== count( $claims ) || array_diff( array_keys( $claims ), $known_claims ) ) {
+			return self::vwv_deny( 'signed_controlled' );
+		}
+		if ( '' !== $claims['grant_id'] || true === $claims['bearer'] || '' !== $claims['password_id'] || array() !== $claims['passwords'] || array() !== $claims['terms'] || array() !== $claims['factor'] || array() !== $claims['form'] ) {
+			return self::vwv_deny( 'signed_controlled' );
+		}
+		$fresh = self::vwv_open( $file, $user, array() );
+		if ( is_wp_error( $fresh ) || $fresh !== $claims ) {
+			return self::vwv_deny( 'signed_identity' );
+		}
+		if ( ! is_callable( array( 'VWV_Entitlements', 'vwv_assignments' ) ) || ! is_callable( array( 'VWV_File_Services', 'vwv_settings' ) ) ) {
+			return self::vwv_deny( 'signed_dependency' );
+		}
+		$assignments = VWV_Entitlements::vwv_assignments( $state, $file );
+		$settings    = VWV_File_Services::vwv_settings( $file );
+		if ( is_wp_error( $assignments ) || is_wp_error( $settings ) ) {
+			return is_wp_error( $assignments ) ? $assignments : $settings;
+		}
+		if ( array() !== $assignments || ! self::vwv_signed_settings( $settings ) ) {
+			return self::vwv_deny( 'signed_controlled' );
+		}
+		$now     = time();
+		$expires = $now + min( 300, $ttl );
+		foreach ( $policies as $policy ) {
+			if ( ! self::vwv_signed_policy( $policy ) ) {
+				return self::vwv_deny( 'signed_controlled' );
+			}
+			if ( 0 < $policy['expires'] ) {
+				$expires = min( $expires, $policy['expires'] );
+			}
+		}
+		if ( $expires <= time() || get_current_user_id() !== $user ) {
+			return self::vwv_deny( 'signed_window' );
+		}
+		$fingerprint = self::vwv_fingerprint(
+			array(
+				'kind'        => 'provider_signed_issuance_v1',
+				'file'        => $file,
+				'user'        => $user,
+				'policies'    => $policies,
+				'claims'      => $claims,
+				'record'      => $record,
+				'settings'    => $settings,
+				'assignments' => $assignments,
+				'gate'        => array(
+					'present'   => $gate_present,
+					'namespace' => $gate_namespace,
+					'selection' => $gate_selection,
+				),
+			)
+		);
+		if ( '' === $fingerprint ) {
+			return self::vwv_deny( 'signed_fingerprint' );
+		}
+		return array(
+			'expires_at'  => $expires,
+			'fingerprint' => $fingerprint,
+		);
+	}
+
+	/**
+	 * Keeps continuing and unrecognized future requirements on controlled delivery.
+	 *
+	 * @since 1.0.0
+	 * @param array $policy One normalized effective inherited policy layer.
+	 * @return bool Whether the known layer needs only issuance-time authorization.
+	 */
+	private static function vwv_signed_policy( array $policy ): bool {
+		$known = array( 'schema', 'audience', 'login_required', 'allow_bearer', 'users', 'roles', 'groups', 'verified_domains', 'ip_allow', 'ip_deny', 'starts', 'expires', 'referrers', 'allow_empty_referrer', 'passwords', 'password_attempts', 'password_lock_seconds', 'terms', 'factor', 'form', 'entitlements', 'visibility', 'quotas', 'delivery_rate' );
+		if ( count( $known ) !== count( $policy ) || array_diff( array_keys( $policy ), $known ) || 0 !== $policy['delivery_rate'] || '' !== $policy['terms'] || '' !== $policy['factor'] || '' !== $policy['form'] ) {
+			return false;
+		}
+		foreach ( array( 'passwords', 'ip_allow', 'ip_deny', 'referrers', 'entitlements' ) as $field ) {
+			if ( array() !== $policy[ $field ] ) {
+				return false;
+			}
+		}
+		foreach ( $policy['quotas'] as $quota ) {
+			if ( 0 !== $quota['count'] || 0 !== $quota['bytes'] || 0 !== $quota['concurrent'] ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Requires the actual known unchanged-byte download presentation settings.
+	 *
+	 * At-rest encryption alone does not classify an acknowledged plaintext mirror.
+	 * Exact remote/native member identity is checked independently by its Host.
+	 *
+	 * @since 1.0.0
+	 * @param array $settings Current validated File Services per-file settings.
+	 * @return bool Whether no view, preview, stamp or watermark is configured.
+	 */
+	private static function vwv_signed_settings( array $settings ): bool {
+		$known = array( 'revision', 'view_only', 'preview_seconds', 'stamp', 'image', 'watermark', 'image_sha256' );
+		return count( $known ) === count( $settings ) && ! array_diff( array_keys( $settings ), $known ) && false === $settings['view_only'] && 0 === $settings['preview_seconds'] && false === $settings['stamp'] && 0 === $settings['image'] && '' === $settings['watermark'] && '' === $settings['image_sha256'];
+	}
+	/**
+	 * Checks metadata against the exact supplied admission candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission candidate.
+	 * @param int   $file Protected file ID.
+	 * @param int   $user Actual server subject.
+	 * @return bool Whether current metadata is visible.
+	 */
+	public static function vwv_visible_state( array $state, int $file, int $user ): bool {
+		return true === self::vwv_evaluate( $state, $file, $user, array(), true );
+	}
+
+	/**
+	 * Checks a current offer without granting file or byte authority.
+	 *
+	 * Only this server entry can omit the unpaid PayPal prerequisite. Native
+	 * purchase facts remain required through purpose-separated preparation.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission candidate.
+	 * @param int   $file Protected file ID.
+	 * @param int   $user Actual current signed-in buyer.
+	 * @param array $sealed_context Existing sealed policy context; default empty.
+	 * @return true|WP_Error Current checkout eligibility or denial.
+	 */
+	public static function vwv_checkout_state( array $state, int $file, int $user, array $sealed_context = array() ) {
+		if ( $file < 1 || $user < 1 ) {
+			return self::vwv_purchase_error();
+		}
+		return self::vwv_evaluate( $state, $file, $user, $sealed_context, true, true );
+	}
+
+	/**
+	 * Reads exact purchase requirements without preparation or native effects.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission candidate.
+	 * @param int   $file Protected file ID.
+	 * @return array|WP_Error Validated assignments or unavailable dependency.
+	 */
+	private static function vwv_purchase_requirements( array $state, int $file ) {
+		if ( is_callable( array( 'VWV_Commerce_Runtime', 'vwv_requirements' ) ) ) {
+			return VWV_Commerce_Runtime::vwv_requirements( $state, $file );
+		}
+		if ( array_key_exists( 'commerce', $state ) || array_key_exists( 'paypal', $state ) ) {
+			return self::vwv_purchase_error();
+		}
+		return array(
+			'commerce' => array(),
+			'paypal'   => array(),
+		);
+	}
+
+	/**
+	 * Consumes only genuinely prepared current-candidate purchase evidence.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission candidate.
+	 * @param int   $file Protected file ID.
+	 * @param int   $user Actual current buyer.
+	 * @param bool  $checkout Private checkout-only purpose; default false.
+	 * @return array|WP_Error Existing shared quota descriptors or denial.
+	 */
+	private static function vwv_purchase_limits( array $state, int $file, int $user, bool $checkout = false ) {
+		$requirements = self::vwv_purchase_requirements( $state, $file );
+		if ( $requirements instanceof WP_Error ) {
+			return $requirements;
+		}
+		if ( $checkout ) {
+			if ( empty( $requirements['paypal'] ) || ! is_callable( array( 'VWV_Commerce_Runtime', 'vwv_checkout_candidate' ) ) ) {
+				return self::vwv_purchase_error();
+			}
+			$allowed = VWV_Commerce_Runtime::vwv_checkout_candidate( $state, $file, $user );
+			return true === $allowed ? array() : ( $allowed instanceof WP_Error ? $allowed : self::vwv_purchase_error() );
+		}
+		if ( ! $requirements['commerce'] && ! $requirements['paypal'] ) {
+			return array();
+		}
+		if ( ! is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepared_context' ) ) || ! is_callable( array( 'VWV_Commerce_Runtime', 'vwv_limits_candidate' ) ) ) {
+			return self::vwv_purchase_error();
+		}
+		$prepared = VWV_Commerce_Runtime::vwv_prepared_context( $file );
+		return $prepared instanceof WP_Error ? $prepared : VWV_Commerce_Runtime::vwv_limits_candidate( $state, $file, $user, $prepared );
+	}
+
+	/**
+	 * Creates a callback-free denial inside a retryable candidate evaluation.
+	 *
+	 * Callers present their existing localized access-denied feedback. No
+	 * translation or native error observer runs while constructing this value.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Genuine typed denial without callback effects.
+	 */
+	private static function vwv_purchase_error(): WP_Error {
+		$error         = new WP_Error();
+		$error->errors = array( 'vwv_policy_purchase' => array( '' ) );
+		return $error;
+	}
+
+	/**
+	 * Genuine request-local bot binding observations, never a permission cache.
+	 *
+	 * @var array<int,array>
+	 */
+	private static array $vwv_bot_scopes = array();
+
+	/**
+	 * Creates a fixed hook-free binding error.
+	 *
+	 * @since 1.0.0
+	 * @param string $reason Nonsecret fixed reason.
+	 * @return WP_Error Safe binding denial.
+	 */
+	private static function vwv_bot_error( string $reason ): WP_Error {
+		$error                                       = new WP_Error();
+		$error->errors[ 'vwv_bot_scope_' . $reason ] = array( '' );
+		return $error;
+	}
+
+	/**
+	 * Checks immutable native scalar trees without changing Admission limits.
+	 *
+	 * @since 1.0.0
+	 * @param array $value Relevant native projection.
+	 * @return bool Whether hashing cannot traverse mutable aliases or objects.
+	 */
+	private static function vwv_bot_tree( array $value ): bool {
+		$stack = array( $value );
+		while ( $stack ) {
+			$row = array_pop( $stack );
+			foreach ( array_keys( $row ) as $key ) {
+				if ( null !== ReflectionReference::fromArrayElement( $row, $key ) ) {
+					return false;
+				}
+				$item = $row[ $key ];
+				if ( is_array( $item ) ) {
+					$stack[] = $item;
+				} elseif ( ! is_null( $item ) && ! is_bool( $item ) && ! is_int( $item ) && ! is_string( $item ) && ! ( is_float( $item ) && is_finite( $item ) ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Pins only existing relevant authority namespaces, without reading storage.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Supplied actual Admission state.
+	 * @return array|WP_Error Exact presence/value observations.
+	 */
+	private static function vwv_bot_pins( array $state ): array|WP_Error {
+		$values = array();
+		foreach ( array( 'policies', 'grants', 'workflows', 'entitlements', 'commerce', 'paypal', 'payment_credentials', 'gate_configuration', 'uploads' ) as $key ) {
+			$present = array_key_exists( $key, $state );
+			if ( $present && null !== ReflectionReference::fromArrayElement( $state, $key ) ) {
+				return self::vwv_bot_error( 'state' );
+			}
+			$values[ $key ] = array( $present, $present ? $state[ $key ] : null );
+		}
+		return self::vwv_bot_tree( $values ) ? $values : self::vwv_bot_error( 'state' );
+	}
+
+	/**
+	 * Observes exact native cookies without invoking native identity callbacks.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Optional existing per-file guest continuity cookie.
+	 * @return array|WP_Error Current raw private observations.
+	 */
+	private static function vwv_bot_cookies( int $file ): array|WP_Error {
+		$cookies = $_COOKIE;
+		if ( ! is_array( $cookies ) ) {
+			return self::vwv_bot_error( 'cookie' );
+		}
+		$keys = defined( 'LOGGED_IN_COOKIE' ) ? array( LOGGED_IN_COOKIE ) : array();
+		if ( $file > 0 ) {
+			$keys[] = 'vwv_package_' . $file;
+		}
+		$result = array();
+		foreach ( $keys as $key ) {
+			$present = array_key_exists( $key, $cookies );
+			$value   = $present ? $cookies[ $key ] : null;
+			if ( $present && ( null !== ReflectionReference::fromArrayElement( $cookies, $key ) || ! is_string( $value ) || 8192 < strlen( $value ) ) ) {
+				return self::vwv_bot_error( 'cookie' );
+			}
+			$result[ $key ] = array( $present, $value );
+		}
+		return $result;
+	}
+
+	/**
+	 * Captures actual request identity before any original native validation.
+	 *
+	 * This is outside-only preparation, not a permission or session issuer.
+	 *
+	 * @since 1.0.0
+	 * @return array Exact request identity, including raw private native observations.
+	 */
+	private static function vwv_bot_native(): array {
+		$user = wp_get_current_user();
+		return array(
+			'user'        => $user,
+			'actor'       => get_current_user_id(),
+			'session'     => wp_get_session_token(),
+			'data_object' => $user instanceof WP_User && is_object( $user->data ) ? $user->data : null,
+			'data'        => $user instanceof WP_User && is_object( $user->data ) ? get_object_vars( $user->data ) : null,
+			'roles'       => $user instanceof WP_User ? $user->roles : null,
+			'cookies'     => self::vwv_bot_cookies( 0 ),
+		);
+	}
+
+	/**
+	 * Retains an actual outside observation under an unforgeable object.
+	 *
+	 * @since 1.0.0
+	 * @param array  $opening Exact native identity captured before original validation.
+	 * @param array  $state Actual outside native state.
+	 * @param string $surface Native surface.
+	 * @param array  $source Current verified source projection, never a path DTO.
+	 * @param array  $selection Exact server-validated operation selection.
+	 * @param array  $files Unique current file IDs.
+	 * @param int    $file Primary file or genuine non-file zero.
+	 * @param string $guest Verified native continuity, never account authority.
+	 * @param int    $deadline Existing native deadline or zero.
+	 * @return object|WP_Error Genuine bounded request-local scope.
+	 */
+	private static function vwv_bot_keep( array $opening, array $state, string $surface, array $source, array $selection, array $files, int $file, string $guest = '', int $deadline = 0 ): object {
+		$user    = wp_get_current_user();
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		$cookies = self::vwv_bot_cookies( $file );
+		$pins    = self::vwv_bot_pins( $state );
+		if ( self::vwv_bot_native() !== $opening || 16 <= count( self::$vwv_bot_scopes ) || ! $user instanceof WP_User || ! is_object( $user->data ) || ! is_array( $user->roles ) || ( $GLOBALS['current_user'] ?? null ) !== $user || $user->ID !== $actor || ! is_string( $session ) || ( $actor > 0 ? '' === $session || '' !== $guest : 32 > strlen( $guest ) || 512 < strlen( $guest ) ) || $cookies instanceof WP_Error || $pins instanceof WP_Error || ! self::vwv_bot_tree( array( $source, $selection, $user->roles, get_object_vars( $user->data ) ) ) ) {
+			return self::vwv_bot_error( 'native' );
+		}
+		$expires = $deadline > 0 ? min( time() + 60, $deadline ) : time() + 60;
+		if ( $expires <= time() ) {
+			return self::vwv_bot_error( 'expired' );
+		}
+		$subject = hash_hmac( 'sha256', maybe_serialize( array( $actor, $session, $guest, $surface, $file ) ), wp_salt( 'nonce' ) );
+		$object  = new stdClass();
+		self::$vwv_bot_scopes[ spl_object_id( $object ) ] = array(
+			'object'      => $object,
+			'user'        => $user,
+			'actor'       => $actor,
+			'data_object' => $user->data,
+			'data'        => get_object_vars( $user->data ),
+			'roles'       => $user->roles,
+			'cookies'     => $cookies,
+			'pins'        => $pins,
+			'expires'     => $expires,
+			'dto'         => array(
+				'surface' => $surface,
+				'action'  => 'upload' === $surface ? 'intake' : $surface,
+				'subject' => $subject,
+				'binding' => array(
+					'scope'     => hash( 'sha256', maybe_serialize( array( $surface, $subject, $file, $files ) ) ),
+					'source'    => hash( 'sha256', maybe_serialize( $source ) ),
+					'selection' => hash( 'sha256', maybe_serialize( array( $selection, $pins['gate_configuration'] ) ) ),
+				),
+				'guest'   => $guest,
+				'files'   => $files,
+				'file'    => $file,
+			),
+		);
+		return $object;
+	}
+
+	/**
+	 * Validates native binding only; the consumer retains all permission checks.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Supplied current Admission candidate.
+	 * @param object $native_scope Exact issuer-owned request-local object.
+	 * @return array|WP_Error Internal pathless binding or safe denial.
+	 */
+	public static function vwv_bot_candidate( array $state, object $native_scope ): array|WP_Error {
+		$row = self::$vwv_bot_scopes[ spl_object_id( $native_scope ) ] ?? null;
+		if ( ! is_array( $row ) || $row['object'] !== $native_scope || time() >= $row['expires'] || ( $GLOBALS['current_user'] ?? null ) !== $row['user'] || $row['user']->ID !== $row['actor'] || $row['user']->data !== $row['data_object'] || ! is_object( $row['user']->data ) || get_object_vars( $row['user']->data ) !== $row['data'] || $row['user']->roles !== $row['roles'] || self::vwv_bot_cookies( $row['dto']['file'] ) !== $row['cookies'] || self::vwv_bot_pins( $state ) !== $row['pins'] ) {
+			return self::vwv_bot_error( 'changed' );
+		}
+		if ( isset( $row['package'] ) && ( ! class_exists( 'VWV_Package_Host', false ) || ! is_callable( array( 'VWV_Package_Host', 'vwv_bot_candidate' ) ) || VWV_Package_Host::vwv_bot_candidate( $state, $row['package']['object'] ) !== $row['package']['binding'] ) ) {
+			return self::vwv_bot_error( 'changed' );
+		}
+		return $row['dto'];
+	}
+
+	/**
+	 * Releases only the exact issuer-owned request-local scope.
+	 *
+	 * @since 1.0.0
+	 * @param object $native_scope Previously prepared genuine object.
+	 */
+	public static function vwv_bot_forget( object $native_scope ): void {
+		$id = spl_object_id( $native_scope );
+		if ( isset( self::$vwv_bot_scopes[ $id ] ) && self::$vwv_bot_scopes[ $id ]['object'] === $native_scope ) {
+			unset( self::$vwv_bot_scopes[ $id ] );
+		}
+	}
+
+	/**
+	 * Prepares a real native download binding without granting byte authority.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Current protected file.
+	 * @param string $version Native immutable version or default empty.
+	 * @param string $member Native immutable member or default empty.
+	 * @param array  $sealed Actual existing sealed Policy context.
+	 * @param array  $selection Exact server-native kind, entries and access map.
+	 * @return object|WP_Error Genuine native binding or missing prerequisite.
+	 */
+	public static function vwv_bot_scope( int $file, string $version, string $member, array $sealed, array $selection ): object {
+		$opening = self::vwv_bot_native();
+		if ( $file < 1 || ! self::vwv_bot_tree( $selection ) || array_keys( $selection ) !== array( 'kind', 'entries', 'access' ) || ! in_array( $selection['kind'], array( 'file', 'package' ), true ) || ! is_array( $selection['entries'] ) || ! array_is_list( $selection['entries'] ) || count( $selection['entries'] ) > 100 || ! is_array( $selection['access'] ) ) {
+			return self::vwv_bot_error( 'selection' );
+		}
+		$state  = VWV_Admission::vwv_read();
+		$actor  = get_current_user_id();
+		$claims = self::vwv_open( $file, $actor, $sealed );
+		$record = VWV_Store::vwv_record( $file );
+		if ( $state instanceof WP_Error || $claims instanceof WP_Error || $record instanceof WP_Error || true !== self::vwv_check_state( $state, $file, $actor, $sealed ) ) {
+			return self::vwv_bot_error( 'permission' );
+		}
+		if ( 'package' === $selection['kind'] ) {
+			return '' === $version && '' === $member ? self::vwv_bot_package( $opening, $state, $file, $actor, $sealed, $selection, $record ) : self::vwv_bot_error( 'selection' );
+		}
+		if ( $selection['entries'] || ! is_callable( array( 'VWV_File_Runtime', 'vwv_identity' ) ) || ! is_callable( array( 'VWV_File_Services', 'vwv_settings' ) ) ) {
+			return self::vwv_bot_error( 'source_unavailable' );
+		}
+		$guest    = '';
+		$deadline = 0;
+		if ( '' !== $claims['grant_id'] ) {
+			$access = $selection['access'][ $file ] ?? null;
+			if ( count( $selection['access'] ) !== 1 || ! is_array( $access ) || array_keys( $access ) !== array( 'grant', 'token' ) || $access['grant'] !== $claims['grant_id'] || ! is_string( $access['token'] ) || ! is_callable( array( 'VWV_Access_UI', 'vwv_entry_subject' ) ) || true !== VWV_Access_UI::vwv_entry_subject( $file, $access['grant'], $access['token'] ) ) {
+				return self::vwv_bot_error( 'grant' );
+			}
+			$grant    = $state['grants'][ $claims['grant_id'] ];
+			$deadline = $grant['expires'];
+			$guest    = 0 === $actor ? hash_hmac( 'sha256', $file . ':' . $claims['grant_id'] . ':' . $grant['token_digest'], wp_salt( 'nonce' ) ) : '';
+		} elseif ( $selection['access'] ) {
+			return self::vwv_bot_error( 'grant' );
+		} elseif ( 0 === $actor ) {
+			if ( ! is_callable( array( 'VWV_Package_Host', 'vwv_guest_session' ) ) ) {
+				return self::vwv_bot_error( 'guest_unavailable' );
+			}
+			$guest = VWV_Package_Host::vwv_guest_session( $file );
+			if ( ! is_string( $guest ) || ! preg_match( '/^[a-f0-9]{64}$/D', $guest ) ) {
+				return self::vwv_bot_error( 'guest' );
+			}
+			$native_cookies = self::vwv_bot_cookies( $file );
+			$cookie         = $native_cookies instanceof WP_Error ? '' : ( $native_cookies[ 'vwv_package_' . $file ][1] ?? '' );
+			if ( ! is_string( $cookie ) || ! preg_match( '/^[a-f0-9]{64}\.([0-9]{1,12})\.[a-f0-9]{64}$/D', $cookie, $matches ) ) {
+				return self::vwv_bot_error( 'guest' );
+			}
+			$deadline = (int) $matches[1];
+		}
+		$identity = VWV_File_Runtime::vwv_identity( $file, $version, $member );
+		$settings = VWV_File_Services::vwv_settings( $file );
+		$policies = self::vwv_policies( $state, $file );
+		if ( $identity instanceof WP_Error || $settings instanceof WP_Error || $policies instanceof WP_Error || ( $identity['file'] ?? null ) !== $file || ! is_string( $identity['version'] ?? null ) || ! is_string( $identity['id'] ?? null ) || ! is_string( $identity['sha256'] ?? null ) || ! is_int( $identity['size'] ?? null ) ) {
+			return self::vwv_bot_error( 'source' );
+		}
+		foreach ( $policies as $policy ) {
+			if ( $policy['expires'] > 0 ) {
+				$deadline = $deadline > 0 ? min( $deadline, $policy['expires'] ) : $policy['expires'];
+			}
+		}
+		$native_selection = array(
+			'kind'    => 'file',
+			'version' => $identity['version'],
+			'member'  => $identity['id'],
+			'grant'   => $claims['grant_id'],
+		);
+		return self::vwv_bot_keep( $opening, $state, 'download', array( $record, $identity, $settings, $claims ), $native_selection, array( $file ), $file, $guest, $deadline );
+	}
+
+	/**
+	 * Binds only the genuine selected package frame and existing native sources.
+	 *
+	 * All original permissions and source checks run outside candidate mutation.
+	 * The actual consumer still owns current byte, quota and publication authority.
+	 *
+	 * @since 1.0.0
+	 * @param array $opening Actual identity before original native validation.
+	 * @param array $state Current authoritative Admission snapshot.
+	 * @param int   $file Current package ID.
+	 * @param int   $actor Actual current native account or genuine guest zero.
+	 * @param array $sealed Genuine original sealed package context.
+	 * @param array $selection Exact server-native selection and access tokens.
+	 * @param array $record Actual current native package record.
+	 * @return object|WP_Error Genuine private binding or missing current frame.
+	 */
+	private static function vwv_bot_package( array $opening, array $state, int $file, int $actor, array $sealed, array $selection, array $record ): object {
+		if ( ! class_exists( 'VWV_Package_Host', false ) || ! is_callable( array( 'VWV_Package_Host', 'vwv_bot_scope' ) ) || ! is_callable( array( 'VWV_Package_Host', 'vwv_bot_candidate' ) ) || ! is_callable( array( 'VWV_File_Runtime', 'vwv_identity' ) ) || ! is_callable( array( 'VWV_File_Services', 'vwv_settings' ) ) ) {
+			return self::vwv_bot_error( 'package_current_unavailable' );
+		}
+		$frame = VWV_Package_Host::vwv_bot_scope( $file, $actor, $selection['entries'] );
+		$held  = $frame instanceof WP_Error ? $frame : VWV_Package_Host::vwv_bot_candidate( $state, $frame );
+		if ( $held instanceof WP_Error || ( $held['package'] ?? null ) !== $file || ( $held['actor'] ?? null ) !== $actor || ( $record['integration']['package'] ?? null ) !== $held['definition'] || ( $held['contexts'][ $file ] ?? null ) !== $sealed ) {
+			return self::vwv_bot_error( 'package' );
+		}
+		$grants   = array();
+		$sources  = array();
+		$deadline = $held['expires'];
+		foreach ( $held['files'] as $native_file ) {
+			$claims = $held['contexts'][ $native_file ]['claims'];
+			if ( '' !== $claims['grant_id'] ) {
+				$access = $selection['access'][ $native_file ] ?? null;
+				if ( ! is_array( $access ) || array_keys( $access ) !== array( 'grant', 'token' ) || ! is_string( $access['grant'] ) || $access['grant'] !== $claims['grant_id'] || ! is_string( $access['token'] ) || ! is_callable( array( 'VWV_Access_UI', 'vwv_entry_subject' ) ) || true !== VWV_Access_UI::vwv_entry_subject( $native_file, $access['grant'], $access['token'] ) ) {
+					return self::vwv_bot_error( 'grant' );
+				}
+				$grants[ $native_file ] = $claims['grant_id'];
+			}
+			$policies = self::vwv_policies( $state, $native_file );
+			if ( $policies instanceof WP_Error ) {
+				return self::vwv_bot_error( 'permission' );
+			}
+			foreach ( $policies as $policy ) {
+				if ( $policy['expires'] > 0 ) {
+					$deadline = min( $deadline, $policy['expires'] );
+				}
+			}
+		}
+		if ( count( $grants ) !== count( $selection['access'] ) ) {
+			return self::vwv_bot_error( 'grant' );
+		}
+		foreach ( $held['definition']['members'] as $entry ) {
+			if ( ! in_array( $entry['id'], $held['selection'], true ) ) {
+				continue;
+			}
+			$identity = VWV_File_Runtime::vwv_identity( $entry['file'], $entry['version'], $entry['member'] );
+			$settings = VWV_File_Services::vwv_settings( $entry['file'] );
+			if ( $identity instanceof WP_Error || $settings instanceof WP_Error || ( $identity['file'] ?? null ) !== $entry['file'] || ! is_string( $identity['version'] ?? null ) || ! is_string( $identity['id'] ?? null ) || ! is_string( $identity['sha256'] ?? null ) || ! is_int( $identity['size'] ?? null ) ) {
+				return self::vwv_bot_error( 'source' );
+			}
+			$sources[ $entry['id'] ] = array( $identity, $settings );
+		}
+		if ( VWV_Package_Host::vwv_bot_candidate( $state, $frame ) !== $held ) {
+			return self::vwv_bot_error( 'changed' );
+		}
+		$object = self::vwv_bot_keep(
+			$opening,
+			$state,
+			'download',
+			array( $record, $held, $sources ),
+			array(
+				'kind'    => 'package',
+				'entries' => $held['selection'],
+				'grants'  => $grants,
+			),
+			$held['files'],
+			$file,
+			$held['guest'],
+			$deadline
+		);
+		if ( ! $object instanceof WP_Error ) {
+			self::$vwv_bot_scopes[ spl_object_id( $object ) ]['package'] = array(
+				'object'  => $frame,
+				'binding' => $held,
+			);
+		}
+		return $object;
+	}
+
+	/**
+	 * Resolve validated policies applying to one file from supplied current state.
+	 *
+	 * This snapshot binds review input; it does not authorize viewing or changing a file.
+	 *
+	 * @param array $state Current Admission state.
+	 * @param int   $file  Native file identifier.
+	 * @return array|WP_Error Validated applicable scope policies or a safe error.
+	 */
+	public static function vwv_snapshot( array $state, int $file ): array|WP_Error {
+		return self::vwv_policies( $state, $file );
 	}
 }

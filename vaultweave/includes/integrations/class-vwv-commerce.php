@@ -16,6 +16,21 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Commerce {
 
 	/**
+	 * Candidate-only read scope; ordinary errors retain native hooks.
+	 *
+	 * @var bool
+	 */
+	private static $vwv_candidate_scope = false;
+
+	/**
+	 * Original safe error text translated before candidate evaluation.
+	 *
+	 * @var string
+	 */
+	private static $vwv_candidate_message = '';
+
+
+	/**
 	 * Describes genuine independent controls and their safe defaults.
 	 *
 	 * @since 1.0.0
@@ -98,18 +113,20 @@ final class VWV_Commerce {
 	 * Changes the native purchase switch with administrator authority.
 	 *
 	 * @since 1.0.0
-	 * @param bool $enabled Explicit switch value.
+	 * @param bool     $enabled Explicit switch value.
+	 * @param int|null $expected Optional exact Admission revision; null preserves legacy writes.
 	 * @return array|WP_Error Saved admission state or denial.
 	 */
-	public static function vwv_enable( $enabled ) {
-		if ( ! is_bool( $enabled ) || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
+	public static function vwv_enable( $enabled, $expected = null ) {
+		$actor = self::vwv_actor();
+		if ( ! is_bool( $enabled ) || is_wp_error( $actor ) || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && ( ! is_int( $expected ) || $expected < 0 ) ) ) {
 			return self::vwv_error( 'permission' );
 		}
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $enabled ) {
+			static function ( $state ) use ( $enabled, $expected, $actor ) {
 				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
+				if ( is_wp_error( $data ) || self::vwv_actor() !== $actor || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) || ( null !== $expected && ( $state['revision'] ?? null ) !== $expected ) ) {
+					return is_wp_error( $data ) ? $data : self::vwv_error( 'changed' );
 				}
 				$data['enabled']   = $enabled;
 				$state['commerce'] = $data;
@@ -122,33 +139,20 @@ final class VWV_Commerce {
 	 * Assigns one actual owned protected file without changing policies.
 	 *
 	 * @since 1.0.0
-	 * @param int   $file Positive protected file ID.
-	 * @param array $rule Typed product and allowance assignment.
+	 * @param int         $file Positive protected file ID.
+	 * @param array       $rule Typed product and allowance assignment.
+	 * @param string|null $expected Optional direct revision; empty means absent, null preserves legacy writes.
 	 * @return array|WP_Error Saved state or validation/ownership failure.
 	 */
-	public static function vwv_configure( $file, array $rule ) {
-		$rule   = self::vwv_validate_rule( $rule );
-		$record = is_int( $file ) && 0 < $file ? VWV_Store::vwv_record( $file ) : self::vwv_error( 'file' );
-		if ( is_wp_error( $rule ) || is_wp_error( $record ) ) {
-			return is_wp_error( $rule ) ? $rule : $record;
-		}
-		if ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || get_current_user_id() !== $record['owner'] ) ) {
-			return self::vwv_error( 'permission' );
-		}
-		$revision = bin2hex( random_bytes( 16 ) );
-		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $rule, $revision ) {
-				$data = self::vwv_namespace( $state );
-				if ( is_wp_error( $data ) ) {
-					return $data;
-				}
-				$data['files'][ $file ] = array(
+	public static function vwv_configure( $file, array $rule, $expected = null ) {
+		return self::vwv_bulk(
+			array(
+				array(
+					'file'     => $file,
 					'rule'     => $rule,
-					'revision' => $revision,
-				);
-				$state['commerce']      = $data;
-				return $state;
-			}
+					'expected' => $expected,
+				),
+			)
 		);
 	}
 
@@ -162,8 +166,8 @@ final class VWV_Commerce {
 	 */
 	public static function vwv_assignments( array $state, $file ) {
 		$data = self::vwv_namespace( $state );
-		if ( is_wp_error( $data ) || ! is_int( $file ) || 1 > $file ) {
-			return is_wp_error( $data ) ? $data : self::vwv_error( 'file' );
+		if ( self::vwv_is_error( $data ) || ! is_int( $file ) || 1 > $file ) {
+			return self::vwv_is_error( $data ) ? $data : self::vwv_error( 'file' );
 		}
 		if ( ! isset( $data['files'][ $file ] ) ) {
 			return array();
@@ -173,7 +177,7 @@ final class VWV_Commerce {
 			return self::vwv_error( 'state' );
 		}
 		$rule = self::vwv_validate_rule( $row['rule'] );
-		return is_wp_error( $rule ) ? $rule : array(
+		return self::vwv_is_error( $rule ) ? $rule : array(
 			'rule'     => $rule,
 			'revision' => $row['revision'],
 		);
@@ -362,6 +366,190 @@ final class VWV_Commerce {
 	 * @return WP_Error Configuration or entitlement failure.
 	 */
 	private static function vwv_error( $reason ) {
+		if ( self::$vwv_candidate_scope ) {
+			$error                                      = new WP_Error();
+			$error->errors[ 'vwv_commerce_' . $reason ] = array( self::$vwv_candidate_message );
+			return $error;
+		}
 		return new WP_Error( 'vwv_commerce_' . $reason, __( 'Review the enabled purchase integration, assigned products and current paid order.', 'vaultweave' ) );
+	}
+	/**
+	 * Reads configuration without enabling an adapter or writing state.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact admission candidate.
+	 * @return array|WP_Error Typed switch, state revision and assignments.
+	 */
+	public static function vwv_config_state( array $state ) {
+		$data = self::vwv_namespace( $state );
+		if ( self::vwv_is_error( $data ) || ! is_int( $state['revision'] ?? null ) ) {
+			return self::vwv_is_error( $data ) ? $data : self::vwv_error( 'state' );
+		}
+		foreach ( $data['files'] as $file => $unused ) {
+			$row = self::vwv_assignments( $state, $file );
+			if ( self::vwv_is_error( $row ) ) {
+				return $row;
+			}
+		}
+		return array_merge( $data, array( 'state_revision' => $state['revision'] ) );
+	}
+
+	/**
+	 * Removes only an explicitly selected owned assignment.
+	 *
+	 * @since 1.0.0
+	 * @param int         $file Protected file ID.
+	 * @param string|null $expected Expected assignment revision, empty if absent; null is legacy unconditional.
+	 * @return array|WP_Error Actual saved candidate or denial.
+	 */
+	public static function vwv_unassign( $file, $expected = null ) {
+		return self::vwv_bulk(
+			array(
+				array(
+					'file'     => $file,
+					'rule'     => null,
+					'expected' => $expected,
+				),
+			)
+		);
+	}
+
+	/**
+	 * Saves or removes bounded owned assignments in one existing Admission CAS.
+	 *
+	 * Revisions are generated before the callback. Every current native record,
+	 * actor, session, capability and expected mapping is rechecked on retries.
+	 *
+	 * @since 1.0.0
+	 * @param array $changes List of file/rule/expected rows; null rule explicitly removes.
+	 * @return array|WP_Error Actual atomic candidate or typed denial.
+	 */
+	public static function vwv_bulk( array $changes ) {
+		$actor = self::vwv_actor();
+		if ( is_wp_error( $actor ) || ! array_is_list( $changes ) || ! $changes || count( $changes ) > 100 ) {
+			return self::vwv_error( 'permission' );
+		}
+		$prepared = array();
+		foreach ( $changes as $change ) {
+			if ( ! is_array( $change ) || array_diff( array_keys( $change ), array( 'file', 'rule', 'expected' ) ) || ! array_key_exists( 'rule', $change ) || ! is_int( $change['file'] ?? null ) || $change['file'] < 1 || isset( $prepared[ $change['file'] ] ) || ! self::vwv_expected( $change['expected'] ?? null ) ) {
+				return self::vwv_error( 'rule' );
+			}
+			$file   = $change['file'];
+			$record = VWV_Store::vwv_record( $file );
+			$rule   = null === $change['rule'] ? null : ( is_array( $change['rule'] ) ? self::vwv_validate_rule( $change['rule'] ) : self::vwv_error( 'rule' ) );
+			if ( is_wp_error( $rule ) || ! self::vwv_owned_record( $record, $actor ) ) {
+				return is_wp_error( $rule ) ? $rule : self::vwv_error( 'permission' );
+			}
+			$prepared[ $file ] = array(
+				'record'   => $record,
+				'rule'     => $rule,
+				'expected' => $change['expected'] ?? null,
+				'revision' => bin2hex( random_bytes( 16 ) ),
+			);
+		}
+		return VWV_Admission::vwv_change(
+			static function ( $state ) use ( $prepared, $actor ) {
+				$data = self::vwv_namespace( $state );
+				if ( is_wp_error( $data ) || self::vwv_actor() !== $actor ) {
+					return is_wp_error( $data ) ? $data : self::vwv_error( 'permission' );
+				}
+				foreach ( $prepared as $file => $change ) {
+					$record = VWV_Store::vwv_record( $file );
+					$row    = self::vwv_assignments( $state, $file );
+					if ( ! self::vwv_owned_record( $record, $actor ) || $record !== $change['record'] || is_wp_error( $row ) || ( null !== $change['expected'] && ( $row['revision'] ?? '' ) !== $change['expected'] ) ) {
+						return self::vwv_error( 'changed' );
+					}
+					if ( null === $change['rule'] ) {
+						unset( $data['files'][ $file ] );
+					} else {
+						$data['files'][ $file ] = array(
+							'rule'     => $change['rule'],
+							'revision' => $change['revision'],
+						);
+					}
+				}
+				$state['commerce'] = $data;
+				return $state;
+			}
+		);
+	}
+
+	/**
+	 * Captures the actual native account/session without trusting request IDs.
+	 *
+	 * @since 1.0.0
+	 * @return array|WP_Error Actual identity or denial.
+	 */
+	private static function vwv_actor() {
+		$user    = get_current_user_id();
+		$session = wp_get_session_token();
+		return is_int( $user ) && $user > 0 && is_string( $session ) && '' !== $session ? array( $user, $session ) : self::vwv_error( 'permission' );
+	}
+
+	/**
+	 * Rechecks the current native manager or protected-record owner.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $record Native typed record or error.
+	 * @param array $actor Previously captured actual identity.
+	 * @return bool Current ownership/capability result.
+	 */
+	private static function vwv_owned_record( $record, array $actor ) {
+		return self::vwv_actor() === $actor && is_array( $record ) && 'protected' === ( $record['status'] ?? null ) && is_int( $record['owner'] ?? null ) && ( current_user_can( 'manage_vwv' ) || ( current_user_can( 'manage_own_vwv' ) && $record['owner'] === $actor[0] ) );
+	}
+
+	/**
+	 * Validates an optional optimistic assignment revision.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Null legacy sentinel, empty absence or 32 lowercase hex.
+	 * @return bool Whether the revision is unambiguous.
+	 */
+	private static function vwv_expected( $value ) {
+		return null === $value || ( is_string( $value ) && ( '' === $value || 1 === preg_match( '/^[a-f0-9]{32}$/D', $value ) ) );
+	}
+
+	/**
+	 * Translates the ordinary safe message outside candidate transactions.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_prepare_candidate_errors() {
+		self::$vwv_candidate_message = __( 'Review the enabled purchase integration, assigned products and current paid order.', 'vaultweave' );
+	}
+
+	/**
+	 * Preserves ordinary error observers while keeping candidate reads callback-free.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Actual existing reader result.
+	 * @return bool Whether the result is a native error.
+	 */
+	private static function vwv_is_error( $value ) {
+		return self::$vwv_candidate_scope ? $value instanceof WP_Error : is_wp_error( $value );
+	}
+
+	/**
+	 * Reads existing typed configuration and assignment without native callbacks.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact Admission candidate.
+	 * @param int   $file Exact protected file ID.
+	 * @return array|WP_Error Existing validated config/assignment or a pure denial.
+	 */
+	public static function vwv_candidate_state( array $state, int $file ) {
+		$previous                  = self::$vwv_candidate_scope;
+		self::$vwv_candidate_scope = true;
+		try {
+			$config     = self::vwv_config_state( $state );
+			$assignment = self::vwv_assignments( $state, $file );
+			return $config instanceof WP_Error ? $config : ( $assignment instanceof WP_Error ? $assignment : array(
+				'config'     => $config,
+				'assignment' => $assignment,
+			) );
+		} finally {
+			self::$vwv_candidate_scope = $previous;
+		}
 	}
 }

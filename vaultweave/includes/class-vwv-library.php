@@ -202,7 +202,7 @@ final class VWV_Library {
 		if ( is_wp_error( $removed ) ) {
 			return $removed;
 		}
-		return VWV_Store::vwv_mutate_record(
+		return VWV_Store::vwv_notice_record(
 			$id,
 			static function ( $candidate ) use ( $pending, $entry, $version ) {
 				$allowed = self::vwv_editable( $candidate );
@@ -219,7 +219,12 @@ final class VWV_Library {
 					'current'     => $version,
 					'integration' => $integration,
 				);
-			}
+			},
+			array(
+				'kind'      => 'edit',
+				'operation' => 'version:' . $version,
+				'first'     => false,
+			)
 		);
 	}
 
@@ -252,12 +257,12 @@ final class VWV_Library {
 			if ( ! VWV_Vault::vwv_valid_member( $member ) ) {
 				return new WP_Error( 'vwv_version_integrity', __( 'The retained version definition needs recovery.', 'vaultweave' ) );
 			}
-			$bytes = VWV_Vault::vwv_current( $id, $version, $member['id'] );
-			if ( is_wp_error( $bytes ) || ! hash_equals( $member['sha256'], (string) hash_file( 'sha256', $bytes['absolute_path'] ) ) ) {
+			$bytes = VWV_File_Services::vwv_verify_member( $id, $version, $member['id'] );
+			if ( is_wp_error( $bytes ) || ! hash_equals( $member['sha256'], $bytes['sha256'] ) ) {
 				return new WP_Error( 'vwv_version_integrity', __( 'The retained version failed verification. The current version was preserved.', 'vaultweave' ) );
 			}
 		}
-		return VWV_Store::vwv_mutate_record(
+		return VWV_Store::vwv_notice_record(
 			$id,
 			static function ( $candidate ) use ( $version, $expected, $entry ) {
 				$allowed = self::vwv_editable( $candidate );
@@ -268,7 +273,12 @@ final class VWV_Library {
 					return new WP_Error( 'vwv_version_changed', __( 'The file changed concurrently. Reload its history.', 'vaultweave' ) );
 				}
 				return array( 'current' => $version );
-			}
+			},
+			array(
+				'kind'      => 'edit',
+				'operation' => 'rollback:' . wp_generate_uuid4(),
+				'first'     => false,
+			)
 		);
 	}
 }

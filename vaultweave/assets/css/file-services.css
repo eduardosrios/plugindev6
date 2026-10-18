@@ -1,0 +1,92 @@
+/* VaultWeave native file-service controls and protected viewers. */
+.vwv-file-services {
+	box-sizing: border-box;
+	margin: 24px 0;
+	padding: 12px;
+	border: 1px solid #d8e0ed;
+	border-radius: 4px;
+	background: #ffffff;
+	color: #17243b;
+	font: 14px/1.5 "Segoe UI", Arial, sans-serif;
+}
+.vwv-file-services * {
+	box-sizing: border-box;
+}
+.vwv-file-services h3 {
+	margin: 0 0 16px;
+	background-color: #ffffff;
+	color: #17243b;
+	font-size: 20px;
+}
+.vwv-file-services .vwv-fs-form {
+	margin: 16px 0;
+}
+.vwv-file-services .vwv-fs-field {
+	display: block;
+	max-width: 640px;
+	margin: 12px 0;
+}
+.vwv-file-services .vwv-fs-field span {
+	display: block;
+	margin-bottom: 4px;
+	font-weight: 600;
+}
+.vwv-file-services input[type="text"], .vwv-file-services input[type="number"] {
+	width: 100%;
+	min-height: 40px;
+	padding: 8px;
+	border: 1px solid #526176;
+	border-radius: 3px;
+	background: #ffffff;
+	color: #17243b;
+	font: inherit;
+}
+.vwv-file-services .button {
+	min-height: 40px;
+	margin: 4px 8px 4px 0;
+	padding: 8px 12px;
+	border: 1px solid #1047dc;
+	border-radius: 3px;
+	background: #ffffff;
+	color: #1047dc;
+	font: inherit;
+	cursor: pointer;
+}
+.vwv-file-services .button-primary {
+	background: #1047dc;
+	color: #ffffff;
+}
+.vwv-file-services :focus-visible {
+	outline: 2px solid #1047dc;
+	outline-offset: 3px;
+}
+.vwv-file-services output {
+	display: block;
+	margin: 12px 0;
+	overflow-wrap: break-word;
+}
+.vwv-file-services output[data-vwv-error="true"] {
+	background-color: #ffffff;
+	color: #a22020;
+}
+.vwv-file-services .vwv-fs-viewer {
+	position: relative;
+	margin: 20px 0;
+}
+.vwv-file-services audio, .vwv-file-services video, .vwv-file-services img, .vwv-file-services iframe {
+	display: block;
+	width: 100%;
+	max-width: 100%;
+	border: 1px solid #d8e0ed;
+	border-radius: 3px;
+}
+.vwv-file-services iframe {
+	min-height: 600px;
+}
+.vwv-file-services .vwv-fs-watermark {
+	padding: 12px;
+	border-left: 3px solid #1047dc;
+	background: #f4f7fc;
+	color: #17243b;
+	font-weight: 600;
+}

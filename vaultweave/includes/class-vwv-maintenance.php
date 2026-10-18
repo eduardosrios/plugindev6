@@ -16,6 +16,14 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Maintenance {
 
 	/**
+	 * Exact enclosing maintenance worker identity, retained only during execution.
+	 *
+	 * @since 1.0.0
+	 * @var array{id?:int,payload?:array} Request-local ID and immutable payload.
+	 */
+	private static $vwv_execution = array();
+
+	/**
 	 * Registers only owned hooks and trusted operation handlers.
 	 *
 	 * @since 1.0.0
@@ -148,14 +156,48 @@ final class VWV_Maintenance {
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
 		}
-		$digests = VWV_Workflows::vwv_digest_jobs( $due );
-		$summary = VWV_Reports::vwv_summary_due();
-		$period  = gmdate( 'YmdH' );
-		$job     = VWV_Store::vwv_job( 'maintenance', array( 'period' => $period ), 'maintenance:' . $period );
+		$review_offset = $state['maintenance']['review_offset'] ?? 0;
+		if ( ! is_int( $review_offset ) || $review_offset < 0 ) {
+			return new WP_Error( 'vwv_maintenance_state', __( 'Background review progress needs recovery.', 'vaultweave' ) );
+		}
+		$review_ids       = get_posts(
+			array(
+				'post_type'      => 'vwv_file',
+				'post_status'    => 'private',
+				'posts_per_page' => 100,
+				'offset'         => $review_offset,
+				'fields'         => 'ids',
+				'orderby'        => 'ID',
+				'order'          => 'ASC',
+			)
+		);
+		$reviews          = $review_ids ? VWV_Documents::vwv_due_reviews( $review_ids ) : array();
+		$review_next      = count( $review_ids ) === 100 ? $review_offset + 100 : 0;
+		$review_progress  = VWV_Admission::vwv_change(
+			static function ( $candidate ) use ( $review_offset, $review_next ) {
+				if ( ( $candidate['maintenance']['review_offset'] ?? 0 ) !== $review_offset ) {
+					return new WP_Error( 'vwv_maintenance_changed', __( 'Background review progress changed.', 'vaultweave' ) );
+				}
+				$candidate['maintenance']['review_offset'] = $review_next;
+				return $candidate;
+			}
+		);
+		$confirmations    = VWV_Workflows::vwv_reconcile_subscriptions();
+		$notices          = VWV_Workflows::vwv_reconcile_notices();
+		$notice_retention = VWV_Workflows::vwv_prune_notices();
+		$digests          = VWV_Workflows::vwv_digest_jobs( $due );
+		$summary          = VWV_Reports::vwv_summary_due();
+		$period           = gmdate( 'YmdH' );
+		$job              = VWV_Store::vwv_job( 'maintenance', array( 'period' => $period ), 'maintenance:' . $period );
 		return array(
-			'digests'     => $digests,
-			'summary'     => $summary,
-			'maintenance' => $job,
+			'digests'          => $digests,
+			'reviews'          => $reviews,
+			'review_progress'  => $review_progress,
+			'confirmations'    => $confirmations,
+			'notices'          => $notices,
+			'notice_retention' => $notice_retention,
+			'summary'          => $summary,
+			'maintenance'      => $job,
 		);
 	}
 
@@ -189,23 +231,44 @@ final class VWV_Maintenance {
 	 * @since 1.0.0
 	 * @param array $prepared Previously validated request-local input.
 	 * @param array $payload Exact immutable job input.
+	 * @param int   $id Actual native job ID supplied by the executing worker.
 	 * @return true|WP_Error Real bounded maintenance outcome.
 	 */
-	public static function vwv_execute( array $prepared, array $payload ) {
-		if ( $prepared !== $payload || ! self::vwv_executor() || ! VWV_Jobs::vwv_is_executing( 'maintenance' ) ) {
+	public static function vwv_execute( array $prepared, array $payload, $id ) {
+		if ( $prepared !== $payload || ! self::vwv_executor() || self::$vwv_execution || ! VWV_Jobs::vwv_is_executing_identity( 'maintenance', $id, $payload ) ) {
 			return new WP_Error( 'vwv_maintenance_claim', __( 'The maintenance claim is no longer current.', 'vaultweave' ) );
 		}
-		$result = VWV_Reports::vwv_retention();
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-		if ( class_exists( 'VWV_API', false ) ) {
-			$pruned = VWV_API::vwv_prune( 100 );
-			if ( is_wp_error( $pruned ) ) {
-				return $pruned;
+		self::$vwv_execution = array(
+			'id'      => $id,
+			'payload' => $payload,
+		);
+		try {
+			if ( ! self::vwv_retention_executor() ) {
+				return new WP_Error( 'vwv_maintenance_claim', __( 'The maintenance claim is no longer current.', 'vaultweave' ) );
 			}
+			$result = VWV_Reports::vwv_retention();
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			if ( ! self::vwv_retention_executor() ) {
+				return new WP_Error( 'vwv_maintenance_claim', __( 'The maintenance claim is no longer current.', 'vaultweave' ) );
+			}
+			if ( class_exists( 'VWV_API', false ) ) {
+				$pruned = VWV_API::vwv_prune( 100 );
+				if ( is_wp_error( $pruned ) ) {
+					return $pruned;
+				}
+			}
+			if ( class_exists( 'VWV_Packages', false ) ) {
+				$packages = VWV_Packages::vwv_prune( $id, $payload );
+				if ( is_wp_error( $packages ) ) {
+					return $packages;
+				}
+			}
+			return self::vwv_retention_executor() ? true : new WP_Error( 'vwv_maintenance_claim', __( 'The maintenance claim is no longer current.', 'vaultweave' ) );
+		} finally {
+			self::$vwv_execution = array();
 		}
-		return true;
 	}
 
 	/**
@@ -215,6 +278,6 @@ final class VWV_Maintenance {
 	 * @return bool Whether this request owns the executing maintenance claim.
 	 */
 	public static function vwv_retention_executor() {
-		return VWV_Jobs::vwv_is_executing( 'maintenance' );
+		return self::$vwv_execution && VWV_Jobs::vwv_is_executing_identity( 'maintenance', self::$vwv_execution['id'], self::$vwv_execution['payload'] );
 	}
 }

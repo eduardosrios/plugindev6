@@ -127,7 +127,7 @@ final class VWV_Storage_Adapters {
 	 * @return array|WP_Error Parsed response or private failure.
 	 */
 	private static function vwv_storage( string $operation, array $input, array $connection ): array|WP_Error {
-		$operations = array( 'list', 'list_versions', 'head', 'get', 'put', 'sign', 'multipart_start', 'multipart_part', 'multipart_complete', 'multipart_abort', 'multipart_parts' );
+		$operations = array( 'list', 'list_versions', 'head', 'get', 'put', 'sign', 'multipart_start', 'multipart_part', 'multipart_complete', 'multipart_abort', 'multipart_parts', 'origin_descriptor', 'origin_proof' );
 		if ( ! in_array( $operation, $operations, true ) ) {
 			return self::vwv_error( 'operation' );
 		}
@@ -139,7 +139,15 @@ final class VWV_Storage_Adapters {
 		if ( ! self::vwv_key( $key, $connection['prefix'], $listing ) ) {
 			return self::vwv_error( 'scope' );
 		}
-		$path    = $connection['path'] . ( $listing ? '' : '/' . self::vwv_encode_path( $key ) );
+		$path = $connection['path'] . ( $listing ? '' : '/' . self::vwv_encode_path( $key ) );
+		if ( 'origin_descriptor' === $operation ) {
+			return array(
+				'provider' => $connection['provider'],
+				'host'     => $connection['host'],
+				'path'     => $connection['path'],
+				'prefix'   => $connection['prefix'],
+			);
+		}
 		$query   = array();
 		$headers = array();
 		$method  = 'GET';
@@ -176,10 +184,24 @@ final class VWV_Storage_Adapters {
 			}
 		} else {
 			if ( isset( $input['version_id'] ) ) {
-				if ( ! in_array( $operation, array( 'get', 'head', 'sign' ), true ) || ! self::vwv_text( $input['version_id'], 2048 ) || '' === $input['version_id'] ) {
+				if ( ! in_array( $operation, array( 'get', 'head', 'sign', 'origin_proof' ), true ) || ! self::vwv_text( $input['version_id'], 2048 ) || '' === $input['version_id'] ) {
 					return self::vwv_error( 'input' );
 				}
 				$query['versionId'] = $input['version_id'];
+			}
+			if ( 'origin_proof' === $operation ) {
+				$origin  = array(
+					'provider' => $connection['provider'],
+					'host'     => $connection['host'],
+					'path'     => $connection['path'],
+					'prefix'   => $connection['prefix'],
+				);
+				$private = self::vwv_origin_private( $origin, $input );
+				return is_wp_error( $private ) ? $private : array(
+					'verified'      => true,
+					'origin_sha256' => hash( 'sha256', wp_json_encode( $origin ) ),
+					'key_sha256'    => hash( 'sha256', $key ),
+				);
 			}
 			if ( 'sign' === $operation ) {
 				return self::vwv_presign( $path, $query, $input, $connection );
@@ -211,6 +233,14 @@ final class VWV_Storage_Adapters {
 				}
 				$headers['content-type']  = $content_type;
 				$headers['cache-control'] = 'private, no-store';
+				if ( isset( $input['download_name'] ) ) {
+					$disposition = self::vwv_attachment( $input['download_name'] );
+					if ( is_wp_error( $disposition ) ) {
+						return $disposition;
+					}
+					$headers['content-disposition'] = $disposition;
+					$headers['content-type']        = 'application/octet-stream';
+				}
 			}
 			if ( 'put' === $operation ) {
 				$overwrite = $input['overwrite'] ?? false;
@@ -442,7 +472,7 @@ final class VWV_Storage_Adapters {
 			);
 		}
 		$values = array();
-		foreach ( array( 'content-length', 'content-range', 'content-type', 'etag', 'last-modified', 'x-amz-version-id' ) as $header ) {
+		foreach ( array( 'content-length', 'content-range', 'content-type', 'etag', 'last-modified', 'x-amz-version-id', 'content-disposition', 'cache-control' ) as $header ) {
 			$value = wp_remote_retrieve_header( $response, $header );
 			if ( is_string( $value ) && self::vwv_text( $value, 2048 ) ) {
 				$values[ $header ] = $value;
@@ -469,6 +499,15 @@ final class VWV_Storage_Adapters {
 		$ttl = $input['ttl'] ?? 300;
 		if ( ! is_int( $ttl ) || 1 > $ttl || 604800 < $ttl ) {
 			return self::vwv_error( 'input' );
+		}
+		if ( isset( $input['download_name'] ) ) {
+			$disposition = self::vwv_attachment( $input['download_name'] );
+			if ( is_wp_error( $disposition ) ) {
+				return $disposition;
+			}
+			$query['response-content-disposition'] = $disposition;
+			$query['response-content-type']        = 'application/octet-stream';
+			$query['response-cache-control']       = 'private, no-store';
 		}
 		$now = time();
 		if ( null !== $connection['expires'] ) {
@@ -512,10 +551,10 @@ final class VWV_Storage_Adapters {
 			if ( ! ctype_digit( $length ) || 18 < strlen( $length ) || ( 'get' === $operation && strlen( $response['body'] ) !== (int) $length ) ) {
 				return self::vwv_error( 'integrity' );
 			}
+			if ( isset( $input['version_id'] ) && ( $headers['x-amz-version-id'] ?? null ) !== $input['version_id'] ) {
+				return self::vwv_error( 'integrity' );
+			}
 			if ( 'get' === $operation ) {
-				if ( isset( $input['version_id'] ) && ( $headers['x-amz-version-id'] ?? null ) !== $input['version_id'] ) {
-					return self::vwv_error( 'integrity' );
-				}
 				if ( isset( $input['range'] ) ) {
 					preg_match( '/^bytes=(\d+)-(\d+)$/D', $input['range'], $requested );
 					$range = $headers['content-range'] ?? '';
@@ -659,7 +698,7 @@ final class VWV_Storage_Adapters {
 	 * @return array|WP_Error Signed URL, invalidation state or safe failure.
 	 */
 	private static function vwv_cloudfront( string $operation, array $input, array $config ): array|WP_Error {
-		if ( ! in_array( $operation, array( 'sign', 'invalidate', 'invalidation_status' ), true ) ) {
+		if ( ! in_array( $operation, array( 'sign', 'invalidate', 'invalidation_status', 'origin_proof' ), true ) ) {
 			return self::vwv_error( 'operation' );
 		}
 		$prefix = $config['prefix'] ?? '';
@@ -688,9 +727,12 @@ final class VWV_Storage_Adapters {
 			'secret'  => $config['secret_key'],
 			'token'   => $config['session_token'] ?? '',
 		);
-		$path       = '/2020-05-31/distribution/' . $config['distribution_id'] . '/invalidation';
-		$body       = '';
-		$method     = 'GET';
+		if ( 'origin_proof' === $operation ) {
+			return self::vwv_cloudfront_origin( $input, $config, $connection );
+		}
+		$path   = '/2020-05-31/distribution/' . $config['distribution_id'] . '/invalidation';
+		$body   = '';
+		$method = 'GET';
 		if ( 'invalidate' === $operation ) {
 			$paths  = $input['paths'] ?? null;
 			$caller = $input['caller_reference'] ?? null;
@@ -704,7 +746,7 @@ final class VWV_Storage_Adapters {
 				}
 				$items .= '<Path>/' . self::vwv_xml_text( self::vwv_encode_path( substr( $item, 1 ) ) ) . '</Path>';
 			}
-			$body   = '<InvalidationBatch xmlns="http://cloudfront.global.api.aws/doc/2020-05-31/"><Paths><Quantity>' . count( array_unique( $paths, SORT_REGULAR ) ) . '</Quantity><Items>' . $items . '</Items></Paths><CallerReference>' . self::vwv_xml_text( $caller ) . '</CallerReference></InvalidationBatch>';
+			$body   = '<InvalidationBatch xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/"><CallerReference>' . self::vwv_xml_text( $caller ) . '</CallerReference><Paths><Items>' . $items . '</Items><Quantity>' . count( array_unique( $paths, SORT_REGULAR ) ) . '</Quantity></Paths></InvalidationBatch>';
 			$method = 'POST';
 		} else {
 			$id = $input['invalidation_id'] ?? null;
@@ -720,6 +762,22 @@ final class VWV_Storage_Adapters {
 		$xml = self::vwv_xml( $response['body'] );
 		if ( is_wp_error( $xml ) || 'Invalidation' !== $xml->getName() || ! preg_match( '/^[A-Z0-9]{3,128}$/D', (string) $xml->{'Id'} ) || ! in_array( (string) $xml->{'Status'}, array( 'InProgress', 'Completed' ), true ) ) {
 			return self::vwv_error( 'response' );
+		}
+		if ( isset( $input['paths'], $input['caller_reference'] ) ) {
+			if ( ! is_array( $input['paths'] ) || ! array_is_list( $input['paths'] ) || 1 > count( $input['paths'] ) || 1000 < count( $input['paths'] ) || ! self::vwv_text( $input['caller_reference'], 128 ) || '' === $input['caller_reference'] ) {
+				return self::vwv_error( 'response' );
+			}
+			$expected_paths = array();
+			foreach ( array_unique( $input['paths'], SORT_REGULAR ) as $expected_path ) {
+				if ( ! is_string( $expected_path ) || ! str_starts_with( $expected_path, '/' ) || ! self::vwv_key( substr( $expected_path, 1 ), $prefix, false ) ) {
+					return self::vwv_error( 'response' );
+				}
+				$expected_paths[] = '/' . self::vwv_encode_path( substr( $expected_path, 1 ) );
+			}
+			$batch = $xml->{'InvalidationBatch'};
+			if ( (string) $batch->{'CallerReference'} !== $input['caller_reference'] || (string) count( $expected_paths ) !== (string) $batch->{'Paths'}->{'Quantity'} || count( $batch->{'Paths'}->{'Items'}->{'Path'} ) !== count( $expected_paths ) || array_map( 'strval', iterator_to_array( $batch->{'Paths'}->{'Items'}->{'Path'}, false ) ) !== $expected_paths ) {
+				return self::vwv_error( 'response' );
+			}
 		}
 		return array(
 			'invalidation_id'     => (string) $xml->{'Id'},
@@ -892,5 +950,255 @@ final class VWV_Storage_Adapters {
 				)
 			)
 		);
+	}
+	/**
+	 * Build a safe attachment header from the verified native member name.
+	 *
+	 * @param mixed $name Native member filename.
+	 * @return string|WP_Error Valid attachment header or typed input error.
+	 */
+	private static function vwv_attachment( mixed $name ): string|WP_Error {
+		if ( ! is_string( $name ) || '' === $name || 255 < strlen( $name ) || 1 !== preg_match( '//u', $name ) || preg_match( '/[\x00-\x1f\x7f]/', $name ) ) {
+			return self::vwv_error( 'input' );
+		}
+		$fallback = preg_replace( '/[^\x20-\x7E]|["\\\\]/', '_', $name );
+		return 'attachment; filename="' . $fallback . '"; filename*=UTF-8\'\'' . rawurlencode( $name );
+	}
+
+	/**
+	 * Read a bounded fixed CloudFront resource through the existing signer.
+	 *
+	 * @param string $path Fixed typed CloudFront API path.
+	 * @param array  $connection Existing private AWS signing connection.
+	 * @return array|WP_Error Parsed XML and response identity, never credentials.
+	 */
+	private static function vwv_cloudfront_read( string $path, array $connection ): array|WP_Error {
+		if ( ! preg_match( '~^/2020-05-31/(?:distribution|key-group|public-key|cache-policy)/[A-Za-z0-9-]{3,128}$~D', $path ) ) {
+			return self::vwv_error( 'scope' );
+		}
+		$response = self::vwv_send( 'GET', $path, array(), array(), '', $connection, 2097152 );
+		if ( is_wp_error( $response ) || 200 !== $response['status'] ) {
+			return is_wp_error( $response ) ? $response : self::vwv_error( 'response' );
+		}
+		$xml = self::vwv_xml( $response['body'] );
+		return is_wp_error( $xml ) ? $xml : array(
+			'xml'  => $xml,
+			'etag' => $response['headers']['etag'] ?? '',
+		);
+	}
+
+	/**
+	 * Verify the current native distribution, exact origin and trusted key.
+	 *
+	 * @param array $input Trusted acknowledged object and fixed origin descriptor.
+	 * @param array $config Existing private CloudFront configuration.
+	 * @param array $connection Existing AWS fixed-host signer.
+	 * @return array|WP_Error Current relationship proof or controlled fallback.
+	 */
+	private static function vwv_cloudfront_origin( array $input, array $config, array $connection ): array|WP_Error {
+		$origin = $input['origin'] ?? null;
+		$key    = $input['key'] ?? null;
+		$domain = $config['domain'] ?? '';
+		if ( isset( $input['version_id'] ) || ! is_array( $origin ) || array_keys( $origin ) !== array( 'provider', 'host', 'path', 'prefix' ) || ( $origin['provider'] ?? null ) !== ( $config['origin_provider'] ?? null ) || ! in_array( $origin['provider'], array( 's3', 'r2', 'wasabi', 'digitalocean' ), true ) || ! is_string( $origin['host'] ) || ! preg_match( '/^[a-z0-9.-]+$/D', $origin['host'] ) || ! preg_match( '~^/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$~D', $origin['path'] ) || ! self::vwv_key( $key, $origin['prefix'], false ) || ! is_string( $domain ) || ! preg_match( '/^d[a-z0-9]{5,62}\.cloudfront\.net$/D', $domain ) ) {
+			return self::vwv_error( 'origin' );
+		}
+		$host_ok = match ( $origin['provider'] ) {
+			's3' => 1 === preg_match( '/^s3\.[a-z0-9-]+\.amazonaws\.com$/D', $origin['host'] ),
+			'r2' => 1 === preg_match( '/^[a-f0-9]{32}(?:\.(?:eu|fedramp|us))?\.r2\.cloudflarestorage\.com$/D', $origin['host'] ),
+			'wasabi' => 1 === preg_match( '/^s3(?:\.[a-z0-9-]+)?\.wasabisys\.com$/D', $origin['host'] ),
+			'digitalocean' => 1 === preg_match( '/^[a-z0-9]+\.digitaloceanspaces\.com$/D', $origin['host'] ),
+		};
+		if ( ! $host_ok ) {
+			return self::vwv_error( 'origin' );
+		}
+		$path = '/2020-05-31/distribution/' . $config['distribution_id'];
+		$read = self::vwv_cloudfront_read( $path, $connection );
+		if ( is_wp_error( $read ) || 'Distribution' !== $read['xml']->getName() || 'Deployed' !== (string) $read['xml']->{'Status'} || (string) $read['xml']->{'Id'} !== $config['distribution_id'] || (string) $read['xml']->{'DomainName'} !== $domain || 'true' !== (string) $read['xml']->{'DistributionConfig'}->{'Enabled'} || '' === $read['etag'] ) {
+			return self::vwv_error( 'origin_distribution' );
+		}
+		$distribution = $read['xml']->{'DistributionConfig'};
+		if ( '' !== (string) $distribution->{'ContinuousDeploymentPolicyId'} || '' !== (string) $distribution->{'ConnectionFunctionAssociation'}->{'Id'} || 'true' === (string) $distribution->{'Staging'} ) {
+			return self::vwv_error( 'origin_distribution' );
+		}
+		$behavior = self::vwv_cloudfront_behavior( $distribution, $key );
+		if ( is_wp_error( $behavior ) || 'true' !== (string) $behavior->{'TrustedKeyGroups'}->{'Enabled'} || ! self::vwv_cloudfront_count( $behavior->{'AllowedMethods'}, 'Method', 7 ) || ! in_array( 'GET', array_map( 'strval', iterator_to_array( $behavior->{'AllowedMethods'}->{'Items'}->{'Method'}, false ) ), true ) || ! in_array( 'HEAD', array_map( 'strval', iterator_to_array( $behavior->{'AllowedMethods'}->{'Items'}->{'Method'}, false ) ), true ) || ! in_array( (string) $behavior->{'ViewerProtocolPolicy'}, array( 'https-only', 'redirect-to-https' ), true ) || ! self::vwv_cloudfront_count( $behavior->{'LambdaFunctionAssociations'}, 'LambdaFunctionAssociation', 100 ) || '0' !== (string) $behavior->{'LambdaFunctionAssociations'}->{'Quantity'} || ! self::vwv_cloudfront_count( $behavior->{'FunctionAssociations'}, 'FunctionAssociation', 100 ) || '0' !== (string) $behavior->{'FunctionAssociations'}->{'Quantity'} || '' !== (string) $behavior->{'ResponseHeadersPolicyId'} ) {
+			return self::vwv_error( 'origin_behavior' );
+		}
+		if ( '' !== (string) $behavior->{'CachePolicyId'} ) {
+			$cache = self::vwv_cloudfront_read( '/2020-05-31/cache-policy/' . (string) $behavior->{'CachePolicyId'}, $connection );
+			if ( is_wp_error( $cache ) || 'CachePolicy' !== $cache['xml']->getName() || (string) $cache['xml']->{'Id'} !== (string) $behavior->{'CachePolicyId'} || '0' !== (string) $cache['xml']->{'CachePolicyConfig'}->{'MinTTL'} ) {
+				return self::vwv_error( 'origin_cache' );
+			}
+		} elseif ( '0' !== (string) $behavior->{'MinTTL'} ) {
+			return self::vwv_error( 'origin_cache' );
+		}
+		$matched        = false;
+		$private_origin = $origin;
+		$matches        = 0;
+		if ( ! self::vwv_cloudfront_count( $distribution->{'Origins'}, 'Origin', 100 ) ) {
+			return self::vwv_error( 'origin_capacity' );
+		}
+		foreach ( $distribution->{'Origins'}->{'Items'}->{'Origin'} as $item ) {
+			if ( (string) $item->{'Id'} !== (string) $behavior->{'TargetOriginId'} ) {
+				continue;
+			}
+			++$matches;
+			$origin_host = (string) $item->{'DomainName'};
+			$origin_path = (string) $item->{'OriginPath'};
+			$bucket_host = substr( $origin['path'], 1 ) . '.' . $origin['host'];
+			$matched     = ( $origin_host === $origin['host'] && $origin_path === $origin['path'] ) || ( $origin_host === $bucket_host && '' === $origin_path );
+			if ( isset( $item->{'CustomOriginConfig'} ) && 'https-only' !== (string) $item->{'CustomOriginConfig'}->{'OriginProtocolPolicy'} ) {
+				$matched = false;
+			}
+			if ( $matched ) {
+				$private_origin['host'] = $origin_host;
+				$private_origin['path'] = $origin_path;
+			}
+		}
+		if ( 1 !== $matches || ! $matched || is_wp_error( self::vwv_cloudfront_key( $behavior, $read['xml']->{'ActiveTrustedKeyGroups'}, $config, $connection ) ) || is_wp_error( self::vwv_origin_private( $origin, $input ) ) || ( $private_origin !== $origin && is_wp_error( self::vwv_origin_private( $private_origin, $input ) ) ) ) {
+			return self::vwv_error( 'origin_relationship' );
+		}
+		$fresh = self::vwv_cloudfront_read( $path, $connection );
+		if ( is_wp_error( $fresh ) || $fresh['etag'] !== $read['etag'] ) {
+			return self::vwv_error( 'origin_changed' );
+		}
+		return array(
+			'verified'          => true,
+			'distribution_etag' => $read['etag'],
+			'origin_sha256'     => hash( 'sha256', wp_json_encode( $origin ) ),
+			'key_id'            => $config['public_key_id'],
+		);
+	}
+
+	/**
+	 * Select the actual ordered path behavior without interpreting executable code.
+	 *
+	 * @param SimpleXMLElement $distribution Actual distribution configuration.
+	 * @param string           $key Exact raw object key.
+	 * @return SimpleXMLElement|WP_Error Effective behavior or unsupported relation.
+	 */
+	private static function vwv_cloudfront_behavior( SimpleXMLElement $distribution, string $key ): SimpleXMLElement|WP_Error {
+		if ( ! self::vwv_cloudfront_count( $distribution->{'CacheBehaviors'}, 'CacheBehavior', 100 ) ) {
+			return self::vwv_error( 'origin_capacity' );
+		}
+		$behaviors = isset( $distribution->{'CacheBehaviors'}->{'Items'} ) ? $distribution->{'CacheBehaviors'}->{'Items'}->{'CacheBehavior'} : array();
+		foreach ( $behaviors as $behavior ) {
+			$pattern = (string) $behavior->{'PathPattern'};
+			if ( '' === $pattern || 255 < strlen( $pattern ) || preg_match( '/[\x00-\x1f\x7f]/', $pattern ) ) {
+				return self::vwv_error( 'origin_behavior' );
+			}
+			$regex = str_replace( array( '\*', '\?' ), array( '.*', '.' ), preg_quote( ltrim( $pattern, '/' ), '~' ) );
+			if ( preg_match( '~^' . $regex . '$~D', $key ) ) {
+				return $behavior;
+			}
+		}
+		return isset( $distribution->{'DefaultCacheBehavior'} ) ? $distribution->{'DefaultCacheBehavior'} : self::vwv_error( 'origin_behavior' );
+	}
+
+	/**
+	 * Match the actual trusted key group and configured private/public key pair.
+	 *
+	 * @param SimpleXMLElement $behavior Actual matched cache behavior.
+	 * @param SimpleXMLElement $active Actual deployed active key groups.
+	 * @param array            $config Existing private signing configuration.
+	 * @param array            $connection Existing AWS connection.
+	 * @return true|WP_Error Actual trusted key match or fallback reason.
+	 */
+	private static function vwv_cloudfront_key( SimpleXMLElement $behavior, SimpleXMLElement $active, array $config, array $connection ): true|WP_Error {
+		$trusted = false;
+		if ( ! self::vwv_cloudfront_count( $behavior->{'TrustedKeyGroups'}, 'KeyGroup', 100 ) || 'true' !== (string) $active->{'Enabled'} || ! self::vwv_cloudfront_count( $active, 'KeyGroup', 100 ) || ! function_exists( 'openssl_pkey_get_private' ) || ! function_exists( 'openssl_pkey_get_public' ) || ! function_exists( 'openssl_pkey_get_details' ) ) {
+			return self::vwv_error( 'origin_key' );
+		}
+		$active_groups = array();
+		foreach ( $active->{'Items'}->{'KeyGroup'} as $active_group ) {
+			if ( ! self::vwv_cloudfront_count( $active_group->{'KeyPairIds'}, 'KeyPairId', 100 ) ) {
+				return self::vwv_error( 'origin_key' );
+			}
+			foreach ( $active_group->{'KeyPairIds'}->{'Items'}->{'KeyPairId'} as $pair_id ) {
+				if ( (string) $pair_id === $config['public_key_id'] ) {
+					$active_groups[] = (string) $active_group->{'KeyGroupId'};
+				}
+			}
+		}
+		foreach ( $behavior->{'TrustedKeyGroups'}->{'Items'}->{'KeyGroup'} as $group_id ) {
+			$group = self::vwv_cloudfront_read( '/2020-05-31/key-group/' . (string) $group_id, $connection );
+			if ( is_wp_error( $group ) || 'KeyGroup' !== $group['xml']->getName() || (string) $group['xml']->{'Id'} !== (string) $group_id || ! isset( $group['xml']->{'KeyGroupConfig'}->{'Items'}->{'PublicKey'} ) || 100 < count( $group['xml']->{'KeyGroupConfig'}->{'Items'}->{'PublicKey'} ) ) {
+				return self::vwv_error( 'origin_key' );
+			}
+			foreach ( $group['xml']->{'KeyGroupConfig'}->{'Items'}->{'PublicKey'} as $public_id ) {
+				$trusted = $trusted || ( (string) $public_id === $config['public_key_id'] && in_array( (string) $group_id, $active_groups, true ) );
+			}
+		}
+		$public = self::vwv_cloudfront_read( '/2020-05-31/public-key/' . $config['public_key_id'], $connection );
+		if ( ! $trusted || is_wp_error( $public ) || 'PublicKey' !== $public['xml']->getName() || (string) $public['xml']->{'Id'} !== $config['public_key_id'] || ! is_string( $config['private_key'] ?? null ) ) {
+			return self::vwv_error( 'origin_key' );
+		}
+		$private_key = openssl_pkey_get_private( $config['private_key'] );
+		$public_key  = openssl_pkey_get_public( (string) $public['xml']->{'PublicKeyConfig'}->{'EncodedKey'} );
+		if ( false === $private_key || false === $public_key ) {
+			return self::vwv_error( 'origin_key' );
+		}
+		$private_details = openssl_pkey_get_details( $private_key );
+		$public_details  = openssl_pkey_get_details( $public_key );
+		return is_array( $private_details ) && is_array( $public_details ) && ( $private_details['key'] ?? null ) === ( $public_details['key'] ?? null ) ? true : self::vwv_error( 'origin_key' );
+	}
+
+	/**
+	 * Verify exact known object denial without signed headers or redirects.
+	 *
+	 * @param array $origin Fixed server-derived origin descriptor.
+	 * @param array $input Exact acknowledged object selector.
+	 * @return true|WP_Error Both methods deny the actual private object.
+	 */
+	private static function vwv_origin_private( array $origin, array $input ): true|WP_Error {
+		$url = 'https://' . $origin['host'] . $origin['path'] . '/' . self::vwv_encode_path( $input['key'] );
+		if ( isset( $input['version_id'] ) ) {
+			if ( ! self::vwv_text( $input['version_id'], 2048 ) || '' === $input['version_id'] ) {
+				return self::vwv_error( 'origin' );
+			}
+			$url .= '?versionId=' . rawurlencode( $input['version_id'] );
+		}
+		foreach ( array( 'GET', 'HEAD' ) as $method ) {
+			$response = wp_safe_remote_request(
+				$url,
+				array(
+					'method'              => $method,
+					'headers'             => array( 'range' => 'bytes=0-0' ),
+					'timeout'             => 10,
+					'redirection'         => 0,
+					'sslverify'           => true,
+					'cookies'             => array(),
+					'limit_response_size' => 1,
+					'decompress'          => false,
+				)
+			);
+			if ( is_wp_error( $response ) || ! in_array( wp_remote_retrieve_response_code( $response ), array( 403, 404 ), true ) ) {
+				return self::vwv_error( 'origin_public_or_unknown' );
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Match a bounded CloudFront XML list to its explicit quantity.
+	 *
+	 * @param SimpleXMLElement $collection Provider list.
+	 * @param string           $item Native item element.
+	 * @param int              $maximum Accepted item ceiling.
+	 * @return bool
+	 */
+	private static function vwv_cloudfront_count( SimpleXMLElement $collection, string $item, int $maximum ): bool {
+		$quantity = (string) $collection->{'Quantity'};
+		if ( ! isset( $collection->{'Quantity'} ) || 1 !== count( $collection->{'Quantity'} ) || 1 !== preg_match( '/^(?:0|[1-9][0-9]{0,2})$/D', $quantity ) || $maximum < (int) $quantity ) {
+			return false;
+		}
+		if ( ! isset( $collection->{'Items'} ) ) {
+			return '0' === $quantity;
+		}
+		if ( 1 !== count( $collection->{'Items'} ) ) {
+			return false;
+		}
+		$count = isset( $collection->{'Items'}->{$item} ) ? count( $collection->{'Items'}->{$item} ) : 0;
+		return $count === (int) $quantity && count( $collection->{'Items'}->children() ) === $count;
 	}
 }

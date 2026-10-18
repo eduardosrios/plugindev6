@@ -61,19 +61,7 @@ final class VWV_Store {
 	 * @return array
 	 */
 	public static function vwv_settings() {
-		$defaults = array(
-			'logging_enabled'     => true,
-			'ip_collection'       => 'anonymized',
-			'retention_days'      => 30,
-			'max_upload_mb'       => 64,
-			'allowed_extensions'  => 'pdf,txt,csv,jpg,jpeg,png,gif,webp,avif,docx,xlsx,pptx,odt,ods,odp,zip,mp3,mp4',
-			'denial_page'         => 0,
-			'delete_on_uninstall' => false,
-			'providers'           => array(),
-			'auto_protect'        => false,
-			'auto_types'          => array(),
-			'auto_roles'          => array(),
-		);
+		$defaults = self::vwv_settings_defaults();
 		$saved    = get_option( 'vwv_settings', array() );
 		return array_merge( $defaults, is_array( $saved ) ? array_intersect_key( $saved, $defaults ) : array() );
 	}
@@ -89,29 +77,12 @@ final class VWV_Store {
 	 */
 	public static function vwv_save_settings( array $patch ) {
 		$settings = self::vwv_settings();
-		foreach ( $patch as $key => $value ) {
-			if ( ! array_key_exists( $key, $settings ) ) {
-				return new WP_Error( 'vwv_setting', __( 'Unknown setting.', 'vaultweave' ) );
-			}
-			if ( is_bool( $settings[ $key ] ) ) {
-				if ( ! is_bool( $value ) ) {
-					return new WP_Error( 'vwv_setting_type', __( 'A switch must be on or off.', 'vaultweave' ) );
-				}
-			} elseif ( is_int( $settings[ $key ] ) ) {
-				if ( ! is_int( $value ) || $value < 0 ) {
-					return new WP_Error( 'vwv_setting_type', __( 'Enter a valid nonnegative number.', 'vaultweave' ) );
-				}
-			} elseif ( is_array( $settings[ $key ] ) ) {
-				if ( ! is_array( $value ) ) {
-					return new WP_Error( 'vwv_setting_type', __( 'Enter a valid list.', 'vaultweave' ) );
-				}
-			} elseif ( ! is_string( $value ) ) {
-				return new WP_Error( 'vwv_setting_type', __( 'Enter valid text.', 'vaultweave' ) );
-			}
-			$settings[ $key ] = $value;
+		if ( array_diff_key( $patch, self::vwv_settings_defaults() ) ) {
+			return new WP_Error( 'vwv_setting', __( 'Unknown setting.', 'vaultweave' ) );
 		}
-		if ( ! in_array( $settings['ip_collection'], array( 'none', 'anonymized', 'full' ), true ) || $settings['retention_days'] > 3650 || $settings['max_upload_mb'] < 1 || $settings['max_upload_mb'] > 2048 ) {
-			return new WP_Error( 'vwv_setting_range', __( 'A setting is outside its permitted range.', 'vaultweave' ) );
+		$settings = self::vwv_validate_settings( array_replace( $settings, $patch ) );
+		if ( is_wp_error( $settings ) ) {
+			return $settings;
 		}
 		update_option( 'vwv_settings', $settings, false );
 		return $settings;
@@ -283,10 +254,12 @@ final class VWV_Store {
 	 * @param string $type Job type.
 	 * @param array  $payload Internal bounded values.
 	 * @param string $deduplication_key Stable logical operation key.
+	 * @param int    $due Optional. Initial native UTC due timestamp; zero means immediate. Maximum one year ahead.
 	 * @return int|WP_Error
 	 */
-	public static function vwv_job( $type, array $payload, $deduplication_key ) {
-		if ( ! is_string( $type ) || ! preg_match( '/^[a-z][a-z0-9_]{0,63}$/D', $type ) || ! is_string( $deduplication_key ) || '' === $deduplication_key || strlen( $deduplication_key ) > 512 || strlen( (string) wp_json_encode( $payload ) ) > 65536 ) {
+	public static function vwv_job( $type, array $payload, $deduplication_key, $due = 0 ) {
+		$now = time();
+		if ( ! is_string( $type ) || ! preg_match( '/^[a-z][a-z0-9_]{0,63}$/D', $type ) || ! is_string( $deduplication_key ) || '' === $deduplication_key || strlen( $deduplication_key ) > 512 || strlen( (string) wp_json_encode( $payload ) ) > 65536 || ! is_int( $due ) || $due < 0 || ( 0 !== $due && ( $due < $now || $due > $now + YEAR_IN_SECONDS ) ) ) {
 			return new WP_Error( 'vwv_job_input', __( 'The background operation is invalid or too large.', 'vaultweave' ) );
 		}
 		$key   = hash( 'sha256', $type . ':' . $deduplication_key );
@@ -316,7 +289,7 @@ final class VWV_Store {
 			'key'      => $key,
 			'status'   => 'pending',
 			'attempts' => 0,
-			'due'      => time(),
+			'due'      => 0 === $due ? $now : $due,
 		);
 		if ( ! add_post_meta( $id, '_vwv_job', wp_slash( $job ), true ) ) {
 			return new WP_Error( 'vwv_job_save', __( 'The background operation could not be saved.', 'vaultweave' ) );
@@ -337,7 +310,7 @@ final class VWV_Store {
 			update_post_meta( $id, '_vwv_job', wp_slash( $job ) );
 			return is_wp_error( $accepted ) ? $accepted : (int) $accepted['jobs'][ $key ];
 		}
-		wp_schedule_single_event( time() + 1, 'vwv_job_wake', array( $id ) );
+		wp_schedule_single_event( 0 === $due ? $now + 1 : max( $now + 1, $due ), 'vwv_job_wake', array( $id ) );
 		return $id;
 	}
 
@@ -406,5 +379,198 @@ final class VWV_Store {
 		wp_clear_scheduled_hook( 'vwv_maintenance' );
 		wp_clear_scheduled_hook( 'vwv_jobs_tick' );
 		wp_unschedule_hook( 'vwv_job_wake' );
+	}
+
+	/**
+	 * Hashes logical publication identity without exporting private source paths.
+	 *
+	 * @since 1.0.0
+	 * @param array $record Internal exact native record.
+	 * @return string Logical result digest; it does not authorize file bytes.
+	 */
+	public static function vwv_notice_result( array $record ) {
+		$version = $record['current'] ?? '';
+		return hash( 'sha256', maybe_serialize( array( $record['id'] ?? 0, $version, $record['versions'][ $version ] ?? null, $record['fields'] ?? array() ) ) );
+	}
+
+	/**
+	 * Verifies one signed immutable publication receipt against its native file.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Actual native file ID.
+	 * @param array $receipt Persisted operation receipt.
+	 * @return bool Whether the actual producer signature and retained version match.
+	 */
+	public static function vwv_notice_receipt( $file, array $receipt ) {
+		$signature = $receipt['signature'] ?? null;
+		unset( $receipt['signature'], $receipt['ack'] );
+		$record = self::vwv_record( $file );
+		return ! is_wp_error( $record ) && 1 === ( $receipt['schema'] ?? null ) && ( $receipt['file'] ?? null ) === $file && is_string( $signature ) && hash_equals( hash_hmac( 'sha256', maybe_serialize( $receipt ), wp_salt( 'auth' ) ), $signature ) && is_string( $receipt['version'] ?? null ) && isset( $record['versions'][ $receipt['version'] ] ) && ( $receipt['manifest'] ?? null ) === hash( 'sha256', maybe_serialize( $record['versions'][ $receipt['version'] ] ) );
+	}
+
+	/**
+	 * Publishes a real authorized record transition and its recoverable receipt.
+	 *
+	 * The transition remains pure and is retried by existing record CAS. Source
+	 * authority is checked natively; neither callback true nor a browser claim
+	 * establishes publication. Notice failure cannot undo already copied bytes.
+	 *
+	 * @since 1.0.0
+	 * @param int      $file Actual native file ID.
+	 * @param callable $transition Existing authorized pure record patch callback.
+	 * @param array    $operation Kind/operation/first and optional native source proof.
+	 * @return array|WP_Error Actual committed record or prepublication failure.
+	 */
+	public static function vwv_notice_record( $file, callable $transition, array $operation ) {
+		if ( ! is_int( $file ) || $file < 1 || ! in_array( $operation['kind'] ?? null, array( 'upload', 'edit' ), true ) || ! is_string( $operation['operation'] ?? null ) || ! preg_match( '/^[a-zA-Z0-9_.:\-]{1,128}$/D', $operation['operation'] ) || ! is_bool( $operation['first'] ?? null ) ) {
+			return new WP_Error( 'vwv_notice_source', __( 'The publication receipt is invalid.', 'vaultweave' ) );
+		}
+		$actor     = get_current_user_id();
+		$retention = self::vwv_settings()['retention_days'] ?? 0;
+		$saved     = self::vwv_mutate_record(
+			$file,
+			static function ( $record ) use ( $file, $actor, $transition, $operation, $retention ) {
+				$source    = $operation['proof'] ?? null;
+				$authority = is_object( $source ) && class_exists( 'VWV_Source_Runtime' ) ? VWV_Source_Runtime::vwv_import_authority( $source ) : false;
+				$native    = $actor > 0 && get_current_user_id() === $actor && ( current_user_can( 'manage_vwv' ) || ( $record['owner'] === $actor && current_user_can( 'manage_own_vwv' ) ) || ( $record['owner'] === $actor && current_user_can( 'upload_vwv' ) && 'upload' === $operation['kind'] ) );
+				if ( ! $native && ( ! is_object( $source ) || is_wp_error( $authority ) || false === $authority ) ) {
+					return new WP_Error( 'vwv_notice_authority', __( 'The publication is no longer authorized.', 'vaultweave' ) );
+				}
+				$patch = $transition( $record );
+				if ( is_wp_error( $patch ) || ! is_array( $patch ) ) {
+					return is_wp_error( $patch ) ? $patch : new WP_Error( 'vwv_notice_source', __( 'The publication receipt is invalid.', 'vaultweave' ) );
+				}
+				$next = array_merge( $record, $patch );
+				if ( 'protected' !== ( $next['status'] ?? null ) || ( self::vwv_notice_result( $next ) === self::vwv_notice_result( $record ) && 'protected' === ( $record['status'] ?? null ) ) ) {
+					return $patch;
+				}
+				$version = $next['current'] ?? null;
+				$entry   = is_string( $version ) ? ( $next['versions'][ $version ] ?? null ) : null;
+				if ( ! is_array( $entry ) || ! is_array( $entry['members'] ?? null ) || ! $entry['members'] || count( $entry['members'] ) > 1000 ) {
+					return new WP_Error( 'vwv_notice_source', __( 'The immutable publication definition is invalid.', 'vaultweave' ) );
+				}
+				foreach ( $entry['members'] as $member ) {
+					if ( ! is_array( $member ) || ! VWV_Vault::vwv_valid_member( $member ) ) {
+						return new WP_Error( 'vwv_notice_source', __( 'The immutable publication definition is invalid.', 'vaultweave' ) );
+					}
+				}
+				$integration = $next['integration'] ?? array();
+				$receipts    = $integration['notices'] ?? array(
+					'operations' => array(),
+					'first'      => null,
+				);
+				if ( ! is_array( $receipts ) || ! is_array( $receipts['operations'] ?? null ) || ! array_key_exists( 'first', $receipts ) ) {
+					return new WP_Error( 'vwv_notice_capacity', __( 'Publication receipts need maintenance before another file change.', 'vaultweave' ) );
+				}
+				if ( is_int( $retention ) && $retention > 0 ) {
+					$cutoff       = time() - $retention * DAY_IN_SECONDS;
+					$notice_state = VWV_Admission::vwv_read();
+					foreach ( $receipts['operations'] as $receipt_key => $old_receipt ) {
+												$fact_key = hash( 'sha256', maybe_serialize( array( $old_receipt['kind'] ?? '', 'file', $file, $receipt_key, $old_receipt['result'] ?? '' ) ) );
+						if ( ! is_wp_error( $notice_state ) && ! isset( $notice_state['workflows']['notices']['facts'][ $fact_key ] ) && $receipt_key !== $receipts['first'] && true === ( $old_receipt['ack'] ?? null ) && is_int( $old_receipt['time'] ?? null ) && $old_receipt['time'] < $cutoff ) {
+							unset( $receipts['operations'][ $receipt_key ] );
+						}
+					}
+				}
+				$first = $operation['first'] && null === $receipts['first'];
+				if ( $first && ! in_array( $record['status'] ?? null, array( 'pending', 'pending_review' ), true ) ) {
+					return new WP_Error( 'vwv_notice_source', __( 'The first publication transition is invalid.', 'vaultweave' ) );
+				}
+				$result = self::vwv_notice_result( $next );
+				$key    = hash( 'sha256', $file . ':' . $operation['kind'] . ':' . $operation['operation'] . ':' . $result );
+				if ( ! isset( $receipts['operations'][ $key ] ) ) {
+					if ( count( $receipts['operations'] ) >= 100 ) {
+						return new WP_Error( 'vwv_notice_capacity', __( 'Publication receipts need maintenance before another file change.', 'vaultweave' ) );
+					}
+					$receipt                        = array(
+						'schema'   => 1,
+						'kind'     => $operation['kind'],
+						'file'     => $file,
+						'time'     => time(),
+						'result'   => $result,
+						'first'    => $first,
+						'version'  => $version,
+						'manifest' => hash( 'sha256', maybe_serialize( $entry ) ),
+					);
+					$receipt['signature']           = hash_hmac( 'sha256', maybe_serialize( $receipt ), wp_salt( 'auth' ) );
+					$receipt['ack']                 = false;
+					$receipts['operations'][ $key ] = $receipt;
+				}
+				if ( $first ) {
+					$receipts['first'] = $key;
+				}
+				$integration['notices'] = $receipts;
+				$patch['integration']   = $integration;
+				return $patch;
+			}
+		);
+		if ( ! is_wp_error( $saved ) && class_exists( 'VWV_Workflows' ) ) {
+			foreach ( $saved['integration']['notices']['operations'] ?? array() as $key => $receipt ) {
+				if ( false === ( $receipt['ack'] ?? null ) ) {
+					VWV_Workflows::vwv_commit_record_event( $file, $key );
+				}
+			}
+		}
+		return $saved;
+	}
+	/**
+	 * Returns the canonical defaults without reading saved state.
+	 *
+	 * @since 1.0.0
+	 * @return array Complete settings defaults.
+	 */
+	public static function vwv_settings_defaults() {
+		return array(
+			'logging_enabled'     => true,
+			'ip_collection'       => 'anonymized',
+			'retention_days'      => 30,
+			'max_upload_mb'       => 64,
+			'allowed_extensions'  => 'pdf,txt,csv,jpg,jpeg,png,gif,webp,avif,docx,xlsx,pptx,odt,ods,odp,zip,mp3,mp4',
+			'denial_page'         => 0,
+			'delete_on_uninstall' => false,
+			'providers'           => array(),
+			'auto_protect'        => false,
+			'auto_types'          => array(),
+			'auto_roles'          => array(),
+			'elementor_enabled'   => false,
+		);
+	}
+
+	/**
+	 * Validates a complete settings candidate without effects.
+	 *
+	 * @since 1.0.0
+	 * @param array $settings Complete candidate including internal providers.
+	 * @return array|WP_Error Valid settings or the offending recognized key.
+	 */
+	public static function vwv_validate_settings( array $settings ) {
+		$defaults = self::vwv_settings_defaults();
+		if ( count( $settings ) !== count( $defaults ) || array_diff_key( $settings, $defaults ) || array_diff_key( $defaults, $settings ) ) {
+			return new WP_Error( 'vwv_setting', __( 'Unknown or missing setting.', 'vaultweave' ) );
+		}
+		foreach ( $defaults as $key => $default ) {
+			$value = $settings[ $key ];
+			$valid = gettype( $value ) === gettype( $default );
+			if ( is_int( $default ) ) {
+				$valid = $valid && $value >= 0;
+			}
+			if ( in_array( $key, array( 'auto_types', 'auto_roles' ), true ) && is_array( $value ) ) {
+				$valid = $valid && array_is_list( $value );
+				foreach ( $value as $item ) {
+					$valid = $valid && is_string( $item );
+				}
+			}
+			if ( 'ip_collection' === $key ) {
+				$valid = $valid && in_array( $value, array( 'none', 'anonymized', 'full' ), true );
+			} elseif ( 'retention_days' === $key ) {
+				$valid = $valid && $value <= 3650;
+			} elseif ( 'max_upload_mb' === $key ) {
+				$valid = $valid && $value >= 1 && $value <= 2048;
+			}
+			if ( ! $valid ) {
+				return new WP_Error( 'vwv_setting_value', __( 'A setting has an invalid type or is outside its permitted range.', 'vaultweave' ), array( 'field' => $key ) );
+			}
+		}
+		return $settings;
 	}
 }
