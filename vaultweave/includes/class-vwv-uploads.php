@@ -30,6 +30,177 @@ final class VWV_Uploads {
 	private static $vwv_upload_name = '';
 
 	/**
+	 * Original publishing session retained only while its native tail executes.
+	 *
+	 * @var array
+	 */
+	private static $vwv_publication = array();
+
+	/**
+	 * Derives current facts only from the original private publishing frame.
+	 *
+	 * @since 1.0.0
+	 * @return array|WP_Error Current factual source tuple, without its secret.
+	 */
+	public static function vwv_publication_context() {
+		$frame = self::$vwv_publication;
+		if ( ! $frame ) {
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		$entry = self::vwv_session( $frame['id'], $frame['secret'] );
+		if ( is_wp_error( $entry ) || $entry !== $frame['entry'] || 'publishing' !== $entry['status'] || ! self::vwv_hex( $entry['sha256'], 64 ) ) {
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		$facts = array();
+		foreach ( array( 'owner', 'title', 'description', 'name', 'mime', 'size', 'sha256', 'operation' ) as $key ) {
+			$facts[ $key ] = $entry[ $key ];
+		}
+		$facts['session'] = $frame['id'];
+		$facts['source']  = self::vwv_source( $frame['id'], $entry );
+		$facts['file']    = $frame['file'];
+		return $facts;
+	}
+
+	/**
+	 * Initializes only an absent fixed default for the original pending upload.
+	 *
+	 * Native getters and provider observation stay outside the retrying CAS.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Actual private pending file selected by the native path.
+	 * @return array|WP_Error Saved Admission state, or conservative refusal.
+	 */
+	public static function vwv_initialize_publication( int $file ) {
+		$facts = self::vwv_publication_context();
+		$frame = self::$vwv_publication;
+		if ( is_wp_error( $facts ) || ( 0 !== $facts['file'] && $file !== $facts['file'] ) || ! self::vwv_partial( $file, $frame['id'], $frame['entry'] ) ) {
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		$record      = VWV_Store::vwv_record( $file );
+		$state       = VWV_Admission::vwv_read();
+		$observation = is_wp_error( $state ) ? $state : self::vwv_upload_observe( $state, $frame['id'], $frame['entry'] );
+		if ( is_wp_error( $record ) || is_wp_error( $observation ) || array_key_exists( $file, $state['policies'] ) || ( ! is_array( $state['workflows']['events'] ?? array() ) || array_key_exists( $file, $state['workflows']['events'] ?? array() ) ) ) {
+			if ( is_array( $observation ) ) {
+				self::vwv_bot_forget( $observation['scope'] );
+			}
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		try {
+			if ( self::vwv_publication_context() !== $facts || VWV_Store::vwv_record( $file ) !== $record || ! self::vwv_partial( $file, $frame['id'], $frame['entry'] ) ) {
+				return self::vwv_error( 'publication_uncertain' );
+			}
+			$result = VWV_Admission::vwv_change(
+				static function ( $candidate ) use ( $file, $state, $frame, $observation ) {
+					if ( ( $candidate['uploads'] ?? null ) !== ( $state['uploads'] ?? null ) || array_key_exists( $file, $candidate['policies'] ) || ( ! is_array( $candidate['workflows']['events'] ?? array() ) || array_key_exists( $file, $candidate['workflows']['events'] ?? array() ) ) || is_wp_error( self::vwv_upload_current( $candidate, $frame['entry'], $observation ) ) ) {
+						return self::vwv_error( 'publication_uncertain' );
+					}
+					$candidate['policies'][ $file ] = VWV_Policy::vwv_defaults();
+					return $candidate;
+				}
+			);
+		} finally {
+			self::vwv_bot_forget( $observation['scope'] );
+		}
+		$current = VWV_Admission::vwv_read();
+		if ( is_wp_error( $result ) || is_wp_error( $current ) || self::vwv_publication_context() !== $facts || VWV_Store::vwv_record( $file ) !== $record || ! self::vwv_partial( $file, $frame['id'], $frame['entry'] ) || ( $current['policies'][ $file ] ?? null ) !== VWV_Policy::vwv_defaults() || ( ! is_array( $current['workflows']['events'] ?? array() ) || array_key_exists( $file, $current['workflows']['events'] ?? array() ) ) ) {
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		return $result;
+	}
+
+	/**
+	 * Runs one original import or the uniquely selected existing partial tail.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Original session identifier.
+	 * @param string $secret Original same-session secret.
+	 * @param array  $entry Exact validated publishing session.
+	 * @param int    $file Existing unique partial file, or zero for fresh intake.
+	 * @return array|WP_Error Original completion result, or uncertain publication.
+	 */
+	private static function vwv_publish( $id, $secret, array $entry, int $file = 0 ) {
+		if ( self::$vwv_publication || self::vwv_session( $id, $secret ) !== $entry ) {
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		self::$vwv_publication = array(
+			'id'     => $id,
+			'secret' => $secret,
+			'entry'  => $entry,
+			'file'   => $file,
+		);
+		try {
+			try {
+				$file = $file ? VWV_Vault::vwv_resume_upload() : VWV_Vault::vwv_import(
+					self::vwv_source( $id, $entry ),
+					array(
+						'owner'       => $entry['owner'],
+						'title'       => $entry['title'],
+						'description' => $entry['description'],
+					),
+					true
+				);
+			} catch ( Throwable $exception ) {
+				return self::vwv_error( 'publication_uncertain' );
+			}
+			if ( ! is_int( $file ) || ! self::vwv_proof( $file, $id, $entry ) ) {
+				return self::vwv_error( 'publication_uncertain' );
+			}
+			return self::vwv_complete( $id, $secret, $entry, $file );
+		} finally {
+			self::$vwv_publication = array();
+		}
+	}
+
+	/**
+	 * Detects another manifest referring to the same original assembly source.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Actual native candidate.
+	 * @param string $id Original session identifier.
+	 * @param array  $entry Exact publishing session.
+	 * @return bool Whether an unsupported related partial makes recovery uncertain.
+	 */
+	private static function vwv_publication_reference( int $file, $id, array $entry ) {
+		$record = VWV_Store::vwv_record( $file );
+		if ( is_wp_error( $record ) || ! is_array( $record['versions'] ?? null ) ) {
+			return false;
+		}
+		$source = self::vwv_source( $id, $entry );
+		foreach ( $record['versions'] as $version ) {
+			foreach ( is_array( $version['members'] ?? null ) ? $version['members'] : array() as $member ) {
+				if ( is_array( $member ) && ( $member['original'] ?? null ) === $source ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Matches only the original single-member pending manifest and both copies.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Actual native candidate.
+	 * @param string $id Original session identifier.
+	 * @param array  $entry Exact publishing session.
+	 * @return bool Whether the narrowly recoverable partial is intact.
+	 */
+	private static function vwv_partial( int $file, $id, array $entry ) {
+		$record = VWV_Store::vwv_record( $file );
+		if ( is_wp_error( $record ) || 'private' !== get_post_status( $file ) || $record['owner'] !== $entry['owner'] || 'pending' !== ( $record['status'] ?? null ) || 0 !== ( $record['attachment_id'] ?? null ) || array() !== ( $record['fields'] ?? null ) || ( array_key_exists( 'integration', $record ) && array() !== $record['integration'] ) || $record['title'] !== $entry['title'] || $record['description'] !== $entry['description'] || ! is_array( $record['versions'] ?? null ) || 1 !== count( $record['versions'] ) ) {
+			return false;
+		}
+		$version = $record['versions'][ $record['current'] ?? '' ] ?? null;
+		if ( ! is_array( $version ) || ( $version['id'] ?? null ) !== $record['current'] || ! is_array( $version['members'] ?? null ) || 1 !== count( $version['members'] ) ) {
+			return false;
+		}
+		$member = reset( $version['members'] );
+		$source = self::vwv_source( $id, $entry );
+		$target = VWV_Vault::vwv_root() . '/' . ( $member['path'] ?? '' );
+		return VWV_Vault::vwv_valid_member( $member ) && $source === $member['original'] && $member['name'] === $entry['name'] && $member['mime'] === $entry['mime'] && $member['size'] === $entry['size'] && $member['sha256'] === $entry['sha256'] && str_starts_with( $member['path'], $record['current'] . '/' ) && self::vwv_contained( $source ) && self::vwv_contained( $target ) && self::vwv_bytes( $source, $entry['size'], $entry['sha256'] ) && self::vwv_bytes( $target, $entry['size'], $entry['sha256'] );
+	}
+
+	/**
 	 * Returns fixed resource bounds, subject to lower current native settings.
 	 *
 	 * @since 1.0.0
@@ -486,23 +657,7 @@ final class VWV_Uploads {
 		if ( is_wp_error( $current ) || $current !== $entry || ! self::vwv_bytes( $source, $entry['size'], $hash ) ) {
 			return self::vwv_error( 'publication_uncertain' );
 		}
-		try {
-			$file = VWV_Vault::vwv_import(
-				$source,
-				array(
-					'owner'       => $entry['owner'],
-					'title'       => $entry['title'],
-					'description' => $entry['description'],
-				),
-				true
-			);
-		} catch ( Throwable $exception ) {
-			return self::vwv_error( 'publication_uncertain' );
-		}
-		if ( ! is_int( $file ) || ! self::vwv_proof( $file, $id, $entry ) ) {
-			return self::vwv_error( 'publication_uncertain' );
-		}
-		return self::vwv_complete( $id, $secret, $entry, $file );
+		return self::vwv_publish( $id, $secret, $entry );
 	}
 
 	/**
@@ -524,8 +679,9 @@ final class VWV_Uploads {
 		if ( 'publishing' !== $entry['status'] || ! self::vwv_hex( $entry['sha256'], 64 ) ) {
 			return self::vwv_error( 'publication_uncertain' );
 		}
-		$found = array();
-		$count = 0;
+		$found   = array();
+		$partial = array();
+		$count   = 0;
 		for ( $page = 1; $page <= 6; ++$page ) {
 			$ids = get_posts(
 				array(
@@ -547,13 +703,20 @@ final class VWV_Uploads {
 				}
 				if ( self::vwv_proof( (int) $file, $id, $entry ) ) {
 					$found[] = (int) $file;
+				} elseif ( self::vwv_partial( (int) $file, $id, $entry ) ) {
+					$partial[] = (int) $file;
+				} elseif ( self::vwv_publication_reference( (int) $file, $id, $entry ) ) {
+					return self::vwv_error( 'publication_uncertain' );
 				}
 			}
 			if ( count( $ids ) < 100 ) {
 				break;
 			}
 		}
-		return 1 === count( $found ) ? self::vwv_complete( $id, $secret, $entry, $found[0] ) : self::vwv_error( 'publication_uncertain' );
+		if ( 1 !== count( $found ) + count( $partial ) ) {
+			return self::vwv_error( 'publication_uncertain' );
+		}
+		return $partial ? self::vwv_publish( $id, $secret, $entry, $partial[0] ) : self::vwv_complete( $id, $secret, $entry, $found[0] );
 	}
 
 	/**

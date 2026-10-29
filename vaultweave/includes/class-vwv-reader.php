@@ -279,6 +279,151 @@ final class VWV_Reader {
 	}
 
 	/**
+	 * Reads one minimal pending consent target inside its original observation.
+	 *
+	 * Getters and native providers run outside Admission mutation callbacks.
+	 * Cache invalidation refreshes native post/meta reads; it is not a lock.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission snapshot.
+	 * @param int   $file Actual file ID.
+	 * @param int   $user Actual readable session account.
+	 * @return array|WP_Error ID/title/fixed state only, never a protected DTO.
+	 */
+	private static function vwv_pending_target( array $state, $file, $user ) {
+		$context = self::vwv_context();
+		if ( is_wp_error( $context ) || $context['user'] !== $user || ! is_int( $file ) || $file < 1 || ! is_callable( array( 'VWV_Policy', 'vwv_publication_consent_state' ) ) ) {
+			return self::vwv_error( 'publication' );
+		}
+		$prepared = VWV_Commerce_Runtime::vwv_prepare_consumer( array( $file ) );
+		if ( is_wp_error( $prepared ) || VWV_Admission::vwv_read() !== $state || self::vwv_context() !== $context ) {
+			return self::vwv_error( 'publication' );
+		}
+		clean_post_cache( $file );
+		wp_cache_delete( $file, 'post_meta' );
+		return VWV_Policy::vwv_with_entitlements(
+			$state,
+			array(
+				array(
+					'file' => $file,
+					'user' => $user,
+				),
+			),
+			static function () use ( $state, $file, $user, $context ) {
+				if ( self::vwv_context() !== $context || true !== VWV_Policy::vwv_publication_consent_state( $state, $file, $user ) ) {
+					return self::vwv_error( 'publication' );
+				}
+				$record = VWV_Store::vwv_record( $file );
+				if ( is_wp_error( $record ) || ! is_string( $record['title'] ?? null ) || VWV_Admission::vwv_read() !== $state || self::vwv_context() !== $context || true !== VWV_Policy::vwv_publication_consent_state( $state, $file, $user ) || VWV_Store::vwv_record( $file ) !== $record ) {
+					return self::vwv_error( 'publication' );
+				}
+				return array(
+					'id'    => $file,
+					'title' => sanitize_text_field( $record['title'] ),
+					'state' => 'awaiting_first_publication',
+				);
+			}
+		);
+	}
+
+	/**
+	 * Finds only explicitly named pending consent targets for this native session.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission snapshot.
+	 * @param int   $user Actual readable account.
+	 * @param int   $size Existing per-page limit, one through fifty.
+	 * @return array|WP_Error Bounded private page, or a section-local failure.
+	 */
+	private static function vwv_pending_files( array $state, $user, $size ) {
+		$policies = $state['policies'] ?? null;
+		$context  = self::vwv_context();
+		if ( ! is_array( $policies ) || is_wp_error( $context ) || $context['user'] !== $user ) {
+			return self::vwv_error( 'publication' );
+		}
+		$rows       = array();
+		$candidates = 0;
+		$deadline   = microtime( true ) + 10;
+		foreach ( $policies as $file => $policy ) {
+			if ( ! is_int( $file ) || $file < 1 ) {
+				continue;
+			}
+			if ( ++$candidates > 5000 || microtime( true ) > $deadline || ! is_array( $policy ) ) {
+				return self::vwv_error( 'publication_limit' );
+			}
+			if ( 'selected' !== ( $policy['audience'] ?? null ) ) {
+				continue;
+			}
+			if ( ! is_array( $policy['users'] ?? null ) || ! array_is_list( $policy['users'] ) ) {
+				return self::vwv_error( 'publication' );
+			}
+			if ( ! in_array( $user, $policy['users'], true ) ) {
+				continue;
+			}
+			$target = self::vwv_pending_target( $state, $file, $user );
+			if ( microtime( true ) > $deadline ) {
+				return self::vwv_error( 'publication_limit' );
+			}
+			if ( is_wp_error( $target ) ) {
+				continue;
+			}
+			if ( count( $rows ) >= 200 ) {
+				return self::vwv_error( 'publication_limit' );
+			}
+			$rows[] = $target;
+		}
+		if ( VWV_Admission::vwv_read() !== $state || self::vwv_context() !== $context ) {
+			return self::vwv_error( 'publication' );
+		}
+		$page  = filter_input( INPUT_GET, 'vwv_publication_page', FILTER_VALIDATE_INT );
+		$page  = null === $page ? 1 : $page;
+		$pages = max( 1, (int) ceil( count( $rows ) / $size ) );
+		if ( ! is_int( $page ) || $page < 1 || $page > $pages ) {
+			return self::vwv_error( 'publication_page' );
+		}
+		return array(
+			'rows'  => array_slice( $rows, ( $page - 1 ) * $size, $size ),
+			'page'  => $page,
+			'pages' => $pages,
+		);
+	}
+
+	/**
+	 * Renders minimal private consent rows with the existing native form controls.
+	 *
+	 * @since 1.0.0
+	 * @param array|WP_Error $pending Private page or explicit unavailable section.
+	 * @param string         $instance Unique component ID.
+	 * @return string Escaped title/state and original file subscription forms.
+	 */
+	private static function vwv_pending_html( $pending, $instance ) {
+		$html = '<h3>' . esc_html__( 'Files awaiting first publication', 'vaultweave' ) . '</h3>';
+		if ( is_wp_error( $pending ) ) {
+			return $html . '<p>' . esc_html__( 'Files awaiting first publication are temporarily unavailable. Your existing subscriptions can still be managed below.', 'vaultweave' ) . '</p>';
+		}
+		if ( ! $pending['rows'] ) {
+			return $html . '<p>' . esc_html__( 'No files are currently awaiting your first-publication consent.', 'vaultweave' ) . '</p>';
+		}
+		$html .= '<p>' . esc_html__( 'Notify me when this file is first published, in my daily or weekly digest. Later edits are not included.', 'vaultweave' ) . '</p>';
+		foreach ( $pending['rows'] as $target ) {
+			$html .= '<p>' . esc_html__( 'Awaiting first publication', 'vaultweave' ) . '</p>' . self::vwv_subscribe_form( 'file', $target, $instance );
+		}
+		if ( $pending['pages'] > 1 ) {
+			$html .= '<nav aria-label="' . esc_attr__( 'First-publication consent pages', 'vaultweave' ) . '">';
+			foreach ( array(
+				$pending['page'] - 1 => __( 'Previous consent page', 'vaultweave' ),
+				$pending['page'] + 1 => __( 'Next consent page', 'vaultweave' ),
+			) as $page => $label ) {
+				if ( $page > 0 && $page <= $pending['pages'] ) {
+					$html .= '<a href="' . esc_url( add_query_arg( 'vwv_publication_page', $page ) ) . '">' . esc_html( $label ) . '</a> ';
+				}
+			}
+			$html .= '</nav>';
+		}
+		return $html;
+	}
+
+	/**
 	 * Resolves a live file/category target without trusting supplied names.
 	 *
 	 * @since 1.0.0
@@ -294,11 +439,63 @@ final class VWV_Reader {
 		if ( 'category' === $kind ) {
 			return self::vwv_category( $target, $user );
 		}
+		$state   = VWV_Admission::vwv_read();
+		$context = self::vwv_context();
+		$record  = VWV_Store::vwv_record( $target );
+		if ( is_wp_error( $state ) || is_wp_error( $context ) || $context['user'] !== $user || is_wp_error( $record ) ) {
+			return self::vwv_error( 'target' );
+		}
+		if ( 'pending_review' === ( $record['status'] ?? null ) ) {
+			return self::vwv_pending_target( $state, $target, $user );
+		}
+		$id     = hash( 'sha256', $user . ':file:' . $target );
+		$sub    = self::vwv_own_subscription( $id, $user );
+		$event  = self::vwv_sequence( $state, $target );
 		$public = VWV_Policy::vwv_public_record( $target, $user );
-		return is_wp_error( $public ) ? $public : array(
+		if ( is_wp_error( $sub ) || 'file' !== ( $sub['kind'] ?? null ) || ( $sub['target'] ?? null ) !== $target || ! in_array( $sub['status'] ?? null, array( 'pending', 'active' ), true ) ) {
+			return new WP_Error( 'vwv_reader_first_publication', __( 'This file is already published. Subscribe to a category for future new files.', 'vaultweave' ) );
+		}
+		if ( is_wp_error( $public ) || is_wp_error( $event ) || ! is_int( $sub['cursor'] ?? null ) || ( 'active' !== ( $sub['status'] ?? null ) && ( $event < 1 || $event <= $sub['cursor'] ) ) ) {
+			return self::vwv_error( 'target' );
+		}
+		return array(
 			'id'    => $target,
 			'title' => $public['title'],
 		);
+	}
+
+	/**
+	 * Keep current ownership-only management available when access preparation fails.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admitted state.
+	 * @param int   $user Current authenticated reader.
+	 * @return array|WP_Error Generic owned subscription rows or an error.
+	 */
+	private static function vwv_unavailable_subscriptions( array $state, $user ) {
+		$subscriptions = $state['workflows']['subscriptions'] ?? null;
+		$account       = get_userdata( $user );
+		$context       = self::vwv_context();
+		if ( ! is_array( $subscriptions ) || count( $subscriptions ) > 5000 || ! $account || is_wp_error( $context ) || $context['user'] !== $user ) {
+			return self::vwv_error( 'subscriptions' );
+		}
+		$result = array();
+		foreach ( $subscriptions as $id => $sub ) {
+			if ( ! is_array( $sub ) || ( $sub['user'] ?? null ) !== $user || ( $sub['email'] ?? null ) !== strtolower( $account->user_email ) || 'unsubscribed' === ( $sub['status'] ?? null ) ) {
+				continue;
+			}
+			if ( ! is_string( $id ) || ! in_array( $sub['kind'] ?? null, array( 'file', 'category' ), true ) || ! is_int( $sub['target'] ?? null ) || $sub['target'] < 1 || ! in_array( $sub['status'] ?? null, array( 'pending', 'active' ), true ) || ! in_array( $sub['frequency'] ?? null, array( 'daily', 'weekly' ), true ) || hash( 'sha256', $user . ':' . $sub['kind'] . ':' . $sub['target'] ) !== $id ) {
+				return self::vwv_error( 'subscriptions' );
+			}
+			if ( count( $result ) >= 200 ) {
+				return self::vwv_error( 'subscription_limit' );
+			}
+			$result[ $id ] = array(
+				'title'  => 'file' === $sub['kind'] ? __( 'Unavailable file subscription', 'vaultweave' ) : __( 'Unavailable category subscription', 'vaultweave' ),
+				'status' => 'unavailable',
+			);
+		}
+		return VWV_Admission::vwv_read() === $state && self::vwv_context() === $context ? $result : self::vwv_error( 'subscriptions' );
 	}
 
 	/**
@@ -320,15 +517,22 @@ final class VWV_Reader {
 			if ( ! is_array( $sub ) || ( $sub['user'] ?? null ) !== $user || ( $sub['email'] ?? null ) !== strtolower( $account->user_email ) || 'unsubscribed' === ( $sub['status'] ?? null ) ) {
 				continue;
 			}
-			if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $id ) || ! in_array( $sub['status'] ?? null, array( 'pending', 'active' ), true ) || ! in_array( $sub['frequency'] ?? null, array( 'daily', 'weekly' ), true ) ) {
+			if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $id ) || ! in_array( $sub['status'] ?? null, array( 'pending', 'active' ), true ) || ! in_array( $sub['frequency'] ?? null, array( 'daily', 'weekly' ), true ) || ! in_array( $sub['kind'] ?? null, array( 'file', 'category' ), true ) || ! is_int( $sub['target'] ?? null ) || $sub['target'] < 1 || hash( 'sha256', $user . ':' . $sub['kind'] . ':' . $sub['target'] ) !== $id ) {
 				return self::vwv_error( 'subscriptions' );
 			}
 			$target = self::vwv_target( $sub['kind'] ?? '', $sub['target'] ?? 0, $user );
-			if ( is_wp_error( $target ) ) {
+			if ( is_wp_error( $target ) && 'file' !== $sub['kind'] ) {
 				continue;
 			}
 			if ( count( $result ) >= 200 ) {
 				return self::vwv_error( 'subscription_limit' );
+			}
+			if ( is_wp_error( $target ) ) {
+				$result[ $id ] = array(
+					'title'  => __( 'Unavailable file subscription', 'vaultweave' ),
+					'status' => 'unavailable',
+				);
+				continue;
 			}
 			$result[ $id ] = array(
 				'kind'      => $sub['kind'],
@@ -498,7 +702,20 @@ final class VWV_Reader {
 		}
 		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array_values( array_unique( $files, SORT_REGULAR ) ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
 		if ( is_wp_error( $prepared ) ) {
-			return $prepared;
+			if ( 'portal' !== $view || VWV_Admission::vwv_read() !== $state || self::vwv_context() !== $context ) {
+				return $prepared;
+			}
+			return array(
+				'view'          => $view,
+				'attributes'    => $attributes,
+				'file'          => null,
+				'favorites'     => $prepared,
+				'history'       => $prepared,
+				'notices'       => $prepared,
+				'subscriptions' => self::vwv_unavailable_subscriptions( $state, $context['user'] ),
+				'markers'       => array(),
+				'pending'       => $prepared,
+			);
 		}
 		$state  = VWV_Admission::vwv_read();
 		$reader = is_wp_error( $state ) ? $state : self::vwv_state( $state );
@@ -536,6 +753,7 @@ final class VWV_Reader {
 			'notices'       => $notices,
 			'subscriptions' => self::vwv_subscriptions( $state, $context['user'] ),
 			'markers'       => $attributes['id'] ? self::vwv_markers( array( $attributes['id'] ) ) : array(),
+			'pending'       => 'portal' === $view ? self::vwv_pending_files( $state, $context['user'], $attributes['per_page'] ) : array(),
 		);
 	}
 
@@ -888,15 +1106,21 @@ final class VWV_Reader {
 		} else {
 			$html .= '<p>' . esc_html__( 'Reader markers are temporarily unavailable.', 'vaultweave' ) . '</p>';
 		}
-		$html .= '<h3>' . esc_html__( 'Subscribe to updates', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Confirm your email code to activate a daily or weekly digest. Empty intervals are quiet; current access is checked again.', 'vaultweave' ) . '</p>';
-		$html .= self::vwv_subscribe_form(
-			'file',
-			array(
-				'id'    => $file['id'],
-				'title' => $file['title'],
-			),
-			$instance
-		);
+		$html        .= '<h3>' . esc_html__( 'New-file digests', 'vaultweave' ) . '</h3><p>' . esc_html__( 'This file is already published. Subscribe to a category for future new files.', 'vaultweave' ) . '</p>';
+		$subscription = hash( 'sha256', get_current_user_id() . ':file:' . $file['id'] );
+		$owned        = self::vwv_own_subscription( $subscription, get_current_user_id() );
+		$state        = VWV_Admission::vwv_read();
+		$sequence     = is_wp_error( $state ) ? $state : self::vwv_sequence( $state, $file['id'] );
+		if ( ! is_wp_error( $owned ) && ! is_wp_error( $sequence ) && in_array( $owned['status'] ?? null, array( 'pending', 'active' ), true ) && is_int( $owned['cursor'] ?? null ) && $sequence > $owned['cursor'] ) {
+			$html .= self::vwv_subscribe_form(
+				'file',
+				array(
+					'id'    => $file['id'],
+					'title' => $file['title'],
+				),
+				$instance
+			);
+		}
 		foreach ( $file['categories'] as $category ) {
 			$html .= self::vwv_subscribe_form(
 				'category',
@@ -924,10 +1148,14 @@ final class VWV_Reader {
 			return $html . '<p>' . esc_html__( 'Subscriptions are temporarily unavailable.', 'vaultweave' ) . '</p>';
 		}
 		if ( ! $subscriptions ) {
-			return $html . '<p>' . esc_html__( 'No current subscriptions. Open an available file to subscribe to it or its category.', 'vaultweave' ) . '</p>';
+			return $html . '<p>' . esc_html__( 'No current subscriptions. Choose an assigned file awaiting first publication, or open an available file to subscribe to its category.', 'vaultweave' ) . '</p>';
 		}
 		$html = $html . '<ul>';
 		foreach ( $subscriptions as $id => $sub ) {
+			if ( 'unavailable' === $sub['status'] ) {
+				$html .= '<li><strong>' . esc_html( $sub['title'] ) . '</strong>' . self::vwv_form( 'unsubscribe', array( 'vwv_subscription' => $id ), __( 'Unsubscribe', 'vaultweave' ) ) . '</li>';
+				continue;
+			}
 			$html .= '<li><strong>' . esc_html( $sub['title'] ) . '</strong><p>' . esc_html( 'weekly' === $sub['frequency'] ? __( 'Weekly digest', 'vaultweave' ) : __( 'Daily digest', 'vaultweave' ) ) . ' ? ' . esc_html( 'active' === $sub['status'] ? __( 'Active', 'vaultweave' ) : ( 'expired' === $sub['status'] ? __( 'Confirmation expired', 'vaultweave' ) : __( 'Awaiting confirmation', 'vaultweave' ) ) ) . '</p>';
 			if ( 'pending' === $sub['status'] ) {
 				$field = $instance . '_code_' . $id;
@@ -1007,8 +1235,13 @@ final class VWV_Reader {
 		if ( 'file' === $view ) {
 			$html .= self::vwv_file_html( $data, $instance );
 		}
+		if ( 'portal' === $view ) {
+			$html .= self::vwv_pending_html( $data['pending'], $instance );
+		}
 		$html .= '<h3>' . esc_html__( 'Favorites', 'vaultweave' ) . '</h3>';
-		if ( ! $data['favorites'] ) {
+		if ( is_wp_error( $data['favorites'] ) ) {
+			$html .= '<p>' . esc_html__( 'Favorites are temporarily unavailable.', 'vaultweave' ) . '</p>';
+		} elseif ( ! $data['favorites'] ) {
 			$html .= '<p>' . esc_html__( 'No currently available favorites. Open a file to save it here.', 'vaultweave' ) . '</p>';
 		} else {
 			$html .= '<ul>';
@@ -1032,7 +1265,7 @@ final class VWV_Reader {
 		);
 		$notices = $data['notices'];
 		if ( is_wp_error( $notices ) ) {
-			$html .= '<p>' . esc_html__( 'Notices are unavailable until the current-recipient notification source is connected.', 'vaultweave' ) . '</p>';
+			$html .= '<p>' . esc_html__( 'Notices are temporarily unavailable.', 'vaultweave' ) . '</p>';
 		} elseif ( ! $notices ) {
 			$html .= '<p>' . esc_html__( 'No current notices.', 'vaultweave' ) . '</p>';
 		} else {

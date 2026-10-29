@@ -199,6 +199,18 @@ final class VWV_Vault {
 		if ( $operation && is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) ) {
 			return new WP_Error( 'vwv_request_publication', __( 'The private request publication is no longer authorized.', 'vaultweave' ) );
 		}
+		$upload = array();
+		if ( ! $operation && ! $form_operation && ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'manage_own_vwv' ) ) {
+			$upload   = class_exists( 'VWV_Uploads' ) ? VWV_Uploads::vwv_publication_context() : null;
+			$expected = is_array( $upload ) ? array(
+				'owner'       => $upload['owner'],
+				'title'       => $upload['title'],
+				'description' => $upload['description'],
+			) : null;
+			if ( ! is_array( $upload ) || ! $pending_review || 0 !== $upload['file'] || $source !== $upload['source'] || ! self::vwv_contained( $source, self::vwv_root() . '/incoming' ) || filesize( $source ) !== $upload['size'] || hash_file( 'sha256', $source ) !== $upload['sha256'] || $expected !== $record_data ) {
+				return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
+			}
+		}
 		$uploads     = wp_get_upload_dir();
 		$source_root = $form_operation ? $form_operation['source']['root'] : ( self::vwv_contained( $source, $uploads['basedir'] ) ? $uploads['basedir'] : self::vwv_root() . '/incoming' );
 		if ( $form_operation && ( $owner !== $form_operation['mapping']['upload_owner'] || $source !== $form_operation['source']['original'] || ! self::vwv_contained( $source, $source_root ) || filesize( $source ) !== $form_operation['source']['size'] || hash_file( 'sha256', $source ) !== $form_operation['source']['sha256'] ) ) {
@@ -366,11 +378,91 @@ final class VWV_Vault {
 					return $state;
 				}
 			);
+		} elseif ( $upload ) {
+			$policy = VWV_Uploads::vwv_initialize_publication( $id );
 		} else {
 			$policy = VWV_Policy::vwv_update( $id, $record_data['policy'] ?? array(), $actor );
 		}
 		if ( is_wp_error( $policy ) ) {
 			return $policy;
+		}
+		return self::vwv_import_tail( $id, $members, $source_root, $pending_review, $record, $operation, $form_operation, $demo, $demo_proof, $filesystem, $upload );
+	}
+
+	/**
+	 * Resumes only the existing file selected inside original upload reconciliation.
+	 *
+	 * @since 1.0.0
+	 * @return int|WP_Error Original existing file identifier, or denied partial state.
+	 */
+	public static function vwv_resume_upload() {
+		$upload = VWV_Uploads::vwv_publication_context();
+		if ( is_wp_error( $upload ) || $upload['file'] < 1 ) {
+			return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
+		}
+		$id     = $upload['file'];
+		$policy = VWV_Uploads::vwv_initialize_publication( $id );
+		if ( is_wp_error( $policy ) ) {
+			return $policy;
+		}
+		$record     = VWV_Store::vwv_record( $id );
+		$filesystem = self::vwv_filesystem();
+		if ( is_wp_error( $record ) || is_wp_error( $filesystem ) ) {
+			return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
+		}
+		$members = $record['versions'][ $record['current'] ]['members'];
+		return self::vwv_import_tail( $id, $members, self::vwv_root() . '/incoming', true, $record, array(), array(), array(), '', $filesystem, $upload );
+	}
+
+	/**
+	 * Checks current native upload facts around the original publication tail.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id Actual pending native file.
+	 * @param array  $upload Original frame facts.
+	 * @param array  $record Exact prepared native record observation.
+	 * @param string $stage Fixed original source, removed or published boundary.
+	 * @return bool Whether the same current pending publication remains intact.
+	 */
+	private static function vwv_upload_tail_current( $id, array $upload, array $record, string $stage ) {
+		if ( ! in_array( $stage, array( 'source', 'removed', 'published' ), true ) || VWV_Uploads::vwv_publication_context() !== $upload || VWV_Store::vwv_record( $id ) !== $record || 'private' !== get_post_status( $id ) || ( 'published' === $stage ? 'pending_review' : 'pending' ) !== ( $record['status'] ?? null ) || 0 !== ( $record['attachment_id'] ?? null ) || array() !== ( $record['fields'] ?? null ) || ( array_key_exists( 'integration', $record ) && array() !== $record['integration'] ) || $record['owner'] !== $upload['owner'] || $record['title'] !== $upload['title'] || $record['description'] !== $upload['description'] || 1 !== count( $record['versions'] ) ) {
+			return false;
+		}
+		$state   = VWV_Admission::vwv_read();
+		$version = $record['versions'][ $record['current'] ] ?? null;
+		$member  = is_array( $version ) && 1 === count( $version['members'] ?? array() ) ? reset( $version['members'] ) : null;
+		if ( is_wp_error( $state ) || ( $state['policies'][ $id ] ?? null ) !== VWV_Policy::vwv_defaults() || ( ! is_array( $state['workflows']['events'] ?? array() ) || array_key_exists( $id, $state['workflows']['events'] ?? array() ) ) || ! self::vwv_valid_member( $member ) || $member['original'] !== $upload['source'] || $member['name'] !== $upload['name'] || $member['mime'] !== $upload['mime'] || $member['sha256'] !== $upload['sha256'] || $member['size'] !== $upload['size'] || ! str_starts_with( $member['path'], $record['current'] . '/' ) ) {
+			return false;
+		}
+		$target = self::vwv_root() . '/' . $member['path'];
+		if ( ! self::vwv_contained( $target, self::vwv_root() ) || filesize( $target ) !== $member['size'] || hash_file( 'sha256', $target ) !== $member['sha256'] ) {
+			return false;
+		}
+		return 'source' !== $stage ? ! file_exists( $member['original'] ) : ( self::vwv_contained( $member['original'], self::vwv_root() . '/incoming' ) && filesize( $member['original'] ) === $member['size'] && hash_file( 'sha256', $member['original'] ) === $member['sha256'] );
+	}
+
+	/**
+	 * Runs the original source-removal and publication tail for its native import.
+	 *
+	 * @since 1.0.0
+	 * @param int                $id Original native file.
+	 * @param array              $members Original immutable source members.
+	 * @param string             $source_root Original permitted source boundary.
+	 * @param bool               $pending_review Original publication mode.
+	 * @param array              $record Original prepared manifest.
+	 * @param array              $operation Original Access operation.
+	 * @param array              $form_operation Original Forms operation.
+	 * @param array              $demo Original example operation.
+	 * @param string             $demo_proof Original example proof.
+	 * @param WP_Filesystem_Base $filesystem Original native filesystem.
+	 * @param array              $upload_publication Original upload-only frame, otherwise empty.
+	 * @return int|WP_Error Original publication result.
+	 */
+	private static function vwv_import_tail( $id, array $members, $source_root, $pending_review, array $record, array $operation, array $form_operation, array $demo, $demo_proof, $filesystem, array $upload_publication ) {
+		$version       = $record['current'];
+		$upload_record = $upload_publication ? VWV_Store::vwv_record( $id ) : array();
+		if ( $upload_publication && ( is_wp_error( $upload_record ) || ! self::vwv_upload_tail_current( $id, $upload_publication, $upload_record, 'source' ) ) ) {
+			return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
 		}
 		foreach ( $members as $member ) {
 			if ( $operation && ( is_wp_error( VWV_Access_Runtime::vwv_operation_current( $operation['proof'], 'ingress' ) ) || filesize( $member['original'] ) !== $member['size'] || ! hash_equals( $member['sha256'], (string) hash_file( 'sha256', $member['original'] ) ) ) ) {
@@ -379,10 +471,33 @@ final class VWV_Vault {
 			if ( $form_operation && ( is_wp_error( self::vwv_form_current( $form_operation ) ) || is_wp_error( VWV_Source_Runtime::vwv_form_fence_evidence( $form_operation['proof'] ) ) || ! self::vwv_contained( $member['original'], $source_root ) || filesize( $member['original'] ) !== $member['size'] || hash_file( 'sha256', $member['original'] ) !== $member['sha256'] ) ) {
 				return self::vwv_form_error( 'changed' );
 			}
-			if ( ! $filesystem->delete( $member['original'], false, 'f' ) || file_exists( $member['original'] ) ) {
+			$cf7_temporary = false;
+			if ( '\\' === DIRECTORY_SEPARATOR && $form_operation && 'cf7' === $form_operation['receipt']['adapter'] ) {
+				foreach ( $form_operation['receipt']['uploads'] as $upload ) {
+					if ( ! is_array( $upload ) || ! isset( $upload['locator'] ) || ! is_string( $upload['locator'] ) || '' === $upload['locator'] || array(
+						'field'      => $form_operation['source']['field'],
+						'rows'       => $form_operation['source']['rows'],
+						'attachment' => 0,
+						'locator'    => $upload['locator'],
+						'source'     => 'native_temporary',
+					) !== $upload ) {
+						continue;
+					}
+					$temporary = realpath( $upload['locator'] );
+					if ( is_string( $temporary ) && ! is_link( $upload['locator'] ) && is_file( $temporary ) && is_readable( $temporary ) && wp_normalize_path( $temporary ) === $member['original'] ) {
+						$cf7_temporary = true;
+						break;
+					}
+				}
+			}
+			$removed = $cf7_temporary ? self::vwv_form_remove_temporary( $filesystem, $member['original'] ) : $filesystem->delete( $member['original'], false, 'f' );
+			if ( ! $removed || file_exists( $member['original'] ) ) {
 				VWV_Store::vwv_save_record( $id, array( 'status' => 'error' ) );
 				return new WP_Error( 'vwv_source_removal', __( 'A public source could not be removed. Private recovery copies remain; protection is not complete.', 'vaultweave' ) );
 			}
+		}
+		if ( $upload_publication && ! self::vwv_upload_tail_current( $id, $upload_publication, $upload_record, 'removed' ) ) {
+			return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
 		}
 		if ( $form_operation ) {
 			$proof = VWV_Source_Runtime::vwv_form_publication_proof( $form_operation['proof'], $id, $version, $record['versions'][ $version ] );
@@ -418,7 +533,10 @@ final class VWV_Vault {
 		} else {
 			$saved = VWV_Store::vwv_notice_record(
 				$id,
-				static function ( $candidate ) use ( $pending_review, $demo, $demo_proof, $record ) {
+				static function ( $candidate ) use ( $pending_review, $demo, $demo_proof, $record, $upload_publication, $upload_record ) {
+					if ( $upload_publication && ( $candidate !== $upload_record ) ) {
+						return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
+					}
 					if ( $demo && ( VWV_Demos::vwv_operation_current( $demo_proof, 'document' ) !== $demo || $candidate['owner'] !== $demo['owner'] || 'pending' !== $candidate['status'] || $candidate['current'] !== $record['current'] || $candidate['versions'] !== $record['versions'] || ( $candidate['integration']['demo'] ?? null ) !== $demo['marker'] ) ) {
 						return new WP_Error( 'vwv_demo_publication', __( 'The private example publication needs review.', 'vaultweave' ) );
 					}
@@ -431,8 +549,15 @@ final class VWV_Vault {
 				)
 			);
 		}
+		if ( $upload_publication && ! is_wp_error( $saved ) ) {
+			$upload_record['status'] = 'pending_review';
+			if ( ! self::vwv_upload_tail_current( $id, $upload_publication, $upload_record, 'published' ) ) {
+				return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
+			}
+		}
 		return is_wp_error( $saved ) ? $saved : $id;
 	}
+
 
 	/**
 	 * Stages one authorized replacement without deleting its public source.
@@ -897,6 +1022,68 @@ final class VWV_Vault {
 	 * @var array
 	 */
 	private static $vwv_form_snapshots = array();
+
+	/**
+	 * Removes an authorized Windows CF7 temporary source after verified copying.
+	 *
+	 * The caller already holds the current Forms fence and source-byte proof.
+	 * Windows maps CF7's readonly mode to its file attribute; only the owner-write
+	 * bit is requested here. A retained source is restored to its original mode.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Filesystem_Base $filesystem Current native filesystem transport.
+	 * @param string             $source Exact verified native temporary original.
+	 * @return bool Whether deletion succeeded and the original is absent.
+	 */
+	private static function vwv_form_remove_temporary( $filesystem, $source ) {
+		clearstatcache( true, $source );
+		$identity  = lstat( $source );
+		$canonical = realpath( $source );
+		if ( ! is_array( $identity ) || ! is_string( $canonical ) || ! is_int( $identity['mode'] ) || ! is_int( $identity['dev'] ) || ! is_int( $identity['ino'] ) || $identity['ino'] <= 0 || ! self::vwv_form_source_same( $source, $canonical, $identity ) ) {
+			return false;
+		}
+		$mode    = $identity['mode'] & 0777;
+		$changed = 0 === ( $mode & 0200 );
+		try {
+			if ( $changed && self::vwv_form_source_same( $source, $canonical, $identity ) ) {
+				$prepared = $filesystem->chmod( $source, $mode | 0200, false );
+				clearstatcache( true, $source );
+				$permissions = fileperms( $source );
+				if ( ! $prepared || ! is_int( $permissions ) || 0 === ( $permissions & 0200 ) ) {
+					return false;
+				}
+			}
+			if ( ! self::vwv_form_source_same( $source, $canonical, $identity ) ) {
+				return false;
+			}
+			$removed = $filesystem->delete( $source, false, 'f' );
+			clearstatcache( true, $source );
+			return $removed && ! file_exists( $source );
+		} finally {
+			if ( $changed && self::vwv_form_source_same( $source, $canonical, $identity ) ) {
+				$filesystem->chmod( $source, $mode, false );
+				clearstatcache( true, $source );
+			}
+		}
+	}
+
+	/**
+	 * Rechecks the same native Windows file before permission or removal effects.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Exact native locator.
+	 * @param string $canonical Original resolved native path.
+	 * @param array  $identity Original native device and file identity.
+	 * @return bool Whether the nonsymlink regular file still has that identity.
+	 */
+	private static function vwv_form_source_same( $source, $canonical, array $identity ) {
+		clearstatcache( true, $source );
+		if ( ! is_file( $source ) || is_link( $source ) || realpath( $source ) !== $canonical ) {
+			return false;
+		}
+		$current = lstat( $source );
+		return is_array( $current ) && $current['dev'] === $identity['dev'] && $current['ino'] === $identity['ino'];
+	}
 
 	/**
 	 * Protects one genuine current native form upload through the existing engine.

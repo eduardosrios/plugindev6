@@ -855,6 +855,33 @@ final class VWV_Notifications {
 	}
 
 	/**
+	 * Composes selected pending confirmation HTML and its original plain text.
+	 *
+	 * Only the fixed subscription/revision renderer supplies the fragment. No
+	 * pending download URL is composed; the original AltBody remains unchanged.
+	 *
+	 * @since 1.0.0
+	 * @param array  $current Original current workflow mail model.
+	 * @param array  $payload Original opaque confirmation job payload.
+	 * @param string $plain Complete original confirmation information.
+	 * @return array|WP_Error HTML message or refusal.
+	 */
+	private static function vwv_pending_template_message( array $current, array $payload, $plain ) {
+		if ( ! is_string( $payload['subscription'] ?? null ) || ! is_string( $payload['revision'] ?? null ) || ! is_callable( array( 'VWV_Template_Runtime', 'vwv_publication_consent' ) ) || VWV_Workflows::vwv_subscription_payload( $payload['subscription'], $payload['revision'] ) !== $current ) {
+			return self::vwv_error();
+		}
+		$html = VWV_Template_Runtime::vwv_publication_consent( $payload['subscription'], $payload['revision'] );
+		if ( ! is_string( $html ) || VWV_Workflows::vwv_subscription_payload( $payload['subscription'], $payload['revision'] ) !== $current ) {
+			return self::vwv_error();
+		}
+		$html .= '<section><h2>' . esc_html__( 'Required workflow information', 'vaultweave' ) . '</h2><pre style="white-space:pre-wrap;">' . esc_html( $plain ) . '</pre></section>';
+		return strlen( $html ) <= 131072 ? array(
+			'body' => $html,
+			'html' => true,
+		) : self::vwv_error();
+	}
+
+	/**
 	 * Composes optional fragments while retaining all original workflow text.
 	 *
 	 * This method runs outside metadata callbacks and stores no private DTO.
@@ -899,6 +926,13 @@ final class VWV_Notifications {
 				'html' => false,
 			);
 		}
+		if ( 'subscription_confirm' === $type && 1 === count( $parts ) ) {
+			$record = VWV_Store::vwv_record( $parts[0]['file'] );
+			if ( ! is_wp_error( $record ) && 'pending_review' === ( $record['status'] ?? null ) ) {
+				return self::vwv_pending_template_message( $current, $payload, $plain );
+			}
+		}
+
 		$html  = '';
 		$links = array();
 		foreach ( $parts as $index => $part ) {

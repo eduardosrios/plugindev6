@@ -478,6 +478,9 @@ final class VWV_Admin {
 		self::vwv_field( 'vwv_description', __( 'Description', 'vaultweave' ), $record['description'], 'textarea' );
 		self::vwv_submit( __( 'Save details', 'vaultweave' ) );
 		echo '</section><section class="vwv-panel"><h3>' . esc_html__( 'Access rules', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Global, category and folder rules also apply. Making this file more permissive does not remove inherited restrictions.', 'vaultweave' ) . '</p>';
+		if ( 'pending_review' === $record['status'] ) {
+			echo '<p>' . esc_html__( 'Named readers can choose a first-publication digest in their private portal. This does not publish the file or send email automatically.', 'vaultweave' ) . '</p>';
+		}
 		self::vwv_form( 'save_policy', 'files', $id );
 		self::vwv_field(
 			'vwv_policy[audience]',

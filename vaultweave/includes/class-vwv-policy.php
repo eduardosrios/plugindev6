@@ -857,6 +857,28 @@ final class VWV_Policy {
 		if ( is_wp_error( $record ) || 'protected' !== ( $record['status'] ?? '' ) ) {
 			return self::vwv_deny( 'lifecycle' );
 		}
+		return self::vwv_rules( $state, $id, $user_id, $context, $metadata, $checkout, $entitlement_candidate, $record );
+	}
+
+
+	/**
+	 * Applies the original common rules after an entry-specific lifecycle gate.
+	 *
+	 * The record is loaded internally by the calling Policy entry, never supplied
+	 * as a public permission override. Native getter and hook behavior is retained.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact supplied Admission state.
+	 * @param int   $id Actual file ID.
+	 * @param int   $user_id Actual permission subject.
+	 * @param array $context Original sealed proofs, or empty for none.
+	 * @param bool  $metadata Whether metadata rules are requested.
+	 * @param bool  $checkout Whether checkout rules are requested.
+	 * @param bool  $entitlement_candidate Whether original observations are required.
+	 * @param array $record Actual internally loaded native file record.
+	 * @return true|WP_Error Original common permission result.
+	 */
+	private static function vwv_rules( array $state, $id, $user_id, array $context, $metadata, $checkout, $entitlement_candidate, array $record ) {
 		$policies = self::vwv_policies( $state, $id );
 		$claims   = self::vwv_open( $id, $user_id, $context );
 		foreach ( array( $record, $policies, $claims ) as $value ) {
@@ -1632,6 +1654,64 @@ final class VWV_Policy {
 	 */
 	public static function vwv_visible_state( array $state, int $file, int $user ): bool {
 		return true === self::vwv_evaluate( $state, $file, $user, array(), true );
+	}
+
+
+	/**
+	 * Checks named-reader consent before the first publication of a pending file.
+	 *
+	 * Call outside CAS, synchronously inside vwv_with_entitlements even without
+	 * rules. Native account, post, metadata, taxonomy and context getters retain
+	 * their hooks and caches. This is neither an atomic nor an uncached read.
+	 * Callers bind their prepared state and refresh native facts before reporting
+	 * success. This fixed purpose grants no ordinary discovery or byte authority.
+	 * Unsupported recipient/provider contexts fail through the original rules.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual outside Admission state, including publication events.
+	 * @param int   $file Actual private pending-review file ID.
+	 * @param int   $reader Explicitly selected existing reader account.
+	 * @return bool Whether first-publication consent is currently eligible.
+	 */
+	public static function vwv_publication_consent_state( array $state, int $file, int $reader ): bool {
+		if ( $file < 1 || $reader < 1 || 1 !== ( $state['schema'] ?? null ) || ! is_array( $state['policies'] ?? null ) || ! is_array( $state['workflows'] ?? null ) || ! is_array( $state['workflows']['events'] ?? null ) || array_key_exists( $file, $state['workflows']['events'] ) || ! class_exists( 'VWV_Entitlements', false ) || ! class_exists( 'VWV_Integrations', false ) || ! class_exists( 'VWV_Vault', false ) || ! VWV_Entitlements::vwv_observation_active() ) {
+			return false;
+		}
+		$account = get_userdata( $reader );
+		$post    = get_post( $file );
+		$record  = VWV_Store::vwv_record( $file );
+		if ( ! $account instanceof WP_User || $reader !== $account->ID || ! user_can( $account, 'read' ) || ! $post || (int) $post->ID !== $file || 'vwv_file' !== $post->post_type || 'private' !== $post->post_status || ! is_array( $record ) || 1 !== ( $record['schema'] ?? null ) || ( $record['id'] ?? null ) !== $file || ! is_int( $record['owner'] ?? null ) || $record['owner'] < 1 || 'pending_review' !== ( $record['status'] ?? null ) || ! is_string( $record['current'] ?? null ) || ! preg_match( '/^[a-f0-9]{24}$/D', $record['current'] ) || ! is_array( $record['versions'] ?? null ) ) {
+			return false;
+		}
+		$version = $record['versions'][ $record['current'] ] ?? null;
+		if ( ! is_array( $version ) || ( $version['id'] ?? null ) !== $record['current'] || ! is_array( $version['members'] ?? null ) || ! $version['members'] || ! array_is_list( $version['members'] ) ) {
+			return false;
+		}
+		foreach ( $version['members'] as $member ) {
+			if ( ! VWV_Vault::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $record['current'] . '/' ) ) {
+				return false;
+			}
+		}
+		if ( array_key_exists( 'integration', $record ) ) {
+			if ( ! is_array( $record['integration'] ) ) {
+				return false;
+			}
+			if ( array_key_exists( 'notices', $record['integration'] ) ) {
+				$notices = $record['integration']['notices'];
+				if ( ! is_array( $notices ) || ! array_key_exists( 'first', $notices ) || null !== $notices['first'] || ! is_array( $notices['operations'] ?? null ) || $notices['operations'] ) {
+					return false;
+				}
+			}
+		}
+		$leaf = $state['policies'][ $file ] ?? null;
+		if ( ! is_array( $leaf ) || ! $leaf ) {
+			return false;
+		}
+		$leaf = self::vwv_validate( $leaf );
+		if ( is_wp_error( $leaf ) || 'selected' !== $leaf['audience'] || ! in_array( $reader, $leaf['users'], true ) ) {
+			return false;
+		}
+		return true === self::vwv_rules( $state, $file, $reader, array(), true, false, true, $record );
 	}
 
 	/**

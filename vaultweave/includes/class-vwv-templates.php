@@ -482,19 +482,14 @@ final class VWV_Templates {
 	}
 
 	/**
-	 * Renders actual permitted metadata and independently authorized actions.
+	 * Resolves one original validated definition for its actual file owner.
 	 *
 	 * @since 1.0.0
-	 * @param int|string $reference Saved template ID or builtin:kind.
+	 * @param int|string $reference Persisted or built-in template reference.
 	 * @param int        $file Actual file ID.
-	 * @param int        $user Actual viewer ID or zero for guest.
-	 * @param callable   $resolver Trusted PHP integration callback, never browser supplied.
-	 * @return string|WP_Error Safe HTML or nondisclosing template/access failure.
+	 * @return array|WP_Error Validated definition or refusal.
 	 */
-	public static function vwv_render( $reference, $file, $user, $resolver ) {
-		if ( ! is_int( $file ) || $file < 1 || ! is_int( $user ) || $user < 0 || ! is_callable( $resolver ) ) {
-			return self::vwv_error();
-		}
+	private static function vwv_definition( $reference, $file ) {
 		$defaults = self::vwv_defaults();
 		if ( is_string( $reference ) && isset( $defaults[ $reference ] ) ) {
 			$definition = $defaults[ $reference ];
@@ -513,6 +508,157 @@ final class VWV_Templates {
 			}
 		} else {
 			return self::vwv_error();
+		}
+		return $definition;
+	}
+
+	/**
+	 * Expands a validated definition through the original shared DOM renderer.
+	 *
+	 * @since 1.0.0
+	 * @param array      $definition Original validated and themed definition.
+	 * @param array      $values Private, purpose-derived token strings.
+	 * @param array|null $package_record Original package action record or null.
+	 * @param string     $url Original controlled URL or empty unavailable URL.
+	 * @return string|WP_Error Escaped fragment or refusal.
+	 */
+	private static function vwv_fragment( array $definition, array $values, $package_record, $url ) {
+		$parsed = self::vwv_document( $definition['content'] );
+		if ( is_wp_error( $parsed ) ) {
+			return $parsed;
+		}
+		list( $document, $root ) = $parsed;
+		$xpath                   = new DOMXPath( $document );
+		$nodes                   = iterator_to_array( $xpath->query( './/text()', $root ) );
+		$button                  = array(
+			'action'     => null !== $package_record ? 'package' : '',
+			'url'        => $url,
+			'label'      => $definition['button_label'],
+			'background' => $definition['button_color'],
+			'foreground' => self::vwv_foreground( $definition['button_color'] ),
+		);
+		foreach ( $nodes as $node ) {
+			self::vwv_expand( $document, $node, $values, $button );
+		}
+		return '<section class="vwv-template vwv-template-' . esc_attr( $definition['kind'] ) . '" style="border-top:3px solid ' . esc_attr( $definition['accent'] ) . ';padding:16px;background-color:#FFFFFF;color:#17243B;font-family:system-ui,sans-serif;">' . self::vwv_html( $document, $root ) . '</section>';
+	}
+
+	/**
+	 * Derives current pending consent facts from the original durable authority.
+	 *
+	 * Native getters and provider preparation remain hookful and cached. This
+	 * outside-CAS comparison is not an atomic native observation or byte grant.
+	 *
+	 * @since 1.0.0
+	 * @param string $subscription Persisted subscription ID.
+	 * @param string $revision Exact persisted revision.
+	 * @return array|WP_Error Private comparison facts, never a public record.
+	 */
+	private static function vwv_consent_context( string $subscription, string $revision ) {
+		if ( ! is_callable( array( 'VWV_Workflows', 'vwv_subscription_payload' ) ) || ! is_callable( array( 'VWV_Template_Runtime', 'vwv_has_assignment' ) ) ) {
+			return self::vwv_error( 'state' );
+		}
+		$model = VWV_Workflows::vwv_subscription_payload( $subscription, $revision );
+		$state = VWV_Admission::vwv_read();
+		$row   = is_wp_error( $state ) ? null : ( $state['workflows']['subscriptions'][ $subscription ] ?? null );
+		if ( is_wp_error( $model ) || ! is_array( $row ) || 'pending' !== ( $row['status'] ?? null ) || 'file' !== ( $row['kind'] ?? null ) || ( $row['revision'] ?? null ) !== $revision || ! is_int( $row['target'] ?? null ) || $row['target'] < 1 || ! is_int( $row['user'] ?? null ) || $row['user'] < 1 ) {
+			return self::vwv_error( 'forbidden' );
+		}
+		$record  = VWV_Store::vwv_record( $row['target'] );
+		$account = get_userdata( $row['user'] );
+		if ( is_wp_error( $record ) || 'pending_review' !== ( $record['status'] ?? null ) || ! $account instanceof WP_User || (int) $account->ID !== $row['user'] || ! is_string( $account->display_name ) || ! is_string( $record['title'] ?? null ) || ( $model['recipient'] ?? null ) !== strtolower( $account->user_email ) || ( $model['revision'] ?? null ) !== $revision || ! is_string( $model['code'] ?? null ) || true !== VWV_Template_Runtime::vwv_has_assignment( 'email', $row['target'] ) || VWV_Store::vwv_record( $row['target'] ) !== $record ) {
+			return self::vwv_error( 'forbidden' );
+		}
+
+		$native = array();
+		foreach ( array( $account, wp_get_current_user() ) as $identity ) {
+			$fields = $identity instanceof WP_User ? get_object_vars( $identity ) : array();
+			if ( ! is_object( $fields['data'] ?? null ) ) {
+				return self::vwv_error( 'context' );
+			}
+			$fields['data'] = get_object_vars( $fields['data'] );
+			$native[]       = $fields;
+		}
+		$reference = $record['template']['references']['email'];
+		$name      = sanitize_text_field( $account->display_name );
+		$title     = sanitize_text_field( $record['title'] );
+		/* translators: %s: The current subscription verification code. */
+		$message = sprintf( __( 'Your VaultWeave verification code is: %s', 'vaultweave' ), $model['code'] );
+		foreach ( array( $name, $title, $message ) as $value ) {
+			if ( strlen( $value ) > 8192 || wp_check_invalid_utf8( $value, true ) !== $value ) {
+				return self::vwv_error( 'context' );
+			}
+		}
+		return array(
+			'state'     => $state,
+			'model'     => $model,
+			'record'    => $record,
+			'file'      => $row['target'],
+			'reference' => $reference,
+			'native'    => $native,
+			'session'   => wp_get_session_token(),
+			'cookies'   => $_COOKIE ?? null,
+			'values'    => array(
+				'file.title'       => $title,
+				'file.description' => '',
+				'file.version'     => '',
+				'file.owner'       => '',
+				'recipient.name'   => $name,
+				'message'          => $message,
+			),
+		);
+	}
+
+	/**
+	 * Renders only a genuine pending first-publication confirmation selection.
+	 *
+	 * The existing Workflows payload enforces executor identity, current named
+	 * pending Policy and native provider observations. No caller metadata or
+	 * download authority is accepted. Current facts and the themed definition
+	 * must remain exact across rendering; unsupported observations refuse.
+	 *
+	 * @since 1.0.0
+	 * @param string $subscription Persisted subscription ID.
+	 * @param string $revision Exact persisted revision.
+	 * @return string|WP_Error Selected private email fragment or refusal.
+	 */
+	public static function vwv_publication_consent( string $subscription, string $revision ) {
+		$context = self::vwv_consent_context( $subscription, $revision );
+		if ( is_wp_error( $context ) ) {
+			return $context;
+		}
+		$definition = self::vwv_definition( $context['reference'], $context['file'] );
+		$definition = is_wp_error( $definition ) ? $definition : self::vwv_theme( $definition );
+		if ( is_wp_error( $definition ) || 'email' !== $definition['kind'] ) {
+			return self::vwv_error( 'context' );
+		}
+		$html    = self::vwv_fragment( $definition, $context['values'], null, '' );
+		$current = self::vwv_definition( $context['reference'], $context['file'] );
+		$current = is_wp_error( $current ) ? $current : self::vwv_theme( $current );
+		$after   = self::vwv_consent_context( $subscription, $revision );
+		if ( is_wp_error( $html ) || is_wp_error( $after ) || $after !== $context || $current !== $definition || time() >= $after['state']['workflows']['subscriptions'][ $subscription ]['expires'] ) {
+			return self::vwv_error( 'context' );
+		}
+		return $html;
+	}
+
+	/**
+	 * Renders actual permitted metadata and independently authorized actions.
+	 *
+	 * @since 1.0.0
+	 * @param int|string $reference Saved template ID or builtin:kind.
+	 * @param int        $file Actual file ID.
+	 * @param int        $user Actual viewer ID or zero for guest.
+	 * @param callable   $resolver Trusted PHP integration callback, never browser supplied.
+	 * @return string|WP_Error Safe HTML or nondisclosing template/access failure.
+	 */
+	public static function vwv_render( $reference, $file, $user, $resolver ) {
+		if ( ! is_int( $file ) || $file < 1 || ! is_int( $user ) || $user < 0 || ! is_callable( $resolver ) ) {
+			return self::vwv_error();
+		}
+		$definition = self::vwv_definition( $reference, $file );
+		if ( is_wp_error( $definition ) ) {
+			return $definition;
 		}
 		if ( get_current_user_id() === $user ) {
 			$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array( $file ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
@@ -560,27 +706,14 @@ final class VWV_Templates {
 			'recipient.name'   => $resolved['recipient_name'] ?? '',
 			'message'          => $resolved['message'] ?? '',
 		);
-		$parsed = self::vwv_document( $definition['content'] );
-		if ( is_wp_error( $parsed ) ) {
-			return $parsed;
-		}
-		list( $document, $root ) = $parsed;
-		$xpath                   = new DOMXPath( $document );
-		$nodes                   = iterator_to_array( $xpath->query( './/text()', $root ) );
-		$button                  = array(
-			'action'     => null !== $package_record ? 'package' : '',
-			'url'        => $url,
-			'label'      => $definition['button_label'],
-			'background' => $definition['button_color'],
-			'foreground' => self::vwv_foreground( $definition['button_color'] ),
-		);
-		foreach ( $nodes as $node ) {
-			self::vwv_expand( $document, $node, $values, $button );
+		$html   = self::vwv_fragment( $definition, $values, $package_record, $url );
+		if ( is_wp_error( $html ) ) {
+			return $html;
 		}
 		if ( null !== $package_record && ( get_current_user_id() !== $user || VWV_Store::vwv_record( $file ) !== $package_record ) ) {
 			return self::vwv_error( 'context' );
 		}
-		return '<section class="vwv-template vwv-template-' . esc_attr( $definition['kind'] ) . '" style="border-top:3px solid ' . esc_attr( $definition['accent'] ) . ';padding:16px;background-color:#FFFFFF;color:#17243B;font-family:system-ui,sans-serif;">' . self::vwv_html( $document, $root ) . '</section>';
+		return $html;
 	}
 
 	/**

@@ -273,4 +273,15 @@ final class VWV_Template_Runtime {
 		}
 		return VWV_Templates::vwv_render( $reference, $file, $user, $resolver );
 	}
+	/**
+	 * Renders the stored pending confirmation email without caller metadata.
+	 *
+	 * @since 1.0.0
+	 * @param string $subscription Persisted subscription ID.
+	 * @param string $revision Exact persisted revision.
+	 * @return string|WP_Error Selected private fragment or refusal.
+	 */
+	public static function vwv_publication_consent( string $subscription, string $revision ) {
+		return VWV_Templates::vwv_publication_consent( $subscription, $revision );
+	}
 }

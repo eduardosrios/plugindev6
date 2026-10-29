@@ -1407,86 +1407,118 @@ final class VWV_Workflows {
 		if ( ! $account || ! is_email( $account->user_email ) || ! is_int( $target ) || $target < 1 || ! in_array( $kind, array( 'file', 'category' ), true ) || ! in_array( $frequency, array( 'daily', 'weekly' ), true ) ) {
 			return self::vwv_error( 'subscription' );
 		}
-		if ( 'file' === $kind ) {
-			if ( ! VWV_Policy::vwv_visible( $target, $user ) ) {
-				return self::vwv_error( 'permission' );
-			}
-		} else {
+		if ( 'category' === $kind ) {
 			$term = get_term( $target, 'vwv_category' );
 			if ( ! $term || is_wp_error( $term ) ) {
 				return self::vwv_error( 'subscription' );
 			}
 		}
-		$id       = hash( 'sha256', $user . ':' . $kind . ':' . $target );
-		$revision = bin2hex( random_bytes( 16 ) );
-		$email    = strtolower( $account->user_email );
-		$result   = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $user, $kind, $target, $frequency, $revision, $email ) {
-				$existing = $state['workflows']['subscriptions'][ $id ] ?? null;
-				if ( is_array( $existing ) && $existing['email'] === $email && 'active' === $existing['status'] ) {
-					$existing['frequency']                      = $frequency;
-					$state['workflows']['subscriptions'][ $id ] = $existing;
-					return $state;
-				}
-				if ( is_array( $existing ) && $existing['email'] === $email && 'pending' === $existing['status'] && $existing['expires'] > time() && $existing['attempts'] < 5 ) {
-					$state['workflows']['subscriptions'][ $id ]['frequency'] = $frequency;
-					return $state;
-				}
-				$rate = $state['workflows']['subscription_rates'][ $id ] ?? array(
-					'started' => time(),
-					'count'   => 0,
-				);
-				if ( time() - $rate['started'] >= 900 ) {
-					$rate = array(
+		$id        = hash( 'sha256', $user . ':' . $kind . ':' . $target );
+		$revision  = bin2hex( random_bytes( 16 ) );
+		$email     = strtolower( $account->user_email );
+		$code_hash = self::vwv_digest( self::vwv_code( $revision ) );
+		$errors    = array(
+			'rate'         => self::vwv_error( 'rate' ),
+			'subscription' => self::vwv_error( 'subscription' ),
+		);
+		$run       = static function ( $prepared = null ) use ( $id, $user, $kind, $target, $frequency, $revision, $email, $code_hash, $errors ) {
+			if ( null !== $prepared && strtolower( $prepared['native']['account']->user_email ) !== $email ) {
+				return self::vwv_error( 'subscription' );
+			}
+			$result = VWV_Admission::vwv_change(
+				static function ( $state ) use ( $id, $user, $kind, $target, $frequency, $revision, $email, $code_hash, $prepared, $errors ) {
+					if ( null !== $prepared && ! self::vwv_subscription_current( $state, $prepared ) ) {
+						return $errors['subscription'];
+					}
+					$existing = $state['workflows']['subscriptions'][ $id ] ?? null;
+					if ( is_array( $existing ) && $existing['email'] === $email && 'active' === $existing['status'] ) {
+						$existing['frequency']                      = $frequency;
+						$state['workflows']['subscriptions'][ $id ] = $existing;
+						return $state;
+					}
+					if ( is_array( $existing ) && $existing['email'] === $email && 'pending' === $existing['status'] && $existing['expires'] > time() && $existing['attempts'] < 5 ) {
+						$state['workflows']['subscriptions'][ $id ]['frequency'] = $frequency;
+						return $state;
+					}
+					$rate = $state['workflows']['subscription_rates'][ $id ] ?? array(
 						'started' => time(),
 						'count'   => 0,
 					);
+					if ( time() - $rate['started'] >= 900 ) {
+						$rate = array(
+							'started' => time(),
+							'count'   => 0,
+						);
+					}
+					if ( $rate['count'] >= 5 || ( is_array( $existing ) && 'pending' === $existing['status'] && $existing['attempts'] >= 5 && time() - ( $existing['expires'] - DAY_IN_SECONDS ) < 900 ) ) {
+						return $errors['rate'];
+					}
+					++$rate['count'];
+					$state['workflows']['subscription_rates'][ $id ] = $rate;
+					$state['workflows']['subscriptions'][ $id ]      = array(
+						'user'      => $user,
+						'kind'      => $kind,
+						'target'    => $target,
+						'frequency' => $frequency,
+						'email'     => $email,
+						'revision'  => $revision,
+						'hash'      => $code_hash,
+						'expires'   => time() + DAY_IN_SECONDS,
+						'attempts'  => 0,
+						'status'    => 'pending',
+						'cursor'    => $state['workflows']['sequence'] ?? 0,
+						'next_due'  => time() + ( 'daily' === $frequency ? DAY_IN_SECONDS : 7 * DAY_IN_SECONDS ),
+					);
+					return $state;
 				}
-				if ( $rate['count'] >= 5 || ( is_array( $existing ) && 'pending' === $existing['status'] && $existing['attempts'] >= 5 && time() - ( $existing['expires'] - DAY_IN_SECONDS ) < 900 ) ) {
-					return self::vwv_error( 'rate' );
-				}
-				++$rate['count'];
-				$state['workflows']['subscription_rates'][ $id ] = $rate;
-				$state['workflows']['subscriptions'][ $id ]      = array(
-					'user'      => $user,
-					'kind'      => $kind,
-					'target'    => $target,
-					'frequency' => $frequency,
-					'email'     => $email,
-					'revision'  => $revision,
-					'hash'      => self::vwv_digest( self::vwv_code( $revision ) ),
-					'expires'   => time() + DAY_IN_SECONDS,
-					'attempts'  => 0,
-					'status'    => 'pending',
-					'cursor'    => $state['workflows']['sequence'] ?? 0,
-					'next_due'  => time() + ( 'daily' === $frequency ? DAY_IN_SECONDS : 7 * DAY_IN_SECONDS ),
-				);
-				return $state;
-			}
-		);
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-		$subscription = $result['workflows']['subscriptions'][ $id ];
-		if ( 'active' === $subscription['status'] ) {
-			return array(
-				'subscription' => $id,
-				'status'       => 'active',
-				'job'          => 0,
 			);
-		}
-		$job = VWV_Store::vwv_job(
-			'subscription_confirm',
-			array(
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			if ( null !== $prepared && ! self::vwv_subscription_recheck( $result, $id, $prepared, $prepared['initial'], true ) ) {
+				return self::vwv_error( 'subscription' );
+			}
+			$subscription = $result['workflows']['subscriptions'][ $id ];
+			if ( 'active' === $subscription['status'] ) {
+				return array(
+					'subscription' => $id,
+					'status'       => 'active',
+					'job'          => 0,
+				);
+			}
+			$job = VWV_Store::vwv_job(
+				'subscription_confirm',
+				array(
+					'subscription' => $id,
+					'revision'     => $subscription['revision'],
+				),
+				$id . ':' . $subscription['revision']
+			);
+			return is_wp_error( $job ) ? $job : array(
 				'subscription' => $id,
-				'revision'     => $subscription['revision'],
-			),
-			$id . ':' . $subscription['revision']
-		);
-		return is_wp_error( $job ) ? $job : array(
-			'subscription' => $id,
-			'status'       => 'pending',
-			'job'          => $job,
+				'status'       => 'pending',
+				'job'          => $job,
+			);
+		};
+		if ( 'category' === $kind ) {
+			return $run();
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( $state instanceof WP_Error ) {
+			return $state;
+		}
+		$existing = $state['workflows']['subscriptions'][ $id ] ?? null;
+		$reuse    = is_array( $existing ) && ( $existing['user'] ?? null ) === $user && ( $existing['kind'] ?? null ) === 'file' && ( $existing['target'] ?? null ) === $target && ( $existing['email'] ?? null ) === $email && ( 'active' === ( $existing['status'] ?? null ) || ( 'pending' === ( $existing['status'] ?? null ) && is_int( $existing['expires'] ?? null ) && $existing['expires'] > time() && is_int( $existing['attempts'] ?? null ) && $existing['attempts'] < 5 ) );
+		return self::vwv_subscription_file(
+			$state,
+			$target,
+			$user,
+			! $reuse,
+			true,
+			static function ( $prepared ) use ( $run, $reuse ) {
+				$prepared['initial'] = ! $reuse;
+				return $run( $prepared );
+			}
 		);
 	}
 
@@ -1502,23 +1534,47 @@ final class VWV_Workflows {
 		if ( ! is_string( $id ) || ! is_string( $code ) || ! preg_match( '/^[0-9]{6}$/D', $code ) ) {
 			return self::vwv_error( 'code' );
 		}
-		$user   = get_current_user_id();
-		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $code, $user ) {
-				$sub     = $state['workflows']['subscriptions'][ $id ] ?? null;
-				$account = $user ? get_userdata( $user ) : false;
-				if ( ! is_array( $sub ) || ! $account || $user !== $sub['user'] || strtolower( $account->user_email ) !== $sub['email'] || 'pending' !== $sub['status'] || $sub['expires'] <= time() || $sub['attempts'] >= 5 ) {
-					return self::vwv_error( 'subscription' );
-				}
-				++$sub['attempts'];
-				if ( hash_equals( $sub['hash'], self::vwv_digest( $code ) ) ) {
-					$sub['status'] = 'active';
-				}
-				$state['workflows']['subscriptions'][ $id ] = $sub;
-				return $state;
+		$user      = get_current_user_id();
+		$account   = $user ? get_userdata( $user ) : false;
+		$email     = $account ? strtolower( $account->user_email ) : null;
+		$code_hash = self::vwv_digest( $code );
+		$error     = self::vwv_error( 'subscription' );
+		$run       = static function ( $prepared = null ) use ( $id, $user, $account, $email, $code_hash, $error ) {
+			if ( null !== $prepared ) {
+				$account = $prepared['native']['account'];
+				$email   = strtolower( $account->user_email );
 			}
-		);
-		return is_wp_error( $result ) ? $result : ( 'active' === $result['workflows']['subscriptions'][ $id ]['status'] ? true : self::vwv_error( 'code' ) );
+			$result = VWV_Admission::vwv_change(
+				static function ( $state ) use ( $id, $user, $account, $email, $code_hash, $prepared, $error ) {
+					if ( null !== $prepared && ! self::vwv_subscription_current( $state, $prepared ) ) {
+						return $error;
+					}
+					$sub = $state['workflows']['subscriptions'][ $id ] ?? null;
+					if ( ! is_array( $sub ) || ! $account || $user !== $sub['user'] || $email !== $sub['email'] || 'pending' !== $sub['status'] || $sub['expires'] <= time() || $sub['attempts'] >= 5 ) {
+						return $error;
+					}
+					++$sub['attempts'];
+					if ( hash_equals( $sub['hash'], $code_hash ) ) {
+						$sub['status'] = 'active';
+					}
+					$state['workflows']['subscriptions'][ $id ] = $sub;
+					return $state;
+				}
+			);
+			if ( ! $result instanceof WP_Error && null !== $prepared && ! self::vwv_subscription_recheck( $result, $id, $prepared, false, true ) ) {
+				return self::vwv_error( 'subscription' );
+			}
+			return is_wp_error( $result ) ? $result : ( 'active' === $result['workflows']['subscriptions'][ $id ]['status'] ? true : self::vwv_error( 'code' ) );
+		};
+		$state     = VWV_Admission::vwv_read();
+		$sub       = $state instanceof WP_Error ? null : ( $state['workflows']['subscriptions'][ $id ] ?? null );
+		if ( is_array( $sub ) && 'file' === ( $sub['kind'] ?? null ) ) {
+			if ( ! is_int( $sub['target'] ?? null ) || $sub['target'] < 1 || ( $sub['user'] ?? null ) !== $user ) {
+				return self::vwv_error( 'subscription' );
+			}
+			return self::vwv_subscription_file( $state, $sub['target'], $user, false, true, $run );
+		}
+		return $run();
 	}
 
 	/**
@@ -1539,6 +1595,31 @@ final class VWV_Workflows {
 		$account = is_array( $sub ) ? get_userdata( $sub['user'] ) : false;
 		if ( ! $account || strtolower( $account->user_email ) !== $sub['email'] || $sub['revision'] !== $revision || ! in_array( $sub['status'], array( 'pending', 'active' ), true ) ) {
 			return self::vwv_error( 'subscription' );
+		}
+		if ( 'pending' === $sub['status'] && 'file' === ( $sub['kind'] ?? null ) ) {
+			if ( ! is_int( $sub['target'] ?? null ) || $sub['target'] < 1 || ! is_int( $sub['user'] ?? null ) || $sub['user'] < 1 ) {
+				return self::vwv_error( 'subscription' );
+			}
+			return self::vwv_subscription_file(
+				$state,
+				$sub['target'],
+				$sub['user'],
+				false,
+				false,
+				static function ( $prepared ) use ( $state, $sub, $id, $revision, $operation ) {
+					$account = $prepared['native']['account'];
+					if ( $sub['revision'] !== $revision || strtolower( $account->user_email ) !== $sub['email'] || '' !== $operation || $sub['expires'] <= time() || $sub['attempts'] >= 5 ) {
+						return self::vwv_error( 'expired' );
+					}
+					$data = array(
+						'recipient'   => $sub['email'],
+						'revision'    => $sub['revision'],
+						'unsubscribe' => hash_hmac( 'sha256', 'unsubscribe:' . $id . ':' . $sub['revision'], wp_salt( 'auth' ) ),
+						'code'        => self::vwv_code( $sub['revision'] ),
+					);
+					return self::vwv_subscription_recheck( $state, $id, $prepared, false, false ) && time() < $sub['expires'] ? $data : self::vwv_error( 'subscription' );
+				}
+			);
 		}
 		$data = array(
 			'recipient'   => $sub['email'],
@@ -4168,5 +4249,277 @@ final class VWV_Workflows {
 			'url'     => $url,
 			'message' => $message,
 		);
+	}
+
+	/**
+	 * Copies only the native account's public scalar fields without getters.
+	 *
+	 * @since 1.0.0
+	 * @param WP_User $account Actual prepared native account object.
+	 * @return array|null Detached fields, or unsupported mutable data.
+	 */
+	private static function vwv_subscription_account( WP_User $account ): ?array {
+		$fields = get_object_vars( $account );
+		if ( ! is_object( $fields['data'] ?? null ) ) {
+			return null;
+		}
+		$fields['data'] = get_object_vars( $fields['data'] );
+		return self::vwv_digest_immutable( $fields ) ? $fields : null;
+	}
+
+	/**
+	 * Refreshes real file-consent inputs outside retryable mutations.
+	 *
+	 * These reads do not lock native records or providers. Complete native
+	 * equality is checked again after CAS before any job or success result.
+	 *
+	 * @since 1.0.0
+	 * @param int  $file Existing target file.
+	 * @param int  $reader Persisted recipient account.
+	 * @param bool $browser Whether the actual actor must be the signed-in reader.
+	 * @return array|WP_Error Native objects and immutable facts, or safe refusal.
+	 */
+	private static function vwv_subscription_native( int $file, int $reader, bool $browser ) {
+		clean_user_cache( $reader );
+		wp_cache_delete( $reader, 'user_meta' );
+		clean_post_cache( $file );
+		wp_cache_delete( $file, 'post_meta' );
+		clean_object_term_cache( $file, 'vwv_file' );
+		$actor   = wp_get_current_user();
+		$account = get_userdata( $reader );
+		$post    = get_post( $file );
+		$record  = VWV_Store::vwv_record( $file );
+		$session = wp_get_session_token();
+		if ( ! $actor instanceof WP_User || ! $account instanceof WP_User || ! $post instanceof WP_Post || $record instanceof WP_Error || ! user_can( $account, 'read' ) || ! is_email( $account->user_email ) || ! is_string( $session ) || ( $browser && ( $actor->ID !== $reader || '' === $session || ( defined( 'WP_CLI' ) && WP_CLI ) ) ) ) {
+			return self::vwv_error( 'subscription' );
+		}
+		$parents = array();
+		$keys    = array( 'global' );
+		foreach ( array( 'category', 'folder' ) as $kind ) {
+			$taxonomy = 'vwv_' . $kind;
+			$terms    = wp_get_object_terms( $file, $taxonomy, array( 'fields' => 'ids' ) );
+			if ( ! is_array( $terms ) ) {
+				return self::vwv_error( 'subscription' );
+			}
+			$parents[ $kind ] = array();
+			foreach ( $terms as $term ) {
+				if ( ! is_int( $term ) || $term < 1 ) {
+					return self::vwv_error( 'subscription' );
+				}
+				$parent = $term;
+				$seen   = array();
+				while ( $parent > 0 ) {
+					if ( isset( $seen[ $parent ] ) ) {
+						return self::vwv_error( 'subscription' );
+					}
+					$seen[ $parent ] = true;
+					wp_cache_delete( $parent, 'terms' );
+					$node = get_term( $parent, $taxonomy );
+					if ( ! $node instanceof WP_Term || ! is_int( $node->parent ) || $node->parent < 0 ) {
+						return self::vwv_error( 'subscription' );
+					}
+					$parent = $node->parent;
+				}
+				$ancestors = get_ancestors( $term, $taxonomy, 'taxonomy' );
+				if ( ! is_array( $ancestors ) ) {
+					return self::vwv_error( 'subscription' );
+				}
+				$parents[ $kind ][ $term ] = $ancestors;
+				foreach ( array_merge( array_reverse( $ancestors ), array( $term ) ) as $parent ) {
+					if ( ! is_int( $parent ) || $parent < 1 ) {
+						return self::vwv_error( 'subscription' );
+					}
+					$keys[] = $kind . ':' . $parent;
+				}
+			}
+		}
+		$keys[] = $file;
+		$facts  = array(
+			'actor'   => self::vwv_subscription_account( $actor ),
+			'account' => self::vwv_subscription_account( $account ),
+			'meta'    => get_user_meta( $reader ),
+			'post'    => get_object_vars( $post ),
+			'record'  => $record,
+			'parents' => $parents,
+			'keys'    => array_values( array_unique( $keys, SORT_REGULAR ) ),
+			'session' => $session,
+			'cookies' => $_COOKIE ?? null,
+			'peer'    => self::vwv_subscription_peer(),
+		);
+		if ( null === $facts['actor'] || null === $facts['account'] || null === $facts['peer'] || ! self::vwv_digest_immutable( $facts ) ) {
+			return self::vwv_error( 'subscription' );
+		}
+		return array(
+			'actor'   => $actor,
+			'account' => $account,
+			'post'    => $post,
+			'facts'   => $facts,
+		);
+	}
+
+	/**
+	 * Runs one file-consent consumer in the original native observation frame.
+	 *
+	 * Policy and all native getters run outside CAS. Prepared rules below are
+	 * only exact original observation bindings, never a second permission engine.
+	 *
+	 * @since 1.0.0
+	 * @param array    $state Exact outside Admission snapshot.
+	 * @param int      $file Actual target file.
+	 * @param int      $reader Actual recipient account.
+	 * @param bool     $initial Whether a new or replacement row is requested.
+	 * @param bool     $browser Whether the current actor must be that reader.
+	 * @param callable $consume Synchronous consumer of private prepared facts.
+	 * @return mixed Original consumer result or safe refusal.
+	 */
+	private static function vwv_subscription_file( array $state, int $file, int $reader, bool $initial, bool $browser, callable $consume ): mixed {
+		$id  = hash( 'sha256', $reader . ':file:' . $file );
+		$sub = $state['workflows']['subscriptions'][ $id ] ?? null;
+		if ( null !== $sub && ( ! is_array( $sub ) || ( $sub['user'] ?? null ) !== $reader || ( $sub['kind'] ?? null ) !== 'file' || ( $sub['target'] ?? null ) !== $file || ! in_array( $sub['frequency'] ?? null, array( 'daily', 'weekly' ), true ) || ! is_string( $sub['email'] ?? null ) || ! is_email( $sub['email'] ) || ! is_string( $sub['revision'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $sub['revision'] ) || ! is_string( $sub['hash'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $sub['hash'] ) || ! is_int( $sub['expires'] ?? null ) || ! is_int( $sub['attempts'] ?? null ) || $sub['attempts'] < 0 || ! in_array( $sub['status'] ?? null, array( 'pending', 'active', 'unsubscribed' ), true ) || ! is_int( $sub['cursor'] ?? null ) || $sub['cursor'] < 0 || ! is_int( $sub['next_due'] ?? null ) ) ) {
+			return self::vwv_error( 'subscription' );
+		}
+		$deadline = time() + 30;
+		$native   = self::vwv_subscription_native( $file, $reader, $browser );
+		if ( $native instanceof WP_Error || ! self::vwv_digest_immutable( $state ) ) {
+			return self::vwv_error( 'subscription' );
+		}
+		return VWV_Policy::vwv_with_entitlements(
+			$state,
+			array(
+				array(
+					'file' => $file,
+					'user' => $reader,
+				),
+			),
+			static function () use ( $state, $file, $reader, $initial, $browser, $consume, $native, $deadline ) {
+				$record = $native['facts']['record'];
+				if ( 'pending_review' === ( $record['status'] ?? null ) ) {
+					$allowed = VWV_Policy::vwv_publication_consent_state( $state, $file, $reader );
+				} else {
+					$id      = hash( 'sha256', $reader . ':file:' . $file );
+					$sub     = $state['workflows']['subscriptions'][ $id ] ?? null;
+					$event   = $state['workflows']['events'][ $file ] ?? null;
+					$window  = is_array( $sub ) && ( 'active' === ( $sub['status'] ?? null ) || ( 'pending' === ( $sub['status'] ?? null ) && is_int( $sub['cursor'] ?? null ) && is_array( $event ) && ( $event['file'] ?? null ) === $file && is_int( $event['sequence'] ?? null ) && $event['sequence'] > $sub['cursor'] ) );
+					$allowed = ! $initial && $window && 'protected' === ( $record['status'] ?? null ) && VWV_Policy::vwv_visible_state( $state, $file, $reader );
+				}
+				if ( ! $allowed ) {
+					return self::vwv_error( $initial ? 'publication_consent' : 'permission' );
+				}
+				$rules = array();
+				foreach ( $native['facts']['keys'] as $key ) {
+					$policy = $state['policies'][ $key ] ?? null;
+					if ( is_array( $policy ) ) {
+						foreach ( $policy['entitlements'] ?? array() as $rule ) {
+							$rules[] = $rule;
+						}
+						if ( ( $policy['expires'] ?? 0 ) > 0 ) {
+							$deadline = min( $deadline, $policy['expires'] );
+						}
+					}
+				}
+				$purchase = null;
+				if ( is_callable( array( 'VWV_Commerce_Runtime', 'vwv_requirements' ) ) ) {
+					$required = VWV_Commerce_Runtime::vwv_requirements( $state, $file );
+					if ( $required instanceof WP_Error ) {
+						return $required;
+					}
+					if ( $required['commerce'] || $required['paypal'] ) {
+						$purchase = VWV_Commerce_Runtime::vwv_prepared_context( $file );
+						if ( $purchase instanceof WP_Error ) {
+							return $purchase;
+						}
+					}
+				}
+				$prepared = array(
+					'state'    => $state,
+					'file'     => $file,
+					'reader'   => $reader,
+					'native'   => $native,
+					'deadline' => $deadline,
+					'rules'    => $rules,
+					'purchase' => $purchase,
+				);
+				$current  = VWV_Admission::vwv_read();
+				if ( ! is_array( $current ) || ! self::vwv_subscription_current( $current, $prepared ) ) {
+					return self::vwv_error( 'subscription' );
+				}
+				return $consume( $prepared );
+			}
+		);
+	}
+
+	/**
+	 * Checks exact prepared state and original pure native observations in CAS.
+	 *
+	 * Native storage remains independently refreshed after the mutation; these
+	 * in-memory bindings do not claim to observe concurrent database writes.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current retry candidate.
+	 * @param array $prepared Private synchronous file-consent preparation.
+	 * @return bool Whether the exact bounded preparation is still applicable.
+	 */
+	private static function vwv_subscription_current( array $state, array $prepared ): bool {
+		$native = $prepared['native'];
+		$facts  = $native['facts'];
+		if ( $state !== $prepared['state'] || time() >= $prepared['deadline'] || ( $GLOBALS['current_user'] ?? null ) !== $native['actor'] || self::vwv_subscription_account( $native['actor'] ) !== $facts['actor'] || self::vwv_subscription_account( $native['account'] ) !== $facts['account'] || get_object_vars( $native['post'] ) !== $facts['post'] || ( $_COOKIE ?? null ) !== $facts['cookies'] || self::vwv_subscription_peer() !== $facts['peer'] ) {
+			return false;
+		}
+		foreach ( $prepared['rules'] as $rule ) {
+			if ( ! VWV_Entitlements::vwv_observed( $state, $rule['adapter'], $prepared['reader'], $prepared['file'], $rule['rule'], $facts['record'] ) ) {
+				return false;
+			}
+		}
+		if ( ! VWV_Entitlements::vwv_observed_assignments( $state, $prepared['file'], $prepared['reader'], $facts['record'] ) ) {
+			return false;
+		}
+		return null === $prepared['purchase'] || ! VWV_Commerce_Runtime::vwv_limits_candidate( $state, $prepared['file'], $prepared['reader'], $prepared['purchase'] ) instanceof WP_Error;
+	}
+
+	/**
+	 * Rechecks actual native caches and permission after the caller's own CAS.
+	 *
+	 * Only the exact returned Admission state is accepted. Refusal retains any
+	 * committed partial row and never deletes, rewinds or queues a replacement.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Exact returned CAS state, or original payload snapshot.
+	 * @param string $id Owned subscription identifier.
+	 * @param array  $prepared Original private native preparation.
+	 * @param bool   $initial Whether creation required pending first publication.
+	 * @param bool   $browser Whether this is an actual reader mutation.
+	 * @return bool Whether fresh native target/account/policy still agree.
+	 */
+	private static function vwv_subscription_recheck( array $state, string $id, array $prepared, bool $initial, bool $browser ): bool {
+		$current = VWV_Admission::vwv_read();
+		$sub     = $state['workflows']['subscriptions'][ $id ] ?? null;
+		if ( $current !== $state || ! is_array( $sub ) || ( $sub['user'] ?? null ) !== $prepared['reader'] || ( $sub['kind'] ?? null ) !== 'file' || ( $sub['target'] ?? null ) !== $prepared['file'] || ( $sub['email'] ?? null ) !== strtolower( $prepared['native']['account']->user_email ) || time() >= $prepared['deadline'] ) {
+			return false;
+		}
+		$result = self::vwv_subscription_file(
+			$state,
+			$prepared['file'],
+			$prepared['reader'],
+			$initial,
+			$browser,
+			static function ( $fresh ) use ( $prepared ) {
+				return time() < $prepared['deadline'] && $fresh['native']['facts'] === $prepared['native']['facts'];
+			}
+		);
+		return true === $result && VWV_Admission::vwv_read() === $state;
+	}
+	/**
+	 * Validates actual peer fields without filters or policy evaluation.
+	 *
+	 * @since 1.0.0
+	 * @return array|null Exact unslashed IP/URL representations and presence, or invalid input.
+	 */
+	private static function vwv_subscription_peer(): ?array {
+		$address  = isset( $_SERVER['REMOTE_ADDR'] ) && is_string( $_SERVER['REMOTE_ADDR'] ) ? filter_var( wp_unslash( $_SERVER['REMOTE_ADDR'] ), FILTER_VALIDATE_IP ) : null;
+		$referrer = isset( $_SERVER['HTTP_REFERER'] ) && is_string( $_SERVER['HTTP_REFERER'] ) ? filter_var( wp_unslash( $_SERVER['HTTP_REFERER'] ), FILTER_VALIDATE_URL ) : null;
+		if ( false === $address || false === $referrer || ( isset( $_SERVER['REMOTE_ADDR'] ) && null === $address ) || ( isset( $_SERVER['HTTP_REFERER'] ) && null === $referrer ) ) {
+			return null;
+		}
+		return array( isset( $_SERVER['REMOTE_ADDR'] ), $address, isset( $_SERVER['HTTP_REFERER'] ), $referrer );
 	}
 }
