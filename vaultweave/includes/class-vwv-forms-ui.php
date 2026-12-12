@@ -1001,6 +1001,7 @@ final class VWV_Forms_UI {
 		self::vwv_control( 'mapping_enabled', __( 'Enable this mapping', 'vaultweave' ), $mapping['enabled'], 'checkbox' );
 		self::vwv_control( 'token_field', __( 'Native context field', 'vaultweave' ), $mapping['token_field'] );
 		self::vwv_control( 'uploads', __( 'Native upload fields: one selector per line, up to 30', 'vaultweave' ), implode( "\n", $mapping['uploads'] ), 'textarea' );
+		echo '<p class="description">' . esc_html__( 'Choose upload fields dedicated to VaultWeave. Once protection succeeds, VaultWeave moves these files into private storage. Links to the originals stop working.', 'vaultweave' ) . '</p>';
 		self::vwv_control( 'upload_owner', __( 'Protected upload owner: existing user ID', 'vaultweave' ), $mapping['upload_owner'], 'number' );
 		self::vwv_control(
 			'scope',

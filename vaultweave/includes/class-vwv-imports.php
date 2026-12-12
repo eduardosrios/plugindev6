@@ -1380,7 +1380,8 @@ final class VWV_Imports {
 			$preflight['root'],
 			$id,
 			static function () use ( $id, $actor, $limit ) {
-				$batch = self::vwv_batch( $id, $actor, 'step' );
+				$context = null;
+				$batch   = self::vwv_batch( $id, $actor, 'step', verified_context: $context );
 				if ( is_wp_error( $batch ) || ! is_int( $limit ) || 1 > $limit || 10 < $limit || ! is_callable( self::$vwv_apply ) || ! is_callable( self::$vwv_reconcile ) ) {
 					return self::vwv_error( 'execution' );
 				}
@@ -1423,7 +1424,14 @@ final class VWV_Imports {
 						break;
 					}
 					++$handled;
-					$result = self::vwv_execute( $id, $index, $actor, $deadline, $review ? $review['selection'] : null );
+					// The first pending Media row can use this same fenced admission before any row effect.
+					$admitted = 1 === $handled && ! $review && 'media' === $batch['root'] && 'pending' === $entry['status']
+						? array(
+							'batch'   => $batch,
+							'context' => $context,
+						)
+						: null;
+					$result   = self::vwv_execute( $id, $index, $actor, $deadline, $review ? $review['selection'] : null, $admitted );
 					if ( is_wp_error( $result ) ) {
 						return $result;
 					}
@@ -1615,14 +1623,15 @@ final class VWV_Imports {
 	 * Reads an owned batch and rechecks the current root revision for execution.
 	 *
 	 * @since 1.0.0
-	 * @param string $id          Immutable batch digest.
-	 * @param int    $actor       Actual subject or verified job owner.
-	 * @param string $operation   Requested native bridge operation.
-	 * @param string $root        Optional exact configured root.
-	 * @param bool   $local_apply Compare the prepared local scope during read-only admission.
+	 * @param string     $id               Immutable batch digest.
+	 * @param int        $actor            Actual subject or verified job owner.
+	 * @param string     $operation        Requested native bridge operation.
+	 * @param string     $root             Optional exact configured root.
+	 * @param bool       $local_apply      Compare the prepared local scope during read-only admission.
+	 * @param array|null $verified_context Receives the source context used to admit the batch.
 	 * @return array|WP_Error Authorized current batch or failure.
 	 */
-	private static function vwv_batch( $id, $actor, $operation, string $root = '', bool $local_apply = false ) {
+	private static function vwv_batch( $id, $actor, $operation, string $root = '', bool $local_apply = false, ?array &$verified_context = null ) {
 		if ( ! self::vwv_hex( $id, 64 ) ) {
 			return self::vwv_error( 'batch' );
 		}
@@ -1639,6 +1648,7 @@ final class VWV_Imports {
 		if ( is_wp_error( $context ) || $actor !== $batch['actor'] || ( $local_apply && false !== ( $context['external'] ?? null ) ) || ( ( 'status' !== $operation || $local_apply ) && ( $context['revision'] !== $batch['revision'] || self::vwv_root_fingerprint( $context ) !== $batch['root_fingerprint'] ) ) ) {
 			return self::vwv_error( 'batch_permission_or_revision' );
 		}
+		$verified_context = $context;
 		return $batch;
 	}
 
@@ -1837,10 +1847,11 @@ final class VWV_Imports {
 	 * @param int               $actor Actual subject or verified job owner.
 	 * @param float             $deadline Cooperative absolute deadline.
 	 * @param array|object|null $review Manager selection or private live proof.
+	 * @param array|null        $admitted First pending Media batch and its already-validated fenced context.
 	 * @return array|bool|WP_Error Durable transition or failure.
 	 */
-	private static function vwv_execute( $id, $index, $actor, $deadline, $review = null ) {
-		$batch = self::vwv_batch( $id, $actor, 'step' );
+	private static function vwv_execute( $id, $index, $actor, $deadline, $review = null, ?array $admitted = null ) {
+		$batch = $admitted['batch'] ?? self::vwv_batch( $id, $actor, 'step' );
 		if ( is_wp_error( $batch ) ) {
 			return $batch;
 		}
@@ -1848,7 +1859,7 @@ final class VWV_Imports {
 		if ( ! in_array( $entry['status'], array( 'pending', 'processing', 'uncertain' ), true ) ) {
 			return null === $review ? true : self::vwv_error( 'recovery_review_changed' );
 		}
-		$context = self::vwv_authority( 'step', $actor, $batch['root'] );
+		$context = $admitted['context'] ?? self::vwv_authority( 'step', $actor, $batch['root'] );
 		$sources = is_wp_error( $context ) ? $context : self::vwv_sources( $entry['row'], $context, $actor, $deadline );
 		if ( is_wp_error( $sources ) ) {
 			return $sources;
