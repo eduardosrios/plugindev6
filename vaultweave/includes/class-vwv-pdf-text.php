@@ -107,6 +107,14 @@ final class VWV_PDF_Text {
 	private $vwv_fonts = array();
 
 	/**
+	 * Whether this PDF 1.x document may use bare standard Type 1 fonts.
+	 *
+	 * @since 1.0.0
+	 * @var bool
+	 */
+	private $vwv_builtin_type1 = false;
+
+	/**
 	 * Extracts immutable authorized bytes using a bounded native subset.
 	 *
 	 * @since 1.0.0
@@ -1116,6 +1124,8 @@ final class VWV_PDF_Text {
 		if ( 'Catalog' !== $this->vwv_named( $root, 'Type' ) || ! isset( $root['Pages'] ) ) {
 			throw new RuntimeException( 'malformed' );
 		}
+		$this->vwv_builtin_type1 = str_starts_with( $this->vwv_bytes, '%PDF-1.' ) && ( ! isset( $root['Version'] ) || ( 'name' === $root['Version']['t'] && 1 === preg_match( '/^1\.[0-7]$/D', $root['Version']['v'] ) ) );
+
 		$seen  = array();
 		$order = array();
 		$this->vwv_page_tree( $root['Pages'], array(), $seen, $order, 0 );
@@ -1203,12 +1213,12 @@ final class VWV_PDF_Text {
 	}
 
 	/**
-	 * Resolves one font's explicit extraction encoding.
+	 * Resolves one font's supported extraction encoding.
 	 *
 	 * @since 1.0.0
 	 * @param array  $resources Current resource dictionary.
 	 * @param string $name Resource font name.
-	 * @return array Explicit character mapping descriptor.
+	 * @return array Supported character mapping descriptor.
 	 * @throws RuntimeException For unsupported fonts or mappings.
 	 */
 	private function vwv_font( $resources, $name ) {
@@ -1220,7 +1230,11 @@ final class VWV_PDF_Text {
 		if ( $key && isset( $this->vwv_fonts[ $key ] ) ) {
 			return $this->vwv_fonts[ $key ];
 		}
-		$font = $this->vwv_dictionary( $fonts[ $name ] );
+		$object = $this->vwv_resolve( $fonts[ $name ] );
+		if ( ! in_array( $object['t'], array( 'dict', 'stream' ), true ) ) {
+			throw new RuntimeException( 'malformed' );
+		}
+		$font = $object['v'];
 		$type = $this->vwv_named( $font, 'Subtype' );
 		if ( ! in_array( $type, array( 'Type1', 'TrueType', 'Type0' ), true ) ) {
 			throw new RuntimeException( 'encoding' );
@@ -1244,14 +1258,52 @@ final class VWV_PDF_Text {
 			}
 			return $mapping;
 		}
-		if ( 'Type0' === $type || 'WinAnsiEncoding' !== $this->vwv_named( $font, 'Encoding' ) ) {
+		if ( 'Type0' === $type ) {
 			throw new RuntimeException( 'encoding' );
 		}
-		$mapping = array( 'winansi' => true );
+		$encoding = $this->vwv_named( $font, 'Encoding' );
+		if ( 'WinAnsiEncoding' === $encoding ) {
+			$mapping = array( 'winansi' => true );
+		} elseif ( 'Type1' === $type && 'dict' === $object['t'] && $this->vwv_implicit_standard_font( $font ) ) {
+			$mapping = array( 'standard_latin' => true );
+		} else {
+			throw new RuntimeException( 'encoding' );
+		}
 		if ( $key ) {
 			$this->vwv_fonts[ $key ] = $mapping;
 		}
 		return $mapping;
+	}
+
+	/**
+	 * Recognizes the bare Latin standard fonts of ISO 32000-1 §9.6.2.2.
+	 *
+	 * @since 1.0.0
+	 * @param array $font Resolved PDF 1.x Type 1 font dictionary.
+	 * @return bool Whether the built-in StandardEncoding is unambiguous.
+	 */
+	private function vwv_implicit_standard_font( array $font ): bool {
+		if ( ! $this->vwv_builtin_type1 || isset( $font['Encoding'] ) || isset( $font['FontDescriptor'] ) || isset( $font['FirstChar'] ) || isset( $font['LastChar'] ) || isset( $font['Widths'] ) || 'name' !== ( $font['Type']['t'] ?? '' ) || 'Font' !== $font['Type']['v'] || 'name' !== ( $font['BaseFont']['t'] ?? '' ) ) {
+			return false;
+		}
+		return in_array(
+			$font['BaseFont']['v'],
+			array(
+				'Courier',
+				'Courier-Bold',
+				'Courier-Oblique',
+				'Courier-BoldOblique',
+				'Helvetica',
+				'Helvetica-Bold',
+				'Helvetica-Oblique',
+				'Helvetica-BoldOblique',
+				'Times-Roman',
+				'Times-Bold',
+				'Times-Italic',
+				'Times-BoldItalic',
+			),
+			true
+		);
 	}
 
 	/**
@@ -1462,15 +1514,19 @@ final class VWV_PDF_Text {
 	 * @throws RuntimeException For unmapped or ambiguous characters.
 	 */
 	private function vwv_characters( $bytes, $font ) {
-		if ( isset( $font['winansi'] ) ) {
-			if ( preg_match( '/[\x7f\x81\x8d\x8f\x90\x9d]/', $bytes ) ) {
+		$standard_latin = isset( $font['standard_latin'] );
+		if ( $standard_latin || isset( $font['winansi'] ) ) {
+			$unmapped = $standard_latin ? '/[^\x20-\x7e]/' : '/[\x7f\x81\x8d\x8f\x90\x9d]/';
+			if ( preg_match( $unmapped, $bytes ) ) {
 				throw new RuntimeException( 'encoding' );
 			}
 			$text        = '';
 			$byte_length = strlen( $bytes );
 			for ( $offset = 0; $offset < $byte_length; $offset += 4096 ) {
 				$this->vwv_budget();
-				$part = mb_convert_encoding( substr( $bytes, $offset, 4096 ), 'UTF-8', 'Windows-1252' );
+				$chunk = substr( $bytes, $offset, 4096 );
+				// The printable StandardEncoding subset uses curly quotes at 0x27 and 0x60.
+				$part = $standard_latin ? str_replace( array( "\x27", "\x60" ), array( "\u{2019}", "\u{2018}" ), $chunk ) : mb_convert_encoding( $chunk, 'UTF-8', 'Windows-1252' );
 				if ( strlen( $text ) + strlen( $part ) > 2097152 ) {
 					throw new RuntimeException( 'limit' );
 				}

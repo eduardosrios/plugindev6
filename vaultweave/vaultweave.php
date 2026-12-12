@@ -40,10 +40,12 @@ require_once VWV_PATH . 'includes/class-vwv-package-host.php';
 require_once VWV_PATH . 'includes/class-vwv-pdf-text.php';
 require_once VWV_PATH . 'includes/class-vwv-documents.php';
 require_once VWV_PATH . 'includes/class-vwv-library.php';
+require_once VWV_PATH . 'includes/class-vwv-organization.php';
 require_once VWV_PATH . 'includes/class-vwv-media-visibility.php';
 require_once VWV_PATH . 'includes/class-vwv-workflows.php';
 require_once VWV_PATH . 'includes/class-vwv-access-runtime.php';
 require_once VWV_PATH . 'includes/class-vwv-access-ui.php';
+require_once VWV_PATH . 'includes/class-vwv-request-index.php';
 require_once VWV_PATH . 'includes/class-vwv-reports.php';
 require_once VWV_PATH . 'includes/class-vwv-reader.php';
 require_once VWV_PATH . 'includes/class-vwv-templates.php';
@@ -98,6 +100,9 @@ require_once VWV_PATH . 'includes/class-vwv-demos.php';
 
 VWV_Operator_UI::vwv_register();
 VWV_API::vwv_register();
+if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( 'WP_CLI' ) ) {
+	add_filter( 'vwv_api_bridges', array( 'VWV_Imports', 'vwv_cli_bridges' ), PHP_INT_MAX );
+}
 VWV_File_Runtime::vwv_register();
 VWV_File_Services::vwv_register();
 VWV_Package_Host::vwv_register();
@@ -167,6 +172,7 @@ VWV_Integrations::vwv_register();
 VWV_AI_UI::vwv_register();
 VWV_Access_Runtime::vwv_register();
 VWV_Access_UI::vwv_register();
+VWV_Request_Index::vwv_register();
 add_action( 'init', array( 'VWV_Reader', 'vwv_register' ), 5 );
 VWV_Library::vwv_register();
 VWV_Media_Visibility::vwv_register();
@@ -188,6 +194,7 @@ add_filter(
 
 add_action( 'init', array( 'VWV_Store', 'vwv_register' ) );
 add_action( 'template_redirect', array( 'VWV_Delivery', 'vwv_route' ), 0 );
+add_action( 'admin_post_vwv_file_password', array( 'VWV_Delivery', 'vwv_password_post' ) );
 VWV_Storage_Boundary::vwv_set_readiness( array( 'VWV_Delivery', 'vwv_runtime_generation' ) );
 VWV_Storage_Boundary::vwv_set_package_readiness( array( 'VWV_Delivery', 'vwv_package_generation' ) );
 VWV_File_Runtime::vwv_set_boundary( array( 'VWV_Storage_Boundary', 'vwv_certificate' ) );

@@ -53,8 +53,46 @@ final class VWV_Integrations {
 	 * @return void
 	 */
 	public static function vwv_register() {
+		add_action( 'admin_notices', array( __CLASS__, 'vwv_setup_warning' ) );
 		add_action( 'vwv_admin_integrations', array( __CLASS__, 'vwv_controls' ) );
 		add_action( 'vwv_admin_file_integrations', array( __CLASS__, 'vwv_file_controls' ) );
+	}
+
+	/**
+	 * Reminds authorized administrators to set up unavailable providers.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_setup_warning() {
+		$screen = get_current_screen();
+		if ( ! $screen || 'dashboard' !== $screen->id || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return;
+		}
+		$missing = VWV_Entitlements::vwv_missing_setups( $state );
+		if ( is_wp_error( $missing ) || ! $missing ) {
+			return;
+		}
+		echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( self::vwv_setup_message( $missing ) ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Open Integrations', 'vaultweave' ) . '</a></p></div>';
+	}
+
+	/**
+	 * Describes which provider plugins need activation and a live access check.
+	 *
+	 * @since 1.0.0
+	 * @param array<string,string> $missing Unavailable configured provider names.
+	 * @return string Translated setup message.
+	 */
+	private static function vwv_setup_message( array $missing ): string {
+		return sprintf(
+			/* translators: %s: Comma-separated names of missing membership or course plugins. */
+			__( 'Install and activate %s to use the corresponding VaultWeave membership or course rules. Verify live access after setup.', 'vaultweave' ),
+			implode( ', ', $missing )
+		);
 	}
 
 	/**
@@ -123,6 +161,10 @@ final class VWV_Integrations {
 			return;
 		}
 		echo '<h4>' . esc_html__( 'Memberships and courses', 'vaultweave' ) . '</h4><p>' . esc_html__( 'Install the native platform and enable its connection before assigning resource IDs to files. Current membership or enrollment is checked again for discovery and delivery. Enabling a connection alone does not give anyone file access.', 'vaultweave' ) . '</p>';
+		$missing = VWV_Entitlements::vwv_missing_setups( $state );
+		if ( ! is_wp_error( $missing ) && $missing ) {
+			echo '<p class="vwv-notice vwv-notice-error">' . esc_html( self::vwv_setup_message( $missing ) ) . '</p>';
+		}
 		foreach ( VWV_Entitlements::vwv_adapters() as $adapter => $definition ) {
 			$enabled = $state['entitlements']['enabled'][ $adapter ] ?? false;
 			if ( ! is_bool( $enabled ) ) {

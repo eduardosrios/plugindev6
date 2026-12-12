@@ -141,6 +141,9 @@ final class VWV_Remote {
 			}
 			unset( $secrets[ $name ] );
 		}
+		if ( ( in_array( 'access_token', $clear, true ) || in_array( 'refresh_token', $clear, true ) ) && '' === ( $secrets['access_token'] ?? '' ) && '' === ( $secrets['refresh_token'] ?? '' ) ) {
+			unset( $secrets['expires_at'], $secrets['scope'] );
+		}
 		$watch      = $connection['watch'] ?? null;
 		$watch_rows = self::vwv_watch_rows( $connection );
 		if ( is_wp_error( $watch_rows ) ) {
@@ -152,7 +155,7 @@ final class VWV_Remote {
 		if ( ! empty( $watch_rows ) && ( $prior_config !== $next_config || ! empty( $clear ) || ! empty( array_filter( $secret_patch, static fn ( $value ) => '' !== $value ) ) ) ) {
 			return self::vwv_error( 'watch_reconfigure' );
 		}
-		$sealed = $preserve_only ? $connection['secret'] : self::vwv_seal( $provider, 'credentials', $secrets );
+		$sealed = $preserve_only ? $connection['secret'] : ( empty( $secrets ) ? '' : self::vwv_seal( $provider, 'credentials', $secrets ) );
 		if ( is_wp_error( $sealed ) ) {
 			return $sealed;
 		}
@@ -409,9 +412,20 @@ final class VWV_Remote {
 			$input['channel_id']     = $watch['channel_id'];
 			$input['resource_id']    = $watch['resource_id'];
 		}
+		$release_id = 0;
+		if ( 'github' === $provider && 'release' === $operation && '' === ( $config['tag'] ?? '' ) ) {
+			$release_id = $config['release_id'];
+			if ( isset( $input['release_id'] ) && $release_id !== $input['release_id'] ) {
+				return self::vwv_error( 'scope' );
+			}
+			$input['release_id'] = $release_id;
+		}
 		$reply = self::vwv_adapter( $provider, $operation, $input, $config );
 		if ( is_wp_error( $reply ) ) {
 			return $reply;
+		}
+		if ( 0 < $release_id && ( $reply['item']['id'] ?? null ) !== $release_id ) {
+			return self::vwv_error( 'scope' );
 		}
 		$current = self::vwv_connection( $provider );
 		if ( is_wp_error( $current ) || ! self::vwv_bound( $current, $binding ) ) {
@@ -862,8 +876,11 @@ final class VWV_Remote {
 			if ( 'disabled' === $connection['status'] || ( $state['dismissed'][ $user ][ $provider ] ?? -1 ) === $connection['revision'] ) {
 				continue;
 			}
-			/* translators: %s: selected remote provider name. */
-			$message = sprintf( __( '%s requires customer account setup and live validation. Configure the connection before relying on private remote transfers. Local files are retained.', 'vaultweave' ), self::vwv_providers()[ $provider ]['name'] );
+			/* translators: 1: remote provider name, 2: supported operation, 3: current setup status. */
+			$message = sprintf( __( 'VaultWeave uses %1$s for %2$s. %3$s', 'vaultweave' ), self::vwv_providers()[ $provider ]['name'], self::vwv_provider_use( $provider ), self::vwv_readiness( $connection ) );
+			if ( '' !== $connection['optional_setup'] ) {
+				$message .= ' ' . $connection['optional_setup'];
+			}
 			$subject = $state['providers'][ $provider ]['subject'] ?? 0;
 			if ( ! is_int( $subject ) || $subject < 1 || ! get_userdata( $subject ) || ! user_can( $subject, 'manage_vwv' ) ) {
 				$message .= ' ' . __( 'Save this connection with a current file manager before using background operations.', 'vaultweave' );
@@ -887,7 +904,7 @@ final class VWV_Remote {
 	 */
 	public static function vwv_render_warnings(): void {
 		foreach ( self::vwv_warnings() as $warning ) {
-			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $warning['message'] ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $warning['message'] ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations#vwv-remote-' . $warning['provider'] ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 			self::vwv_form_identity( $warning['provider'], $warning['revision'] );
 			echo '<button class="button" type="submit" name="command" value="dismiss">' . esc_html__( 'Dismiss this configuration warning', 'vaultweave' ) . '</button></form></div>';
 		}
@@ -911,7 +928,12 @@ final class VWV_Remote {
 			}
 			$definition = self::vwv_providers()[ $key ];
 			$config     = $connection['config'];
-			echo '<section class="vwv-remote-connection"><h3>' . esc_html( $definition['name'] ) . '</h3><p>' . esc_html__( 'Configured credentials are not proof of live access. Transfers retain local files until protected publication succeeds.', 'vaultweave' ) . '</p><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+			echo '<section class="vwv-remote-connection" id="vwv-remote-' . esc_attr( $key ) . '"><h3>' . esc_html( $definition['name'] ) . '</h3><p>' . esc_html( self::vwv_readiness( $connection ) ) . '</p>';
+			$optional_setup = 'onedrive' === $key ? self::vwv_onedrive_setup( $config['webhook_url'] ?? '' ) : $connection['optional_setup'];
+			if ( '' !== $optional_setup ) {
+				echo '<p>' . esc_html( $optional_setup ) . '</p>';
+			}
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 			self::vwv_form_identity( $key, $connection['revision'] );
 			self::vwv_control( $key, 'enabled', true === $config['enabled'], 'checkbox' );
 			foreach ( $definition['fields'] as $field ) {
@@ -997,6 +1019,90 @@ final class VWV_Remote {
 	}
 
 	/**
+	 * Names the supported operation for a provider's Dashboard warning.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Registered provider.
+	 * @return string Translated operation name.
+	 */
+	private static function vwv_provider_use( string $provider ): string {
+		return match ( $provider ) {
+			'cloudfront' => __( 'private edge delivery and cache refresh', 'vaultweave' ),
+			'drive', 'dropbox', 'onedrive' => __( 'remote files and synchronization', 'vaultweave' ),
+			'box'       => __( 'read-only remote files', 'vaultweave' ),
+			'github'    => __( 'selected release assets', 'vaultweave' ),
+			default     => __( 'private object storage', 'vaultweave' ),
+		};
+	}
+
+	/**
+	 * Describes only locally observable readiness for settings and Dashboard.
+	 *
+	 * @since 1.0.0
+	 * @param array $connection Safe connection status and missing field identifiers.
+	 * @return string Translated setup status.
+	 */
+	private static function vwv_readiness( array $connection ): string {
+		if ( 'disabled' === $connection['status'] ) {
+			return __( 'Off.', 'vaultweave' );
+		}
+		if ( 'configured_unverified' === $connection['status'] ) {
+			return __( 'Configured. Live connection has not been verified.', 'vaultweave' );
+		}
+		if ( array( 'native_secret_storage' ) === $connection['missing'] ) {
+			return __( 'Setup required. Check that PHP Sodium is available and saved credentials can be opened.', 'vaultweave' );
+		}
+		/* translators: %s: names of missing settings or setup steps. */
+		return sprintf( __( 'Setup required. Complete the following: %s.', 'vaultweave' ), implode( wp_get_list_item_separator(), array_map( array( self::class, 'vwv_label' ), $connection['missing'] ) ) );
+	}
+
+	/**
+	 * Describes missing setup specific to optional change notifications.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Registered provider.
+	 * @param array  $config Private internal configuration.
+	 * @return string Safe setup guidance or an empty string.
+	 */
+	private static function vwv_optional_setup( string $provider, array $config ): string {
+		$webhook = $config['webhook_url'] ?? '';
+		return match ( $provider ) {
+			'drive'    => ! self::vwv_https_webhook( $webhook ) ? __( 'Optional change notifications need a configured HTTPS webhook URL.', 'vaultweave' ) : '',
+			'onedrive' => self::vwv_onedrive_setup( $webhook ),
+			'github'   => 16 > strlen( $config['webhook_secret'] ?? '' ) ? __( 'Optional release webhooks need a matching signing secret of at least 16 bytes.', 'vaultweave' ) : '',
+			default    => '',
+		};
+	}
+
+	/**
+	 * Checks the existing Drive HTTPS webhook URL shape without a request.
+	 *
+	 * @since 1.0.0
+	 * @param string $url Saved webhook URL.
+	 * @return bool Whether the locally required URL components are present.
+	 */
+	private static function vwv_https_webhook( string $url ): bool {
+		$parts = wp_parse_url( $url );
+		return is_array( $parts ) && 'https' === ( $parts['scheme'] ?? '' ) && isset( $parts['host'] ) && ! isset( $parts['user'] ) && ! isset( $parts['pass'] ) && ! isset( $parts['fragment'] );
+	}
+
+	/**
+	 * Displays the exact OneDrive webhook URL when setup is incomplete.
+	 *
+	 * @since 1.0.0
+	 * @param string $webhook Saved webhook URL.
+	 * @return string Safe setup guidance or an empty string.
+	 */
+	private static function vwv_onedrive_setup( string $webhook ): string {
+		$callback = rest_url( 'vaultweave/v1/remote/onedrive' );
+		if ( 'https' !== wp_parse_url( $callback, PHP_URL_SCHEME ) ) {
+			return __( 'Optional change notifications need the WordPress REST API to use HTTPS.', 'vaultweave' );
+		}
+		/* translators: %s: WordPress-generated HTTPS OneDrive webhook URL. */
+		return $webhook !== $callback ? sprintf( __( 'Use %s as the webhook URL for optional OneDrive change notifications.', 'vaultweave' ), $callback ) : '';
+	}
+
+	/**
 	 * Uses stable customer-facing labels with extraction-compatible source text.
 	 *
 	 * @since 1.0.0
@@ -1049,6 +1155,9 @@ final class VWV_Remote {
 			'webhook_secret'        => __( 'Webhook signing secret', 'vaultweave' ),
 			'channel_token'         => __( 'Private change-channel token', 'vaultweave' ),
 			'client_state'          => __( 'Private subscription state', 'vaultweave' ),
+			'authorization'         => __( 'Connect the saved application', 'vaultweave' ),
+			'explicit_whole_bucket' => __( 'Folder prefix or explicit whole-bucket selection', 'vaultweave' ),
+			'tag_or_release_id'     => __( 'Release tag or release ID', 'vaultweave' ),
 		);
 		return $labels[ $field ] ?? $field;
 	}
@@ -1467,10 +1576,20 @@ final class VWV_Remote {
 	 * @return array Export-safe settings, status and non-authorizing binding.
 	 */
 	private static function vwv_public( string $provider, array $connection ): array {
-		$config  = self::vwv_credentials( $provider, $connection );
-		$enabled = true === ( $connection['config']['enabled'] ?? false );
-		$missing = is_wp_error( $config ) ? array( 'native_secret_storage' ) : self::vwv_missing( $provider, $config );
-		$status  = ! $enabled ? 'disabled' : ( empty( $missing ) ? 'configured_unverified' : 'setup_required' );
+		$config      = self::vwv_credentials( $provider, $connection );
+		$enabled     = true === ( $connection['config']['enabled'] ?? false );
+		$missing     = is_wp_error( $config ) ? array( 'native_secret_storage' ) : self::vwv_missing( $provider, $config );
+		$status      = ! $enabled ? 'disabled' : ( empty( $missing ) ? 'configured_unverified' : 'setup_required' );
+		$has_secrets = '' !== $connection['secret'];
+		if ( ! is_wp_error( $config ) ) {
+			$has_secrets = false;
+			foreach ( self::vwv_secret_names( $provider ) as $name ) {
+				if ( is_string( $config[ $name ] ?? null ) && '' !== $config[ $name ] ) {
+					$has_secrets = true;
+					break;
+				}
+			}
+		}
 		return array(
 			'provider'          => $provider,
 			'config'            => $connection['config'],
@@ -1478,7 +1597,8 @@ final class VWV_Remote {
 			'root'              => $connection['root'],
 			'status'            => $status,
 			'missing'           => $missing,
-			'has_saved_secrets' => '' !== $connection['secret'],
+			'optional_setup'    => 'configured_unverified' === $status && is_array( $config ) ? self::vwv_optional_setup( $provider, $config ) : '',
+			'has_saved_secrets' => $has_secrets,
 			'subject'           => is_int( $connection['subject'] ?? null ) ? $connection['subject'] : 0,
 			'live_validation'   => 'DEFERRED-EXTERNAL-VALIDATION',
 		);

@@ -780,6 +780,9 @@ final class VWV_Audience_Runtime {
 	 * @return array|WP_Error Actual native authorization URL.
 	 */
 	public static function vwv_social_begin( $provider, $intent, $return_path ) {
+		if ( 'register' === $intent && ! self::vwv_registration_available() ) {
+			return self::vwv_error( 'registration' );
+		}
 		return self::vwv_social_operation( 'begin', $provider, array( $intent, $return_path ) );
 	}
 
@@ -806,6 +809,9 @@ final class VWV_Audience_Runtime {
 	 * @return array|WP_Error Existing challenge and mail job.
 	 */
 	public static function vwv_registration_request( $receipt, $username, $email ) {
+		if ( ! self::vwv_registration_available() ) {
+			return self::vwv_error( 'registration' );
+		}
 		$state   = VWV_Admission::vwv_read();
 		$actor   = is_wp_error( $state ) ? $state : self::vwv_observe( $state );
 		$subject = is_wp_error( $actor ) ? $actor : self::vwv_email_subject( $actor, $email );
@@ -1091,7 +1097,7 @@ final class VWV_Audience_Runtime {
 		}
 		$username = $scope['username'];
 		$email    = $scope['email'];
-		if ( ! get_option( 'users_can_register' ) || ! self::vwv_username( $username ) || ! is_email( $email ) || username_exists( $username ) || email_exists( $email ) || ! self::vwv_safe_role() ) {
+		if ( ! self::vwv_registration_available() || ! self::vwv_username( $username ) || ! is_email( $email ) || username_exists( $username ) || email_exists( $email ) ) {
 			return self::vwv_error( 'registration' );
 		}
 		$subject = array(
@@ -1873,6 +1879,16 @@ final class VWV_Audience_Runtime {
 	 */
 	private static function vwv_username( $username ) {
 		return is_string( $username ) && '' !== $username && strlen( $username ) <= 60 && sanitize_user( $username, true ) === $username && validate_username( $username );
+	}
+
+	/**
+	 * Checks whether this site allows social account registration.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether native registration is enabled with a nonprivileged default role.
+	 */
+	public static function vwv_registration_available(): bool {
+		return (bool) get_option( 'users_can_register' ) && self::vwv_safe_role();
 	}
 
 	/**

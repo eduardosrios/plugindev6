@@ -302,6 +302,10 @@ final class VWV_Demos {
 		if ( ! $post || 'vwv_file' !== $post->post_type || ! in_array( $post->post_status, $retired ? array( 'private', 'trash' ) : array( 'private' ), true ) || ! is_array( $policy ) ) {
 			return self::vwv_error( 'snapshot' );
 		}
+		$draft = VWV_Policy::vwv_file_draft( $state, $record['id'] );
+		if ( is_wp_error( $draft ) || $draft['enabled'] || 0 < $draft['cutoff'] ) {
+			return self::vwv_error( 'snapshot' );
+		}
 		$terms = array();
 		foreach ( array( 'category', 'folder', 'tag' ) as $kind ) {
 			$ids = wp_get_object_terms( $record['id'], 'vwv_' . $kind, array( 'fields' => 'ids' ) );

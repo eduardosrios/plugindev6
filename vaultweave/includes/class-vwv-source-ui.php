@@ -348,6 +348,14 @@ final class VWV_Source_UI {
 		}
 		$scheduled = false;
 		if ( 'schedule' === $operation ) {
+			if ( 'running' === $status['status'] ) {
+				return array(
+					'state'   => 'running',
+					'id'      => $receipt['id'],
+					'status'  => 'running',
+					'message' => __( 'The folder pull is marked as running. Check Scheduled jobs in Tools for updates.', 'vaultweave' ),
+				);
+			}
 			if ( 'pending' !== $status['status'] ) {
 				return self::vwv_error( 'schedule_unproved' );
 			}
@@ -380,8 +388,8 @@ final class VWV_Source_UI {
 		if ( is_wp_error( $actor ) || ! is_string( $operation ) || ! is_string( $input['nonce'] ?? null ) || ! wp_verify_nonce( $input['nonce'] ?? '', 'vwv_sources_' . $operation ) ) {
 			return self::vwv_error( 'permission' );
 		}
-		$allowed = array( 'nonce', 'root', 'config', 'revision', 'enabled', 'pull_enabled', 'url_replacement', 'interval', 'ids', 'paths', 'batch', 'claim', 'format', 'bytes', 'auto_protect', 'auto_types', 'auto_roles', 'label', 'anchor', 'relative' );
-		if ( array_diff( array_keys( $input ), $allowed ) || ! class_exists( 'VWV_Protection' ) || ! class_exists( 'VWV_Imports' ) ) {
+		$allowed = array( 'nonce', 'root', 'config', 'revision', 'enabled', 'pull_enabled', 'url_replacement', 'interval', 'ids', 'paths', 'batch', 'claim', 'format', 'bytes', 'auto_protect', 'auto_types', 'auto_roles', 'label', 'anchor', 'relative', 'row_index', 'operation_id', 'mapping', 'configuration', 'review_digest', 'media_filter', 'media_action' );
+		if ( array_diff( array_keys( $input ), $allowed ) || ( 'media_bulk' !== $operation && array_intersect( array_keys( $input ), array( 'media_filter', 'media_action' ) ) ) || ! class_exists( 'VWV_Protection' ) || ! class_exists( 'VWV_Imports' ) ) {
 			return self::vwv_error( 'input' );
 		}
 		if ( 'enroll' === $operation ) {
@@ -437,8 +445,31 @@ final class VWV_Source_UI {
 		if ( ! is_string( $id ) || ! isset( $catalog['roots'][ $id ] ) || ! is_array( $root ) || ! $root['enabled'] || $root['revision'] !== $catalog['roots'][ $id ]['revision'] || ( $input['config'] ?? null ) !== $root['revision'] ) {
 			return self::vwv_error( 'root_changed_or_disabled' );
 		}
+		if ( 'review_import' === $operation ) {
+			$keys = array( 'nonce', 'root', 'config', 'batch', 'row_index', 'operation_id', 'claim', 'mapping', 'configuration', 'review_digest' );
+			if ( ! current_user_can( 'manage_vwv' ) || array_diff( array_keys( $input ), $keys ) || ! self::vwv_hex( $input['batch'] ?? null ) || ! is_int( $input['row_index'] ?? null ) || ! self::vwv_hex( $input['operation_id'] ?? null ) || ! self::vwv_hex( $input['claim'] ?? null ) || ! self::vwv_hex( $input['mapping'] ?? null ) || ! is_int( $input['configuration'] ?? null ) || ! self::vwv_hex( $input['review_digest'] ?? null ) ) {
+				return self::vwv_error( 'recovery_review' );
+			}
+			$review_selection = array(
+				'operation'     => $input['operation_id'],
+				'claim'         => $input['claim'],
+				'mapping'       => $input['mapping'],
+				'configuration' => $input['configuration'],
+				'review_digest' => $input['review_digest'],
+			);
+		}
 		if ( 'protect_root' === $operation && $catalog['roots'][ $id ]['protection'] && is_array( $input['paths'] ?? array() ) ) {
 			return VWV_Protection::vwv_root( $id, $actor, $input['paths'] ?? array() );
+		}
+		if ( 'media_bulk' === $operation ) {
+			if ( 'media' !== $id || array_diff( array_keys( $input ), array( 'nonce', 'root', 'config', 'ids', 'media_filter', 'media_action' ) ) || ! self::vwv_ids( $input['ids'] ?? null, 10 ) || ! in_array( $input['media_action'] ?? null, array( 'protect_media', 'unprotect_media' ), true ) || ! is_array( $input['media_filter'] ?? null ) ) {
+				return self::vwv_error( 'selection' );
+			}
+			$query = self::vwv_media_query( $input['media_filter'] );
+			if ( is_wp_error( $query ) || array_diff( $input['ids'], wp_list_pluck( $query->posts, 'ID' ) ) ) {
+				return self::vwv_error( 'selection' );
+			}
+			return VWV_Protection::vwv_bulk( $input['ids'], $actor, 'protect_media' === $input['media_action'] );
 		}
 		if ( in_array( $operation, array( 'protect_media', 'unprotect_media' ), true ) && 'media' === $id && self::vwv_ids( $input['ids'] ?? null, 10 ) ) {
 			return VWV_Protection::vwv_bulk( $input['ids'], $actor, 'protect_media' === $operation );
@@ -453,7 +484,7 @@ final class VWV_Source_UI {
 		if ( 'pull' === $operation && $catalog['roots'][ $id ]['pull'] ) {
 			return VWV_Imports::vwv_pull( $id, $actor );
 		}
-		if ( in_array( $operation, array( 'step', 'import_status', 'protect_step', 'queue' ), true ) ) {
+		if ( in_array( $operation, array( 'step', 'import_status', 'protect_step', 'queue', 'review_import' ), true ) ) {
 			$snapshot = VWV_Admission::vwv_read();
 			$batch_id = $input['batch'] ?? null;
 			$batch    = is_string( $batch_id ) && ! is_wp_error( $snapshot ) ? ( $snapshot['imports']['batches'][ $batch_id ] ?? null ) : null;
@@ -469,8 +500,97 @@ final class VWV_Source_UI {
 				}
 			}
 		}
-		if ( in_array( $operation, array( 'step', 'import_status', 'protect_step' ), true ) && self::vwv_hex( $input['batch'] ?? null ) ) {
-			return ( 'protect_step' === $operation || ( 'step' === $operation && 'protection' === $engine ) ) ? VWV_Protection::vwv_step( $input['batch'], $actor, 10 ) : ( 'step' === $operation ? VWV_Imports::vwv_step( $input['batch'], $actor, 10 ) : VWV_Imports::vwv_status( $input['batch'], $actor ) );
+		if ( in_array( $operation, array( 'step', 'import_status', 'protect_step', 'review_import' ), true ) && self::vwv_hex( $input['batch'] ?? null ) ) {
+			if ( 'import_status' === $operation ) {
+				return VWV_Imports::vwv_status( $input['batch'], $actor );
+			}
+			if ( 'review_import' === $operation && 'protection' !== $engine ) {
+				return self::vwv_error( 'recovery_fence' );
+			}
+			$automatic = ! empty( $snapshot['file_services']['encryption'] ) && ! empty( $snapshot['file_services']['auto_encrypt'] );
+			$before    = array();
+			$precheck  = true;
+			if ( $automatic ) {
+				foreach ( $batch['rows'] as $row ) {
+					$mapping = $snapshot['imports']['mappings'][ $row['mapping'] ] ?? null;
+					if ( ! is_array( $mapping ) || 'complete' !== ( $mapping['status'] ?? null ) || ! is_int( $mapping['file'] ?? null ) || $mapping['file'] < 1 ) {
+						continue;
+					}
+					$previous = VWV_Store::vwv_record( $mapping['file'] );
+					if ( ! is_array( $previous ) || 'protected' !== ( $previous['status'] ?? null ) ) {
+						$precheck = false;
+						continue;
+					}
+					foreach ( $previous['versions'] as $version => $entry ) {
+						foreach ( $entry['members'] as $member ) {
+							$before[ $mapping['file'] ][ $version . ':' . $member['id'] ] = true;
+						}
+					}
+				}
+			}
+			$protected = 'protect_step' === $operation || 'protection' === $engine;
+			$result    = 'review_import' === $operation ? VWV_Imports::vwv_review_interrupted( $input['batch'], $input['row_index'], $actor, $review_selection ) : ( $protected ? VWV_Protection::vwv_step( $input['batch'], $actor, 10 ) : VWV_Imports::vwv_step( $input['batch'], $actor, 10 ) );
+			if ( is_wp_error( $result ) || ! $automatic ) {
+				return $result;
+			}
+			// The original outer step has completed its terminal fence and release.
+			$after      = VWV_Admission::vwv_read();
+			$completed  = is_array( $after ) ? ( $after['imports']['batches'][ $batch_id ] ?? null ) : null;
+			$selections = array();
+			$seen       = array();
+			$count      = 0;
+			if ( ! $precheck || ! is_array( $completed ) || ( $completed['root'] ?? null ) !== $id || ( $completed['actor'] ?? null ) !== $actor || ! is_array( $completed['rows'] ?? null ) ) {
+				return new WP_Error( 'vwv_automatic_encryption_review', __( 'The Source step was saved. Automatic encryption needs review; do not repeat the publication.', 'vaultweave' ) );
+			}
+			foreach ( $completed['rows'] as $index => $row ) {
+				$previous = $batch['rows'][ $index ] ?? null;
+				if ( 'complete' !== ( $row['status'] ?? null ) || 'complete' === ( $previous['status'] ?? null ) || 'package' === ( $row['row']['kind'] ?? null ) ) {
+					continue;
+				}
+				if ( ! is_array( $previous ) || ( $row['operation'] ?? null ) !== ( $previous['operation'] ?? null ) || ( $row['mapping'] ?? null ) !== ( $previous['mapping'] ?? null ) ) {
+					return new WP_Error( 'vwv_automatic_encryption_review', __( 'The Source step was saved. Automatic encryption needs review; do not repeat the publication.', 'vaultweave' ) );
+				}
+				$publication = VWV_Imports::vwv_storage_publication( $batch_id, $index, $row['operation'], $row['claim'], $row['file'] );
+				$native      = $protected ? VWV_Protection::vwv_storage_publication( $batch_id, $actor, $row['file'] ) : null;
+				if ( is_wp_error( $publication ) || is_wp_error( $native ) ) {
+					return new WP_Error( 'vwv_automatic_encryption_review', __( 'The Source step was saved. Automatic encryption needs review; do not repeat the publication.', 'vaultweave' ), array( 'file' => $row['file'] ) );
+				}
+				foreach ( $publication['members'] as $member ) {
+					$tuple = array(
+						'version' => $member['version'],
+						'member'  => $member['member'],
+					);
+					$key   = $member['version'] . ':' . $member['member'];
+					if ( isset( $before[ $row['file'] ][ $key ] ) || isset( $seen[ $row['file'] ][ $key ] ) ) {
+						continue;
+					}
+					if ( $protected && ! in_array(
+						array(
+							'file'    => $row['file'],
+							'version' => $member['version'],
+							'member'  => $member['member'],
+							'sha256'  => $member['sha256'],
+							'size'    => $member['size'],
+						),
+						$native['maps'],
+						true
+					) ) {
+						return new WP_Error( 'vwv_automatic_encryption_review', __( 'The Source step was saved. Automatic encryption needs review; do not repeat the publication.', 'vaultweave' ), array( 'file' => $row['file'] ) );
+					}
+					if ( ++$count > 100 ) {
+						return new WP_Error( 'vwv_automatic_encryption_review', __( 'The Source step was saved. Automatic encryption exceeds the member limit and needs review.', 'vaultweave' ) );
+					}
+					$seen[ $row['file'] ][ $key ] = true;
+					$selections[ $row['file'] ][] = $tuple;
+				}
+			}
+			foreach ( $selections as $file => $selection ) {
+				$encrypted = VWV_File_Runtime::vwv_automatic( $file, $selection );
+				if ( is_wp_error( $encrypted ) ) {
+					return new WP_Error( 'vwv_automatic_encryption_review', __( 'The Source step was saved. Automatic encryption needs review; do not repeat the publication.', 'vaultweave' ), array( 'file' => $file ) );
+				}
+			}
+			return $result;
 		}
 		if ( in_array( $operation, array( 'queue', 'schedule' ), true ) && ( 'queue' === $operation || ( $root['pull_enabled'] && $catalog['roots'][ $id ]['pull'] ) ) ) {
 			if ( 'queue' === $operation && ! self::vwv_hex( $input['batch'] ?? null ) ) {
@@ -531,7 +651,10 @@ final class VWV_Source_UI {
 			'maxlength' => true,
 		);
 		$html['label']    = $attributes + array( 'for' => true );
-		$html['select']   = $attributes + array( 'name' => true );
+		$html['select']   = $attributes + array(
+			'name'     => true,
+			'required' => true,
+		);
 		$html['option']   = array(
 			'value'    => true,
 			'selected' => true,
@@ -664,7 +787,7 @@ final class VWV_Source_UI {
 			$html .= self::vwv_form( 'export', array(), self::vwv_formats( $instance . '-export' ) . '<label for="' . esc_attr( $instance . '-ids' ) . '">' . esc_html__( 'File IDs to export', 'vaultweave' ) . '</label><input id="' . esc_attr( $instance . '-ids' ) . '" name="vwv_ids" type="text" maxlength="1200" required><p>' . esc_html__( 'Enter up to 100 distinct file IDs separated by commas. Export rechecks current management and byte access; credentials and password secrets are excluded.', 'vaultweave' ) . '</p>', __( 'Download file metadata', 'vaultweave' ) );
 			$html .= self::vwv_form( 'sample', array(), self::vwv_formats( $instance . '-sample' ), __( 'Download sample format', 'vaultweave' ) );
 		}
-		$html .= self::vwv_form( 'prune', array(), '<p>' . esc_html__( 'Remove only old terminal import receipts under the existing retention setting. Pending or uncertain work, source mappings and source bytes are preserved. Zero retention days keeps receipts.', 'vaultweave' ) . '</p>', __( 'Clean old import receipts', 'vaultweave' ) );
+		$html .= self::vwv_form( 'prune', array(), '<p>' . esc_html__( 'Remove only old terminal import receipts under the existing retention setting. Pending or uncertain work, source mappings, reviewed recovery history and source bytes are preserved. Zero retention days keeps receipts.', 'vaultweave' ) . '</p>', __( 'Clean old import receipts', 'vaultweave' ) );
 		return wp_kses( $html . '</section>', self::vwv_allowed_html() );
 	}
 
@@ -693,14 +816,14 @@ final class VWV_Source_UI {
 			'root'   => 'media',
 			'config' => $catalog['roots']['media']['revision'],
 		);
-		$html  .= '<p>' . esc_html__( 'Select up to 10 attachment IDs from the native Media Library. Bulk results retain per-item progress and errors; unprotect requires the current native restore bridge.', 'vaultweave' ) . '</p>';
+		$html  .= self::vwv_media_list( $hidden, $instance );
+		$html  .= '<p>' . esc_html__( 'Or enter up to 10 attachment IDs directly. Results show progress and errors for each attachment. Unprotect requires server support for restoring originals.', 'vaultweave' ) . '</p>';
 		foreach ( array(
 			'protect_media'   => __( 'Protect selected media', 'vaultweave' ),
 			'unprotect_media' => __( 'Unprotect selected media', 'vaultweave' ),
 		) as $operation => $label ) {
 			$html .= self::vwv_form( $operation, $hidden, '<label for="' . esc_attr( $instance . $operation ) . '">' . esc_html__( 'Attachment IDs, separated by commas', 'vaultweave' ) . '</label><input type="text" name="vwv_ids" id="' . esc_attr( $instance . $operation ) . '" maxlength="120" required>', $label );
 		}
-		$html .= self::vwv_media_list( $hidden, $instance );
 		$html .= self::vwv_progress_html( 'media', $hidden );
 		return $html;
 	}
@@ -715,6 +838,99 @@ final class VWV_Source_UI {
 	private static function vwv_query( $name ) {
 		$value = filter_input( INPUT_GET, $name, FILTER_UNSAFE_RAW );
 		return is_string( $value ) ? sanitize_text_field( $value ) : '';
+	}
+
+	/**
+	 * Decodes the sanitized native checkbox form without flattening selections.
+	 *
+	 * @since 1.0.0
+	 * @param array $raw Unslashed, sanitized checkbox and filter fields.
+	 * @return array|WP_Error Typed bounded selection, or an input error.
+	 */
+	private static function vwv_media_input( array $raw ) {
+		if ( 6 !== count( $raw ) || array_diff( array_keys( $raw ), array( 'ids', 'media_action', 'media_mime', 'media_status', 'media_page', 'media_owner' ) ) || ! is_array( $raw['ids'] ?? null ) || ! array_is_list( $raw['ids'] ) || ! $raw['ids'] || count( $raw['ids'] ) > 10 || ! in_array( $raw['media_action'] ?? null, array( 'protect_media', 'unprotect_media' ), true ) ) {
+			return self::vwv_error( 'selection' );
+		}
+		$ids = array();
+		foreach ( $raw['ids'] as $value ) {
+			if ( ! is_string( $value ) || ! preg_match( '/^[1-9][0-9]{0,9}$/D', $value ) ) {
+				return self::vwv_error( 'selection' );
+			}
+			$ids[] = (int) $value;
+		}
+		foreach ( array( 'media_page', 'media_owner' ) as $key ) {
+			if ( ! is_string( $raw[ $key ] ?? null ) || ! preg_match( '/^(?:0|[1-9][0-9]{0,9})$/D', $raw[ $key ] ) ) {
+				return self::vwv_error( 'selection' );
+			}
+		}
+		if ( ! self::vwv_ids( $ids, 10 ) || ! is_string( $raw['media_mime'] ?? null ) || ! is_string( $raw['media_status'] ?? null ) ) {
+			return self::vwv_error( 'selection' );
+		}
+		return array(
+			'ids'          => $ids,
+			'media_action' => $raw['media_action'],
+			'media_filter' => array(
+				'mime'   => $raw['media_mime'],
+				'status' => $raw['media_status'],
+				'page'   => (int) $raw['media_page'],
+				'owner'  => (int) $raw['media_owner'],
+			),
+		);
+	}
+
+	/**
+	 * Queries the same canonical ten-row Media page for display and selection.
+	 *
+	 * Saved receipt status is a filter, never proof of protection or authority.
+	 *
+	 * @since 1.0.0
+	 * @param array $selection Exact MIME, saved status, page and uploader filters.
+	 * @return WP_Query|WP_Error Current page, or unavailable/invalid filters.
+	 */
+	private static function vwv_media_query( array $selection ) {
+		if ( 4 !== count( $selection ) || array_diff( array_keys( $selection ), array( 'mime', 'status', 'page', 'owner' ) ) || ! in_array( $selection['mime'] ?? null, array( '', 'image', 'application/pdf', 'text/plain' ), true ) || ! in_array( $selection['status'] ?? null, array( 'all', 'protected', 'unprotected' ), true ) || ! is_int( $selection['page'] ?? null ) || $selection['page'] < 1 || $selection['page'] > 10000 || ! is_int( $selection['owner'] ?? null ) || $selection['owner'] < 0 || ( $selection['owner'] && ! get_userdata( $selection['owner'] ) ) ) {
+			return new WP_Error( 'vwv_sources_media_filter', __( 'The media filters are invalid.', 'vaultweave' ) );
+		}
+		$mime   = $selection['mime'];
+		$filter = $selection['status'];
+		$page   = $selection['page'];
+		$owner  = $selection['owner'];
+
+		$args = array(
+			'post_type'      => 'attachment',
+			'post_status'    => 'inherit',
+			'posts_per_page' => 10,
+			'paged'          => $page,
+			'orderby'        => 'ID',
+			'order'          => 'DESC',
+			'post_mime_type' => $mime,
+		);
+		if ( $owner ) {
+			$args['author'] = $owner;
+		}
+		if ( 'all' !== $filter ) {
+			$state   = VWV_Admission::vwv_read();
+			$entries = is_wp_error( $state ) ? null : ( $state['protection']['entries'] ?? array() );
+			if ( ! is_array( $entries ) || count( $entries ) > 512 ) {
+				return new WP_Error( 'vwv_sources_media_filter', __( 'Saved media protection filters are unavailable.', 'vaultweave' ) );
+			}
+			$protected = array();
+			foreach ( $entries as $entry ) {
+				if ( ! is_array( $entry ) || ! is_int( $entry['attachment'] ?? null ) ) {
+					return new WP_Error( 'vwv_sources_media_filter', __( 'Saved media protection filters need recovery.', 'vaultweave' ) );
+				}
+				if ( $entry['attachment'] > 0 ) {
+					$status = VWV_Protection::vwv_status( 'media', get_current_user_id(), $entry['attachment'] );
+					foreach ( $status['receipts'] ?? array() as $receipt ) {
+						if ( 'protected' === ( $receipt['status'] ?? null ) && ( $receipt['members'] ?? 0 ) > 0 && $receipt['members'] === $receipt['mapped'] ) {
+							$protected[] = $entry['attachment'];
+						}
+					}
+				}
+			}
+			$args[ 'protected' === $filter ? 'post__in' : 'post__not_in' ] = $protected ? array_values( array_unique( $protected ) ) : ( 'protected' === $filter ? array( 0 ) : array() );
+		}
+		return new WP_Query( $args );
 	}
 
 	/**
@@ -737,45 +953,18 @@ final class VWV_Source_UI {
 		$filter = '' === $filter ? 'all' : $filter;
 		$page   = min( 10000, max( 1, absint( self::vwv_query( 'vwv_source_page' ) ) ) );
 		$owner  = absint( self::vwv_query( 'vwv_source_owner' ) );
-		if ( ! in_array( $mime, array( '', 'image', 'application/pdf', 'text/plain' ), true ) || ! in_array( $filter, array( 'all', 'protected', 'unprotected' ), true ) || ( $owner && ! get_userdata( $owner ) ) ) {
-			return '<p>' . esc_html__( 'The media filters are invalid.', 'vaultweave' ) . '</p>';
-		}
-		$args = array(
-			'post_type'      => 'attachment',
-			'post_status'    => 'inherit',
-			'posts_per_page' => 10,
-			'paged'          => $page,
-			'orderby'        => 'ID',
-			'order'          => 'DESC',
-			'post_mime_type' => $mime,
+		$query  = self::vwv_media_query(
+			array(
+				'mime'   => $mime,
+				'status' => $filter,
+				'page'   => $page,
+				'owner'  => $owner,
+			)
 		);
-		if ( $owner ) {
-			$args['author'] = $owner;
+		if ( is_wp_error( $query ) ) {
+			return '<p>' . esc_html( $query->get_error_message() ) . '</p>';
 		}
-		if ( 'all' !== $filter ) {
-			$state   = VWV_Admission::vwv_read();
-			$entries = is_wp_error( $state ) ? null : ( $state['protection']['entries'] ?? array() );
-			if ( ! is_array( $entries ) || count( $entries ) > 512 ) {
-				return '<p>' . esc_html__( 'Saved media protection filters are unavailable.', 'vaultweave' ) . '</p>';
-			}
-			$protected = array();
-			foreach ( $entries as $entry ) {
-				if ( ! is_array( $entry ) || ! is_int( $entry['attachment'] ?? null ) ) {
-					return '<p>' . esc_html__( 'Saved media protection filters need recovery.', 'vaultweave' ) . '</p>';
-				}
-				if ( $entry['attachment'] > 0 ) {
-					$status = VWV_Protection::vwv_status( 'media', get_current_user_id(), $entry['attachment'] );
-					foreach ( $status['receipts'] ?? array() as $receipt ) {
-						if ( 'protected' === ( $receipt['status'] ?? null ) && ( $receipt['members'] ?? 0 ) > 0 && $receipt['members'] === $receipt['mapped'] ) {
-							$protected[] = $entry['attachment'];
-						}
-					}
-				}
-			}
-			$args[ 'protected' === $filter ? 'post__in' : 'post__not_in' ] = $protected ? array_values( array_unique( $protected ) ) : ( 'protected' === $filter ? array( 0 ) : array() );
-		}
-		$query = new WP_Query( $args );
-		$html  = '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '"><input type="hidden" name="page" value="vwv-files"><input type="hidden" name="vwv_source_view" value="media"><label for="' . esc_attr( $instance . '-mime' ) . '">' . esc_html__( 'Media type', 'vaultweave' ) . '</label><select name="vwv_source_mime" id="' . esc_attr( $instance . '-mime' ) . '">';
+		$html = '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '"><input type="hidden" name="page" value="vwv-files"><input type="hidden" name="vwv_source_view" value="media"><label for="' . esc_attr( $instance . '-mime' ) . '">' . esc_html__( 'Media type', 'vaultweave' ) . '</label><select name="vwv_source_mime" id="' . esc_attr( $instance . '-mime' ) . '">';
 		foreach ( array(
 			''                => __( 'All types', 'vaultweave' ),
 			'image'           => __( 'Images', 'vaultweave' ),
@@ -792,13 +981,34 @@ final class VWV_Source_UI {
 		) as $value => $label ) {
 			$html .= '<option value="' . esc_attr( $value ) . '"' . selected( $filter, $value, false ) . '>' . esc_html( $label ) . '</option>';
 		}
-		$html .= '</select><button type="submit">' . esc_html__( 'Filter media', 'vaultweave' ) . '</button></form><table><thead><tr><th>' . esc_html__( 'Attachment ID', 'vaultweave' ) . '</th><th>' . esc_html__( 'Title', 'vaultweave' ) . '</th><th>' . esc_html__( 'Uploader', 'vaultweave' ) . '</th></tr></thead><tbody>';
+		$html .= '</select><button type="submit">' . esc_html__( 'Filter media', 'vaultweave' ) . '</button></form>';
+		$rows  = '<table><thead><tr><th>' . esc_html__( 'Select', 'vaultweave' ) . '</th><th>' . esc_html__( 'Attachment ID', 'vaultweave' ) . '</th><th>' . esc_html__( 'Title', 'vaultweave' ) . '</th><th>' . esc_html__( 'Uploader', 'vaultweave' ) . '</th></tr></thead><tbody>';
 		foreach ( $query->posts as $post ) {
-			$html .= '<tr><td>' . esc_html( (string) $post->ID ) . '</td><td>' . esc_html( $post->post_title ) . '</td><td>' . esc_html( (string) $post->post_author ) . '</td></tr>';
+			$checkbox = $instance . '-select-' . $post->ID;
+			$rows    .= '<tr><td><input type="checkbox" id="' . esc_attr( $checkbox ) . '" name="vwv_ids[]" value="' . esc_attr( (string) $post->ID ) . '"><label class="screen-reader-text" for="' . esc_attr( $checkbox ) . '">' . esc_html(
+				sprintf(
+					/* translators: %d: native attachment ID. */
+					__( 'Select attachment %d', 'vaultweave' ),
+					$post->ID
+				)
+			) . '</label></td><td>' . esc_html( (string) $post->ID ) . '</td><td>' . esc_html( $post->post_title ) . '</td><td>' . esc_html( (string) $post->post_author ) . '</td></tr>';
 		}
-		$html .= '</tbody></table>';
-		if ( ! $query->posts ) {
-			$html .= '<p>' . esc_html__( 'No attachments match these filters.', 'vaultweave' ) . '</p>';
+		$rows .= '</tbody></table>';
+		if ( $query->posts ) {
+			$fields = '<label for="' . esc_attr( $instance . '-bulk-action' ) . '">' . esc_html__( 'Bulk action', 'vaultweave' ) . '</label><select name="vwv_media_action" id="' . esc_attr( $instance . '-bulk-action' ) . '" required><option value="">' . esc_html__( 'Choose an action', 'vaultweave' ) . '</option><option value="protect_media">' . esc_html__( 'Protect', 'vaultweave' ) . '</option><option value="unprotect_media">' . esc_html__( 'Unprotect', 'vaultweave' ) . '</option></select><p>' . esc_html__( 'Choose up to 10 attachments on this page.', 'vaultweave' ) . '</p>' . $rows;
+			$html  .= self::vwv_form(
+				'media_bulk',
+				$hidden + array(
+					'media_mime'   => $mime,
+					'media_status' => $filter,
+					'media_page'   => $page,
+					'media_owner'  => $owner,
+				),
+				$fields,
+				__( 'Apply to selected media', 'vaultweave' )
+			);
+		} else {
+			$html .= $rows . '<p>' . esc_html__( 'No attachments match these filters.', 'vaultweave' ) . '</p>';
 		}
 		foreach ( array(
 			-1 => __( 'Previous media page', 'vaultweave' ),
@@ -866,7 +1076,34 @@ final class VWV_Source_UI {
 					$status['processing']
 				)
 			) . '</p><ul>';
-			foreach ( $status['rows'] as $row ) {
+			$reviewable = 0;
+			foreach ( $state['protection']['entries'] ?? array() as $entry ) {
+				if ( is_array( $entry ) && is_array( $entry['batches'] ?? null ) && in_array( $batch, $entry['batches'], true ) && ( $entry['selector'] ?? null ) === $selector && 'unprotected' !== ( $entry['status'] ?? null ) ) {
+					++$reviewable;
+				}
+			}
+			foreach ( $status['rows'] as $index => $row ) {
+				$review_controls = '';
+				$original        = $receipt['rows'][ $index ] ?? null;
+				$mapping         = is_array( $original ) ? ( $state['imports']['mappings'][ $original['mapping'] ?? '' ] ?? null ) : null;
+				$configuration   = $state['sources']['revision'] ?? null;
+				if ( 1 === $reviewable && current_user_can( 'manage_vwv' ) && ! isset( $receipt['storage'] ) && in_array( $row['status'], array( 'processing', 'uncertain' ), true ) && is_array( $original ) && is_array( $mapping ) && is_int( $configuration ) && self::vwv_hex( $original['claim'] ?? null ) ) {
+					$fingerprint     = VWV_Source_Runtime::vwv_digest( array( $batch, $index, $receipt['root'], $receipt['revision'], $receipt['root_fingerprint'], $original, $mapping, $configuration ) );
+					$review_controls = self::vwv_form(
+						'review_import',
+						$hidden + array(
+							'batch'         => $batch,
+							'row_index'     => $index,
+							'operation_id'  => $original['operation'],
+							'claim'         => $original['claim'],
+							'mapping'       => $original['mapping'],
+							'configuration' => $configuration,
+							'review_digest' => $fingerprint,
+						),
+						'<p>' . esc_html__( 'Review this row and its diagnostic above before continuing. The server must prove the previous writer stopped and no publication exists. Incomplete evidence keeps the row uncertain; ordinary Resume does not authorize another publication.', 'vaultweave' ) . '</p>',
+						__( 'Review and recover interrupted import', 'vaultweave' )
+					);
+				}
 				$html .= '<li>' . esc_html(
 					sprintf(
 					/* translators: 1: source row, 2: native status, 3: native error code. */
@@ -875,7 +1112,7 @@ final class VWV_Source_UI {
 						$row['status'],
 						$row['error']
 					)
-				) . '</li>';
+				) . $review_controls . '</li>';
 			}
 			$html   .= '</ul>';
 			$mapping = false;
@@ -960,13 +1197,13 @@ final class VWV_Source_UI {
 			wp_die( esc_html__( 'This source request is unauthorized or expired.', 'vaultweave' ), '', array( 'response' => 403 ) );
 		}
 		$input = array( 'nonce' => $nonce );
-		foreach ( array( 'root', 'config', 'batch', 'claim', 'format', 'label', 'anchor', 'relative' ) as $key ) {
+		foreach ( array( 'root', 'config', 'batch', 'claim', 'format', 'label', 'anchor', 'relative', 'operation_id', 'mapping', 'review_digest' ) as $key ) {
 			$name = 'vwv_' . $key;
 			if ( isset( $_POST[ $name ] ) && is_string( $_POST[ $name ] ) ) {
 				$input[ $key ] = sanitize_text_field( wp_unslash( $_POST[ $name ] ) );
 			}
 		}
-		foreach ( array( 'revision', 'interval' ) as $key ) {
+		foreach ( array( 'revision', 'interval', 'row_index', 'configuration' ) as $key ) {
 			$name = 'vwv_' . $key;
 			if ( isset( $_POST[ $name ] ) && is_string( $_POST[ $name ] ) && preg_match( '/^[0-9]{1,10}$/D', sanitize_text_field( wp_unslash( $_POST[ $name ] ) ) ) ) {
 				$input[ $key ] = (int) sanitize_text_field( wp_unslash( $_POST[ $name ] ) );
@@ -986,7 +1223,21 @@ final class VWV_Source_UI {
 			}
 		}
 		$result = null;
-		if ( isset( $_POST['vwv_ids'] ) && is_string( $_POST['vwv_ids'] ) ) {
+		if ( 'media_bulk' === $operation ) {
+			$raw = array();
+			foreach ( array( 'media_action', 'media_mime', 'media_status', 'media_page', 'media_owner' ) as $key ) {
+				$name        = 'vwv_' . $key;
+				$raw[ $key ] = isset( $_POST[ $name ] ) && is_string( $_POST[ $name ] ) ? sanitize_text_field( wp_unslash( $_POST[ $name ] ) ) : null;
+			}
+			$raw['ids'] = isset( $_POST['vwv_ids'] ) && is_array( $_POST['vwv_ids'] ) && count( $_POST['vwv_ids'] ) <= 10 ? array_map( 'sanitize_text_field', wp_unslash( $_POST['vwv_ids'] ) ) : null;
+			$selection  = self::vwv_media_input( $raw );
+			if ( is_wp_error( $selection ) ) {
+				$result = $selection;
+			} else {
+				$input += $selection;
+			}
+		}
+		if ( 'media_bulk' !== $operation && isset( $_POST['vwv_ids'] ) && is_string( $_POST['vwv_ids'] ) ) {
 			$ids = self::vwv_browser_ids( sanitize_text_field( wp_unslash( $_POST['vwv_ids'] ) ) );
 			if ( is_wp_error( $ids ) ) {
 				$result = $ids;

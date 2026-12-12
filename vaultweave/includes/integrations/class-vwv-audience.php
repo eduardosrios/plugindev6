@@ -374,6 +374,9 @@ final class VWV_Audience {
 			return $saved;
 		}
 		$row = $saved['audience']['receipts'][ $id ];
+		if ( $row['confirmed'] && ! isset( $initial['audience']['receipts'][ $id ] ) ) {
+			self::vwv_queue_verified_lead( $id, $file );
+		}
 		return array(
 			'receipt'   => $id,
 			'status'    => $row['confirmed'] ? 'queued' : 'confirmation_required',
@@ -407,8 +410,8 @@ final class VWV_Audience {
 		if ( is_wp_error( $boundary ) ) {
 			return $boundary;
 		}
-		$now = time();
-		return VWV_Admission::vwv_change(
+		$now   = time();
+		$saved = VWV_Admission::vwv_change(
 			static function ( $state ) use ( $id, $row, $now, $subject, $actor, $binding, $boundary ) {
 				$before = $state;
 				if ( self::vwv_subject() !== $subject || self::vwv_boundary( $state, 'confirm', $binding, $actor ) !== $boundary ) {
@@ -424,6 +427,50 @@ final class VWV_Audience {
 				return self::vwv_privacy_publish( $before, $state );
 			}
 		);
+		if ( ! is_wp_error( $saved ) && ! $row['confirmed'] ) {
+			self::vwv_queue_verified_lead( $id, $row['file'] );
+		}
+		return $saved;
+	}
+
+	/**
+	 * Confirms a lead is still current for an outgoing webhook job.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Private consent receipt identity.
+	 * @param int    $file Scoped protected file or package.
+	 * @return bool Whether the verified, nonwithdrawn consent remains current.
+	 */
+	public static function vwv_webhook_lead_current( string $id, int $file ): bool {
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) || is_wp_error( VWV_Reports::vwv_email_purpose_privacy( $state, 'audience_email' ) ) ) {
+			return false;
+		}
+		$row = self::vwv_current( self::vwv_namespace( $state ), $id );
+		return ! is_wp_error( $row ) && $row['file'] === $file && $row['confirmed'] > 0;
+	}
+
+	/**
+	 * Queues the safe event after persisting the first affirmative confirmation.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Private consent receipt identity.
+	 * @param int    $file Scoped protected file or package.
+	 * @return void
+	 */
+	private static function vwv_queue_verified_lead( string $id, int $file ): void {
+		if ( is_callable( array( 'VWV_Operator_UI', 'vwv_queue_event' ) ) ) {
+			VWV_Operator_UI::vwv_queue_event(
+				'lead',
+				$file,
+				hash( 'sha256', 'lead:' . $id ),
+				array(
+					'outcome'   => 'verified',
+					'consented' => true,
+				),
+				$id
+			);
+		}
 	}
 
 	/**

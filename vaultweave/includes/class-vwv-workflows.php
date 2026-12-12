@@ -23,6 +23,14 @@ final class VWV_Workflows {
 	private static $vwv_gate_prepared = array();
 
 	/**
+	 * Live workflow observations owned by one synchronous transfer.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_transfer_gates = array();
+
+	/**
 	 * Exact nested candidate observation, restored after each scope read.
 	 *
 	 * @since 1.0.0
@@ -435,6 +443,117 @@ final class VWV_Workflows {
 	}
 
 	/**
+	 * Checks the native manager and selected file for form requirement creation.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Selected file ID.
+	 * @param array $record Current file record.
+	 * @return bool Whether the creation control is available.
+	 */
+	public static function vwv_native_form_setup_available( int $file, array $record ): bool {
+		$session = wp_get_session_token();
+		return $file > 0 && ( $record['id'] ?? null ) === $file
+			&& in_array( $record['status'] ?? '', array( 'protected', 'pending_review' ), true )
+			&& ! isset( $record['integration']['package'] ) && empty( $record['integration']['import_pending'] )
+			&& get_current_user_id() > 0 && is_string( $session ) && '' !== $session
+			&& current_user_can( 'manage_vwv' ) && current_user_can( 'manage_options' );
+	}
+
+	/**
+	 * Creates an unreferenced native form requirement from the file manager.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Selected file ID.
+	 * @param string $required Canonical requirement ID.
+	 * @return array|WP_Error Created definition or error.
+	 */
+	public static function vwv_create_native_form_requirement( int $file, string $required ) {
+		return self::vwv_create_form_requirement( $file, $required, 'native_form' );
+	}
+
+	/**
+	 * Creates an unreferenced email requirement for verification and manual approval.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Selected file ID.
+	 * @param string $required Canonical requirement ID.
+	 * @return array|WP_Error Created definition or error.
+	 */
+	public static function vwv_create_email_requirement( int $file, string $required ) {
+		return self::vwv_create_form_requirement( $file, $required, 'email' );
+	}
+
+	/**
+	 * Creates a new form definition without changing the policy.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Selected file ID.
+	 * @param string $required Canonical requirement ID.
+	 * @param string $source Trusted form source selected by the manager action.
+	 * @return array|WP_Error Created definition or error.
+	 */
+	private static function vwv_create_form_requirement( int $file, string $required, string $source ) {
+		if ( ! self::vwv_identifier( $required ) ) {
+			return new WP_Error( 'vwv_workflow_requirement_id', __( 'Enter an ID of 1 to 128 lowercase letters, digits, hyphens or underscores. Start with a letter or digit.', 'vaultweave' ) );
+		}
+		return self::vwv_configure_requirement(
+			$file,
+			'form',
+			$required,
+			array(
+				'source' => $source,
+				'manual' => 'email' === $source,
+			),
+			'',
+			true
+		);
+	}
+
+	/**
+	 * Resolves workflow permission using the current record for either configuration path.
+	 *
+	 * @since 1.0.0
+	 * @param int  $file Selected file ID.
+	 * @param bool $manager_setup Whether the file manager requested a new form definition.
+	 * @param bool $email_setup Whether this is a first-party email definition.
+	 * @return true|WP_Error Workflow configuration permission.
+	 */
+	private static function vwv_configure_permission( $file, bool $manager_setup, bool $email_setup ) {
+		if ( ! $manager_setup ) {
+			return self::vwv_manage( $file );
+		}
+		$record = VWV_Store::vwv_record( $file );
+		if ( is_array( $record ) && self::vwv_native_form_setup_available( $file, $record ) ) {
+			return true;
+		}
+		$message = $email_setup ? __( 'You cannot create a form requirement for this file.', 'vaultweave' ) : __( 'You cannot create a native form requirement for this file.', 'vaultweave' );
+		return new WP_Error( 'vwv_forbidden', $message );
+	}
+
+	/**
+	 * Distinguishes an unused key from a present definition, regardless of its stored value.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Admission candidate.
+	 * @param int    $file File ID.
+	 * @param string $kind Workflow kind.
+	 * @param string $required Requirement ID.
+	 * @return bool|WP_Error Whether the key exists, or malformed containing state.
+	 */
+	private static function vwv_definition_exists( array $state, $file, $kind, $required ) {
+		foreach ( array( 'workflows', 'requirements', $file, $kind ) as $key ) {
+			if ( ! array_key_exists( $key, $state ) ) {
+				return false;
+			}
+			$state = $state[ $key ];
+			if ( ! is_array( $state ) ) {
+				return self::vwv_error( 'configuration' );
+			}
+		}
+		return array_key_exists( $required, $state );
+	}
+
+	/**
 	 * Configures one file's workflow without changing its authoritative policy.
 	 *
 	 * Terms use text; forms use email/manual approval or a native form; factors use email or totp.
@@ -449,9 +568,67 @@ final class VWV_Workflows {
 	 * @return array|WP_Error Saved requirement definition.
 	 */
 	public static function vwv_configure( $file, $kind, $required, array $options = array(), $expected = null ) {
-		$permission = self::vwv_manage( $file );
-		$actor      = get_current_user_id();
-		$session    = wp_get_session_token();
+		return self::vwv_configure_requirement( $file, $kind, $required, $options, $expected, false );
+	}
+
+	/**
+	 * Saves one terms definition without changing the file's access rule.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Selected file or package ID.
+	 * @param string $required Canonical requirement ID.
+	 * @param string $text Submitted terms.
+	 * @param string $expected Prior revision, empty for creation only.
+	 * @return array|WP_Error Saved definition or error.
+	 */
+	public static function vwv_save_terms( int $file, string $required, string $text, string $expected ) {
+		$allowed = self::vwv_manage( $file );
+		$session = wp_get_session_token();
+		if ( is_wp_error( $allowed ) || ! is_string( $session ) || '' === $session ) {
+			return self::vwv_error( 'permission' );
+		}
+		if ( ! self::vwv_identifier( $required ) ) {
+			return new WP_Error( 'vwv_workflow_requirement_id', __( 'Enter an ID of 1 to 128 lowercase letters, digits, hyphens or underscores. Start with a letter or digit.', 'vaultweave' ) );
+		}
+		$sanitized = strlen( $text ) <= 32768 ? wp_kses_post( $text ) : '';
+		if ( '' === trim( wp_strip_all_tags( $sanitized ) ) ) {
+			return new WP_Error( 'vwv_terms_text', __( 'Enter the terms using up to 32,768 bytes of text.', 'vaultweave' ) );
+		}
+		$options = array( 'text' => $text );
+		if ( '' !== $expected ) {
+			$state = VWV_Admission::vwv_read();
+			if ( is_wp_error( $state ) ) {
+				return $state;
+			}
+			$saved = $state['workflows']['requirements'][ $file ]['terms'][ $required ] ?? null;
+			if ( ! preg_match( '/^[a-f0-9]{32}$/D', $expected ) || ! is_array( $saved ) || ( $saved['revision'] ?? null ) !== $expected ) {
+				return new WP_Error( 'vwv_terms_revision', __( 'The terms changed. Reload the file and review the latest text before saving.', 'vaultweave' ) );
+			}
+			if ( ( $saved['text'] ?? null ) === $sanitized ) {
+				return $saved;
+			}
+			$options += array_intersect_key( $saved, array_fill_keys( array( 'enabled', 'mode', 'manual', 'trust_seconds' ), true ) );
+		}
+		return self::vwv_configure( $file, 'terms', $required, $options, $expected );
+	}
+
+	/**
+	 * Saves one definition in the shared Admission transaction.
+	 *
+	 * @since 1.0.0
+	 * @param int         $file File ID.
+	 * @param string      $kind Terms, factor or form gate.
+	 * @param string      $required Canonical requirement ID.
+	 * @param array       $options Workflow options.
+	 * @param string|null $expected Exact revision, empty for create-only or null for overwrite.
+	 * @param bool        $manager_setup Whether to require a new, unreferenced form definition.
+	 * @return array|WP_Error Saved requirement definition.
+	 */
+	private static function vwv_configure_requirement( $file, $kind, $required, array $options, $expected, bool $manager_setup ) {
+		$email_setup = 'email' === ( $options['source'] ?? null );
+		$permission  = self::vwv_configure_permission( $file, $manager_setup, $email_setup );
+		$actor       = get_current_user_id();
+		$session     = wp_get_session_token();
 		if ( is_wp_error( $permission ) || ! is_string( $session ) ) {
 			return is_wp_error( $permission ) ? $permission : self::vwv_error( 'permission' );
 		}
@@ -482,13 +659,27 @@ final class VWV_Workflows {
 		$config['id']       = $required;
 		$config['revision'] = bin2hex( random_bytes( 16 ) );
 		$result             = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $kind, $config, $actor, $session, $expected ) {
-				if ( get_current_user_id() !== $actor || wp_get_session_token() !== $session || is_wp_error( self::vwv_manage( $file ) ) || ( null !== $expected && ( $state['workflows']['requirements'][ $file ][ $kind ][ $config['id'] ]['revision'] ?? '' ) !== $expected ) ) {
+			static function ( $state ) use ( $file, $kind, $config, $actor, $session, $expected, $manager_setup, $email_setup ) {
+				if ( get_current_user_id() !== $actor || wp_get_session_token() !== $session || is_wp_error( self::vwv_configure_permission( $file, $manager_setup, $email_setup ) ) ) {
+					return self::vwv_error( 'revision' );
+				}
+				if ( '' === $expected ) {
+					$exists = self::vwv_definition_exists( $state, $file, $kind, $config['id'] );
+					if ( is_wp_error( $exists ) ) {
+						return $exists;
+					}
+					if ( $exists ) {
+						return $manager_setup ? new WP_Error( 'vwv_workflow_requirement_exists', __( 'This ID already has a definition for this file. Choose an unused requirement ID.', 'vaultweave' ) ) : self::vwv_error( 'revision' );
+					}
+				} elseif ( null !== $expected && ( $state['workflows']['requirements'][ $file ][ $kind ][ $config['id'] ]['revision'] ?? '' ) !== $expected ) {
 					return self::vwv_error( 'revision' );
 				}
 				$requirements = VWV_Policy::vwv_requirements( $state, $file, $kind );
 				if ( is_wp_error( $requirements ) ) {
 					return $requirements;
+				}
+				if ( $manager_setup && in_array( $config['id'], $requirements, true ) ) {
+					return new WP_Error( 'vwv_workflow_requirement_referenced', __( 'Access rules already use this ID. Creating it would change which form completion can grant access. Choose an unused requirement ID.', 'vaultweave' ) );
 				}
 				foreach ( $requirements as $scope => $required ) {
 					if ( $required === $config['id'] && 'file:' . $file !== $scope && ! current_user_can( 'manage_vwv' ) ) {
@@ -628,9 +819,22 @@ final class VWV_Workflows {
 	 */
 	public static function vwv_verified_gate( $kind, $file, $user, $required, $grant ) {
 		$state = VWV_Admission::vwv_read();
-		if ( is_wp_error( $state ) ) {
-			return false;
-		}
+		return ! is_wp_error( $state ) && self::vwv_verified_gate_in_state( $state, $kind, $file, $user, $required, $grant );
+	}
+
+	/**
+	 * Verifies an ordinary workflow proof in the supplied current Admission state.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Authoritative Admission state for this check.
+	 * @param string $kind Terms, factor or form.
+	 * @param int    $file File ID.
+	 * @param int    $user Server subject ID.
+	 * @param string $required Required revision identifier.
+	 * @param string $grant Server-validated grant ID.
+	 * @return bool Strict current scoped proof result.
+	 */
+	public static function vwv_verified_gate_in_state( array $state, $kind, $file, $user, $required, $grant ): bool {
 		$config = self::vwv_scope( $state, $kind, $file, $user, $required, $grant );
 		if ( is_wp_error( $config ) ) {
 			return false;
@@ -683,6 +887,40 @@ final class VWV_Workflows {
 			$email = $state['workflows']['proofs'][ $key ]['email'] ?? '';
 			$actor = $user ? get_userdata( $user ) : false;
 			if ( is_string( $email ) && is_email( $email ) && ( ! $user || ( $actor && strtolower( $actor->user_email ) === $email ) ) ) {
+				return $email;
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Resolves an email proof for ordinary grant-free metadata visibility.
+	 *
+	 * Native form receipts cannot attest an email address. Only the existing
+	 * confirmed email-form proof qualifies, from the supplied claim state.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Original Admission claim candidate.
+	 * @param int   $file Actual protected file.
+	 * @param int   $user Actual current user.
+	 * @return string Verified address or empty string.
+	 */
+	public static function vwv_verified_email_state( array $state, int $file, int $user ): string {
+		$requirements = VWV_Policy::vwv_requirements( $state, $file, 'form' );
+		if ( is_wp_error( $requirements ) ) {
+			return '';
+		}
+		foreach ( array_unique( $requirements ) as $required ) {
+			$key   = self::vwv_key( 'form', $file, $user, $required, '' );
+			$proof = $state['workflows']['proofs'][ $key ] ?? null;
+			$email = $proof['email'] ?? '';
+			if ( ! is_string( $email ) || ! is_email( $email ) || isset( $proof['native'] ) ) {
+				continue;
+			}
+			$config  = self::vwv_scope( $state, 'form', $file, $user, $required, '' );
+			$account = $user ? get_userdata( $user ) : false;
+			if ( ! is_wp_error( $config ) && 'email' === ( $config['source'] ?? 'email' ) && ( ! $user || ( $account && strtolower( $account->user_email ) === $email ) )
+				&& self::vwv_gate_proof( $config, $proof, 'form', $user, '', $account ? strtolower( $account->user_email ) : null ) ) {
 				return $email;
 			}
 		}
@@ -1214,15 +1452,25 @@ final class VWV_Workflows {
 	 * Begins account-owned TOTP enrollment and returns secrets exactly once.
 	 *
 	 * @since 1.0.0
+	 * @param string $account_gate Genuine prepared Account challenge when selected.
 	 * @return array|WP_Error Base32 seed/recovery codes and enrollment expiry.
 	 */
-	public static function vwv_totp_begin() {
+	public static function vwv_totp_begin( string $account_gate = '' ) {
 		$user = get_current_user_id();
 		if ( ! $user || ! get_userdata( $user ) ) {
 			return self::vwv_error( 'identity' );
 		}
-		$seed      = random_bytes( 20 );
-		$encrypted = self::vwv_seed( $seed );
+		$opening = VWV_Admission::vwv_read();
+		if ( is_wp_error( $opening ) ) {
+			return $opening;
+		}
+		$provider = VWV_Gate_Runtime::vwv_account_selection( $opening );
+		if ( is_wp_error( $provider ) || ( 'none' === $provider ) !== ( '' === $account_gate ) ) {
+			return self::vwv_error( 'account_gate' );
+		}
+		$gate_configuration = array( array_key_exists( 'gate_configuration', $opening ), $opening['gate_configuration'] ?? null );
+		$seed               = random_bytes( 20 );
+		$encrypted          = self::vwv_seed( $seed );
 		if ( is_wp_error( $encrypted ) ) {
 			return $encrypted;
 		}
@@ -1239,10 +1487,19 @@ final class VWV_Workflows {
 			'attempts' => 0,
 		);
 		$result  = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $user, $pending ) {
+			static function ( $state ) use ( $user, $pending, $account_gate, $gate_configuration ) {
+				if ( array( array_key_exists( 'gate_configuration', $state ), $state['gate_configuration'] ?? null ) !== $gate_configuration ) {
+					return self::vwv_error( 'account_gate' );
+				}
 				$active = $state['workflows']['factors'][ $user ] ?? array();
 				if ( isset( $active['seed'] ) && ( $active['verified_at'] ?? 0 ) < time() - 300 ) {
 					return self::vwv_error( 'reauthenticate' );
+				}
+				if ( '' !== $account_gate ) {
+					$state = VWV_Gate_Runtime::vwv_account_candidate( $state, $account_gate );
+					if ( is_wp_error( $state ) ) {
+						return $state;
+					}
 				}
 				$state['workflows']['factors'][ $user ]['pending'] = $pending;
 				return $state;
@@ -1279,15 +1536,23 @@ final class VWV_Workflows {
 	 *
 	 * @since 1.0.0
 	 * @param string $code Current six-digit TOTP.
+	 * @param string $account_gate Genuine prepared Account decision when selected.
 	 * @return true|WP_Error Activated enrollment or persisted attempt failure.
 	 */
-	public static function vwv_totp_activate( $code ) {
+	public static function vwv_totp_activate( $code, string $account_gate = '' ) {
 		if ( ! is_string( $code ) || ! preg_match( '/^[0-9]{6}$/D', $code ) || ! get_current_user_id() ) {
 			return self::vwv_error( 'code' );
 		}
-		$user   = get_current_user_id();
+		$user               = get_current_user_id();
+		$gate_configuration = self::vwv_account_configuration( $account_gate );
+		if ( is_wp_error( $gate_configuration ) ) {
+			return $gate_configuration;
+		}
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $user, $code ) {
+			static function ( $state ) use ( $user, $code, $account_gate, $gate_configuration ) {
+				if ( array( array_key_exists( 'gate_configuration', $state ), $state['gate_configuration'] ?? null ) !== $gate_configuration ) {
+					return self::vwv_error( 'account_gate' );
+				}
 				$pending = $state['workflows']['factors'][ $user ]['pending'] ?? null;
 				if ( ! is_array( $pending ) || $pending['expires'] <= time() || $pending['attempts'] >= 5 ) {
 					return self::vwv_error( 'enrollment' );
@@ -1295,6 +1560,12 @@ final class VWV_Workflows {
 				$seed = self::vwv_seed( $pending['seed'], true );
 				if ( is_wp_error( $seed ) ) {
 					return $seed;
+				}
+				if ( '' !== $account_gate ) {
+					$state = VWV_Gate_Runtime::vwv_account_candidate( $state, $account_gate, 'totp_activate' );
+					if ( is_wp_error( $state ) ) {
+						return $state;
+					}
 				}
 				$counter = self::vwv_totp_counter( $seed, $code, -1 );
 				++$pending['attempts'];
@@ -1325,15 +1596,23 @@ final class VWV_Workflows {
 	 * @param string $code Exact TOTP/recovery code.
 	 * @param string $grant Optional. Scoped grant. Default empty.
 	 * @param bool   $recovery Optional. Use recovery code. Default false.
+	 * @param string $account_gate Genuine prepared Account decision when selected.
 	 * @return true|WP_Error Scoped trusted proof or persisted failure.
 	 */
-	public static function vwv_factor_verify( $file, $required, $code, $grant = '', $recovery = false ) {
+	public static function vwv_factor_verify( $file, $required, $code, $grant = '', $recovery = false, string $account_gate = '' ) {
 		$user = get_current_user_id();
 		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || ! $user || '' === wp_get_session_token() || ! is_string( $code ) || ! is_bool( $recovery ) || ! preg_match( $recovery ? '/^[a-f0-9]{16}$/D' : '/^[0-9]{6}$/D', $code ) ) {
 			return self::vwv_error( 'code' );
 		}
+		$gate_configuration = self::vwv_account_configuration( $account_gate );
+		if ( is_wp_error( $gate_configuration ) ) {
+			return $gate_configuration;
+		}
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $file, $required, $code, $grant, $recovery, $user ) {
+			static function ( $state ) use ( $file, $required, $code, $grant, $recovery, $user, $account_gate, $gate_configuration ) {
+				if ( array( array_key_exists( 'gate_configuration', $state ), $state['gate_configuration'] ?? null ) !== $gate_configuration ) {
+					return self::vwv_error( 'account_gate' );
+				}
 				$config = self::vwv_scope( $state, 'factor', $file, $user, $required, $grant );
 				$factor = $state['workflows']['factors'][ $user ] ?? null;
 				if ( is_wp_error( $config ) || 'totp' !== $config['mode'] || ! is_array( $factor ) || ! isset( $factor['seed'], $factor['window'], $factor['last_counter'] ) ) {
@@ -1345,6 +1624,12 @@ final class VWV_Workflows {
 				}
 				if ( $factor['attempts'] >= 5 ) {
 					return self::vwv_error( 'locked' );
+				}
+				if ( '' !== $account_gate ) {
+					$state = VWV_Gate_Runtime::vwv_account_candidate( $state, $account_gate, 'factor', array( $file, $required, $grant ) );
+					if ( is_wp_error( $state ) ) {
+						return $state;
+					}
 				}
 				$valid = false;
 				if ( $recovery ) {
@@ -3665,9 +3950,35 @@ final class VWV_Workflows {
 		if ( ! isset( $_COOKIE ) || ! is_array( $_COOKIE ) || ! in_array( $kind, array( 'terms', 'factor', 'form' ), true ) || count( self::$vwv_gate_prepared ) >= 16 ) {
 			return self::vwv_error( 'gate_preparation' );
 		}
-		$state  = VWV_Admission::vwv_read();
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return self::vwv_error( 'gate_identity' );
+		}
+		$entry = self::vwv_prepare_gate_entry( $state, $kind, $file, $user, $required, $grant );
+		if ( is_wp_error( $entry ) ) {
+			return $entry;
+		}
+		$object = new stdClass();
+		self::$vwv_gate_prepared[ spl_object_id( $object ) ] = array( 'object' => $object ) + $entry;
+		return $object;
+	}
+
+	/**
+	 * Collects the native facts shared by the original and transfer verifiers.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Original outside Admission snapshot.
+	 * @param string $kind Original workflow kind.
+	 * @param int    $file Actual protected file.
+	 * @param int    $user Actual current actor.
+	 * @param string $required Exact scoped requirement.
+	 * @param string $grant Original scoped grant or empty string.
+	 * @param bool   $transfer Whether Policy will supply the exact effective requirements.
+	 * @return array|WP_Error Observed native inputs or denial.
+	 */
+	private static function vwv_prepare_gate_entry( array $state, $kind, $file, $user, $required, $grant, bool $transfer = false ) {
 		$native = $GLOBALS['current_user'] ?? null;
-		if ( is_wp_error( $state ) || ! ( $native instanceof WP_User ) || ! is_int( $user ) || $user < 0 || get_current_user_id() !== $user || $native->ID !== $user || ! ( $native->data instanceof stdClass ) || 'stdClass' !== get_class( $native->data ) ) {
+		if ( ! isset( $_COOKIE ) || ! is_array( $_COOKIE ) || ! ( $native instanceof WP_User ) || ! is_int( $user ) || $user < 0 || get_current_user_id() !== $user || $native->ID !== $user || ! ( $native->data instanceof stdClass ) || 'stdClass' !== get_class( $native->data ) ) {
 			return self::vwv_error( 'gate_identity' );
 		}
 		$data_id_present = property_exists( $native->data, 'ID' );
@@ -3703,10 +4014,10 @@ final class VWV_Workflows {
 		}
 		$valid        = true;
 		$nodes        = 0;
-		$policies     = self::vwv_gate_copy( $state['policies'] ?? null, $valid, $nodes );
+		$policies     = $transfer ? null : self::vwv_gate_copy( $state['policies'] ?? null, $valid, $nodes );
 		$required_map = VWV_Policy::vwv_requirements( $state, $file, $kind );
 		$fingerprint  = VWV_Policy::vwv_gate_fingerprint( $state, $file, $kind );
-		if ( ! $valid || ! is_array( $policies ) || is_wp_error( $required_map ) || ! is_array( $required_map ) || is_wp_error( $fingerprint ) || ! is_string( $fingerprint ) || ! preg_match( '/^[a-f0-9]{64}$/D', $fingerprint ) ) {
+		if ( ! $valid || ( ! $transfer && ! is_array( $policies ) ) || is_wp_error( $required_map ) || ! is_array( $required_map ) || is_wp_error( $fingerprint ) || ! is_string( $fingerprint ) || ! preg_match( '/^[a-f0-9]{64}$/D', $fingerprint ) ) {
 			return self::vwv_error( 'gate_policy' );
 		}
 		$native_form = null;
@@ -3723,9 +4034,7 @@ final class VWV_Workflows {
 			}
 			$deadline = min( $deadline, $native_form['expires'] );
 		}
-		$object = new stdClass();
-		self::$vwv_gate_prepared[ spl_object_id( $object ) ] = array(
-			'object'           => $object,
+		return array(
 			'scope'            => array( $kind, $file, $user, $required, $grant ),
 			'native'           => $native,
 			'data'             => $native->data,
@@ -3746,7 +4055,6 @@ final class VWV_Workflows {
 			'deadline'         => $deadline,
 			'native_form'      => $native_form,
 		);
-		return $object;
 	}
 
 	/**
@@ -3767,6 +4075,61 @@ final class VWV_Workflows {
 	}
 
 	/**
+	 * Holds workflow observations for one controlled transfer.
+	 *
+	 * Policy supplies only subjects derived from sealed transfer contexts and
+	 * effective rules. The same handle covers all held package targets.
+	 *
+	 * @since 1.0.0
+	 * @param array    $state Current outside Admission snapshot.
+	 * @param array    $targets Distinct effective workflow subjects.
+	 * @param callable $consume Original transfer reservation.
+	 * @return mixed Original reservation result.
+	 */
+	public static function vwv_with_transfer_gates( array $state, array $targets, callable $consume ) {
+		$object  = new stdClass();
+		$key     = spl_object_id( $object );
+		$entries = array();
+		foreach ( $targets as list( $kind, $file, $user, $required, $grant ) ) {
+			$entry = self::vwv_prepare_gate_entry( $state, $kind, $file, $user, $required, $grant, true );
+			if ( ! is_wp_error( $entry ) ) {
+				$entries[ self::vwv_key( $kind, $file, $user, $required, $grant ) ] = $entry;
+			}
+		}
+		self::$vwv_transfer_gates[ $key ] = array(
+			'object'  => $object,
+			'entries' => $entries,
+		);
+		try {
+			return $consume( $object );
+		} finally {
+			unset( self::$vwv_transfer_gates[ $key ] );
+		}
+	}
+
+	/**
+	 * Validates one prepared scope against the original transfer candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Original Admission CAS candidate.
+	 * @param string $kind Existing gate kind.
+	 * @param int    $file Actual protected file.
+	 * @param int    $user Actual current user.
+	 * @param string $required Exact scoped requirement.
+	 * @param string $grant Original grant or empty string.
+	 * @param array  $requirements Current effective requirements for this kind.
+	 * @param object $gates Exact transfer-owned observation.
+	 * @return bool Whether the current proof meets the requirement.
+	 */
+	public static function vwv_verified_transfer_gate_state( array $state, $kind, $file, $user, $required, $grant, array $requirements, object $gates ): bool {
+		$group    = self::$vwv_transfer_gates[ spl_object_id( $gates ) ] ?? null;
+		$key      = self::vwv_key( $kind, $file, $user, $required, $grant );
+		$prepared = $group['entries'][ $key ] ?? null;
+		return ( $group['object'] ?? null ) === $gates && is_array( $prepared ) && $requirements === $prepared['requirements']
+			&& self::vwv_verified_gate_entry( $state, $kind, $file, $user, $required, $grant, $prepared );
+	}
+
+	/**
 	 * Reads the current proof and exact native dependencies without callbacks.
 	 *
 	 * @since 1.0.0
@@ -3784,7 +4147,27 @@ final class VWV_Workflows {
 		$nodes    = 0;
 		$policies = self::vwv_gate_copy( $state['policies'] ?? null, $valid, $nodes );
 		$prepared = self::$vwv_gate_prepared[ spl_object_id( $observation ) ] ?? null;
-		if ( ! $valid || ! is_array( $prepared ) || $prepared['object'] !== $observation || array( $kind, $file, $user, $required, $grant ) !== $prepared['scope'] || $prepared['deadline'] <= time() || ! self::vwv_gate_identity( $prepared, $user ) || 1 !== ( $state['schema'] ?? null ) || array_key_exists( 'policies', $state ) !== $prepared['policies_present'] || $policies !== $prepared['policies'] ) {
+		if ( ! $valid || ! is_array( $prepared ) || $prepared['object'] !== $observation || array_key_exists( 'policies', $state ) !== $prepared['policies_present'] || $policies !== $prepared['policies'] ) {
+			return false;
+		}
+		return self::vwv_verified_gate_entry( $state, $kind, $file, $user, $required, $grant, $prepared );
+	}
+
+	/**
+	 * Validates an exact current workflow proof with prepared native facts.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Original Admission candidate.
+	 * @param string $kind Existing workflow kind.
+	 * @param int    $file Actual protected file.
+	 * @param int    $user Actual current user.
+	 * @param string $required Exact scoped requirement.
+	 * @param string $grant Original grant or empty string.
+	 * @param array  $prepared Previously observed native facts.
+	 * @return bool Whether the exact current proof qualifies.
+	 */
+	private static function vwv_verified_gate_entry( array $state, $kind, $file, $user, $required, $grant, array $prepared ): bool {
+		if ( array( $kind, $file, $user, $required, $grant ) !== $prepared['scope'] || $prepared['deadline'] <= time() || ! self::vwv_gate_identity( $prepared, $user ) || 1 !== ( $state['schema'] ?? null ) ) {
 			return false;
 		}
 		$workflows = $state['workflows'] ?? null;
@@ -4521,5 +4904,24 @@ final class VWV_Workflows {
 			return null;
 		}
 		return array( isset( $_SERVER['REMOTE_ADDR'] ), $address, isset( $_SERVER['HTTP_REFERER'] ), $referrer );
+	}
+
+	/**
+	 * Captures Account mode for the winning native authenticator operation.
+	 *
+	 * @since 1.0.0
+	 * @param string $account_gate Prepared native decision, or empty in Off mode.
+	 * @return array|WP_Error Current configuration pin or safe rejection.
+	 */
+	private static function vwv_account_configuration( string $account_gate ): array|WP_Error {
+		$opening = VWV_Admission::vwv_read();
+		if ( is_wp_error( $opening ) ) {
+			return $opening;
+		}
+		$provider = VWV_Gate_Runtime::vwv_account_selection( $opening );
+		if ( is_wp_error( $provider ) || ( 'none' === $provider ) !== ( '' === $account_gate ) ) {
+			return self::vwv_error( 'account_gate' );
+		}
+		return array( array_key_exists( 'gate_configuration', $opening ), $opening['gate_configuration'] ?? null );
 	}
 }

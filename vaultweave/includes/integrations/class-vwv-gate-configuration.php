@@ -592,6 +592,18 @@ final class VWV_Gate_Configuration {
 	}
 
 	/**
+	 * Reads the selected account provider without resolving any credentials.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current authoritative Admission state.
+	 * @return string|WP_Error Validated account provider or unavailable configuration.
+	 */
+	public static function vwv_account_provider( array $state ): string|WP_Error {
+		$value = self::vwv_state( $state );
+		return $value instanceof WP_Error ? $value : $value['selection']['surfaces']['account'];
+	}
+
+	/**
 	 * Releases only one request-local decrypted preparation.
 	 *
 	 * @since 1.0.0
@@ -663,5 +675,17 @@ final class VWV_Gate_Configuration {
 			'items' => $items,
 			'next'  => $page < (int) $query->max_num_pages ? $page + 1 : 0,
 		);
+	}
+
+	/**
+	 * Reads the native Intake selection without decrypting unrelated providers.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Actual Admission state.
+	 * @return string|WP_Error Selected provider, none, or malformed configuration.
+	 */
+	public static function vwv_intake_selection( array $state ): string|WP_Error {
+		$config = self::vwv_state( $state );
+		return $config instanceof WP_Error ? $config : $config['selection']['surfaces']['intake'];
 	}
 }

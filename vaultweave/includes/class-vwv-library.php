@@ -202,7 +202,7 @@ final class VWV_Library {
 		if ( is_wp_error( $removed ) ) {
 			return $removed;
 		}
-		return VWV_Store::vwv_notice_record(
+		$saved = VWV_Store::vwv_notice_record(
 			$id,
 			static function ( $candidate ) use ( $pending, $entry, $version ) {
 				$allowed = self::vwv_editable( $candidate );
@@ -226,6 +226,31 @@ final class VWV_Library {
 				'first'     => false,
 			)
 		);
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_array( $state ) && ( empty( $state['file_services']['encryption'] ) || empty( $state['file_services']['auto_encrypt'] ) ) ) {
+			return $saved;
+		}
+		$selection = array(
+			array(
+				'version' => $version,
+				'member'  => $member['id'],
+			),
+		);
+		$encrypted = VWV_File_Runtime::vwv_automatic( $id, $selection );
+		if ( is_wp_error( $encrypted ) ) {
+			return new WP_Error(
+				'vwv_automatic_encryption_review',
+				__( 'The replacement was saved. Automatic encryption needs review; do not repeat the replacement.', 'vaultweave' ),
+				array(
+					'file'    => $id,
+					'version' => $version,
+				)
+			);
+		}
+		return $saved;
 	}
 
 	/**

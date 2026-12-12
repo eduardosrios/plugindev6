@@ -37,6 +37,14 @@ final class VWV_File_Services {
 	private static $vwv_owned = array();
 
 	/**
+	 * Consumed opaque metadata-finalization invocations.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_storage_finishes = array();
+
+	/**
 	 * Registers scoped management controls and authenticated actions.
 	 *
 	 * @since 1.0.0
@@ -112,7 +120,7 @@ final class VWV_File_Services {
 		if ( ! is_array( $value ) || array_keys( $value ) !== array( 'schema', 'revision', 'encryption', 'auto_encrypt', 'lease' ) || 1 !== $value['schema'] || ! is_int( $value['revision'] ) || $value['revision'] < 1 || $value['revision'] >= PHP_INT_MAX || ! is_bool( $value['encryption'] ) || ! is_bool( $value['auto_encrypt'] ) || ( $value['auto_encrypt'] && ! $value['encryption'] ) || ! is_array( $value['lease'] ) ) {
 			return self::vwv_error( 'state' );
 		}
-		if ( $value['lease'] && ( array_keys( $value['lease'] ) !== array( 'claim', 'actor', 'session', 'operation', 'file', 'binding' ) || ! is_string( $value['lease']['claim'] ) || ! preg_match( '/^[a-f0-9]{32}$/D', $value['lease']['claim'] ) || ! is_int( $value['lease']['actor'] ) || $value['lease']['actor'] < 1 || ! is_string( $value['lease']['session'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $value['lease']['session'] ) || ! in_array( $value['lease']['operation'], array( 'encrypt', 'restore', 'rewrap' ), true ) || ! is_int( $value['lease']['file'] ) || $value['lease']['file'] < 1 || ! is_string( $value['lease']['binding'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $value['lease']['binding'] ) ) ) {
+		if ( $value['lease'] && ! self::vwv_worker_lease( $value['lease'] ) && ( array_keys( $value['lease'] ) !== array( 'claim', 'actor', 'session', 'operation', 'file', 'binding' ) || ! is_string( $value['lease']['claim'] ) || ! preg_match( '/^[a-f0-9]{32}$/D', $value['lease']['claim'] ) || ! is_int( $value['lease']['actor'] ) || $value['lease']['actor'] < 1 || ! is_string( $value['lease']['session'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $value['lease']['session'] ) || ! in_array( $value['lease']['operation'], array( 'encrypt', 'restore', 'rewrap' ), true ) || ! is_int( $value['lease']['file'] ) || $value['lease']['file'] < 1 || ! is_string( $value['lease']['binding'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $value['lease']['binding'] ) ) ) {
 			return self::vwv_error( 'state' );
 		}
 		return $value;
@@ -213,6 +221,20 @@ final class VWV_File_Services {
 	 * @return array|WP_Error Internal member with physical storage receipt.
 	 */
 	public static function vwv_storage( $id, $version = '', $member = '' ) {
+		return self::vwv_read_storage( $id, $version, $member, false );
+	}
+
+	/**
+	 * Resolves physical storage with optional authorized integrity diagnostics.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id File ID.
+	 * @param string $version Exact immutable version, or empty for current.
+	 * @param string $member Exact member, or empty for primary.
+	 * @param bool   $diagnose Whether to distinguish integrity findings.
+	 * @return array|WP_Error Internal storage receipt or failure.
+	 */
+	private static function vwv_read_storage( $id, $version, $member, bool $diagnose ) {
 		$record = VWV_Store::vwv_record( $id );
 		if ( ! is_int( $id ) || $id < 1 || is_wp_error( $record ) || 'protected' !== $record['status'] || ! is_string( $version ) || ! is_string( $member ) ) {
 			return self::vwv_error( 'source' );
@@ -245,7 +267,12 @@ final class VWV_File_Services {
 			}
 			$size = null === $stored ? $candidate['size'] : $stored['size'];
 			$hash = null === $stored ? $candidate['sha256'] : $stored['sha256'];
-			if ( $size > 17179869184 || ! VWV_Vault::vwv_contained( $path, VWV_Vault::vwv_root() ) || filesize( $path ) !== $size || hash_file( 'sha256', $path ) !== $hash ) {
+			if ( $diagnose ) {
+				$issue = self::vwv_storage_issue( $path, $size, $hash );
+				if ( is_wp_error( $issue ) ) {
+					return $issue;
+				}
+			} elseif ( $size > 17179869184 || ! VWV_Vault::vwv_contained( $path, VWV_Vault::vwv_root() ) || filesize( $path ) !== $size || hash_file( 'sha256', $path ) !== $hash ) {
 				return self::vwv_error( 'integrity' );
 			}
 			return array(
@@ -258,6 +285,51 @@ final class VWV_File_Services {
 			);
 		}
 		return self::vwv_error( 'source' );
+	}
+
+	/**
+	 * Identifies storage failures for the authorized integrity check.
+	 *
+	 * @since 1.0.0
+	 * @param string $path Validated manifest storage path.
+	 * @param int    $size Expected physical size.
+	 * @param string $hash Expected physical SHA-256.
+	 * @return WP_Error|null A safe finding, or null for matching bytes.
+	 */
+	private static function vwv_storage_issue( string $path, int $size, string $hash ): ?WP_Error {
+		$root = VWV_Vault::vwv_root();
+		clearstatcache( true, $path );
+		if ( $size > 17179869184 ) {
+			return self::vwv_error( 'storage_unchecked' );
+		}
+		if ( ! VWV_Vault::vwv_contained( $path, $root ) ) {
+			$parent      = realpath( dirname( $path ) );
+			$actual_root = realpath( $root );
+			if ( false !== $parent && false !== $actual_root && is_readable( $parent ) && ! file_exists( $path ) && ! is_link( $path ) ) {
+				$parent   = trailingslashit( wp_normalize_path( $parent ) );
+				$boundary = trailingslashit( wp_normalize_path( $actual_root ) );
+				if ( '\\' === DIRECTORY_SEPARATOR ) {
+					$parent   = strtolower( $parent );
+					$boundary = strtolower( $boundary );
+				}
+				if ( str_starts_with( $parent, $boundary ) ) {
+					return self::vwv_error( 'storage_missing' );
+				}
+			}
+			return self::vwv_error( 'storage_unchecked' );
+		}
+		$actual_size = is_readable( $path ) ? filesize( $path ) : false;
+		if ( false === $actual_size ) {
+			return self::vwv_error( 'storage_unchecked' );
+		}
+		if ( $actual_size !== $size ) {
+			return self::vwv_error( 'storage_mismatch' );
+		}
+		$actual_hash = hash_file( 'sha256', $path );
+		if ( false === $actual_hash ) {
+			return self::vwv_error( 'storage_unchecked' );
+		}
+		return $actual_hash === $hash ? null : self::vwv_error( 'storage_mismatch' );
 	}
 
 	/**
@@ -420,10 +492,14 @@ final class VWV_File_Services {
 	 *
 	 * @since 1.0.0
 	 * @param array $source Current exact storage identity.
+	 * @param bool  $diagnose Preserve typed dependency failures for integrity feedback.
 	 * @return string|WP_Error Private binary data key, never a browser DTO.
 	 */
-	private static function vwv_unwrap( array $source ) {
-		$ring     = self::vwv_keys();
+	private static function vwv_unwrap( array $source, bool $diagnose = false ) {
+		$ring = self::vwv_keys();
+		if ( $diagnose && is_wp_error( $ring ) && 'vwv_file_services_dependency' === $ring->get_error_code() ) {
+			return $ring;
+		}
 		$envelope = $source['storage']['key'];
 		if ( is_wp_error( $ring ) || ! isset( $ring['keys'][ $envelope['id'] ] ) ) {
 			return self::vwv_error( 'missing_key' );
@@ -462,16 +538,17 @@ final class VWV_File_Services {
 	 *
 	 * @since 1.0.0
 	 * @param array $source Current exact source identity.
+	 * @param bool  $diagnose Preserve typed dependency failures for integrity feedback.
 	 * @return array|WP_Error Path and optional request-owned cleanup token.
 	 */
-	private static function vwv_plaintext( array $source ) {
+	private static function vwv_plaintext( array $source, bool $diagnose = false ) {
 		if ( null === $source['storage'] ) {
 			return array(
 				'path'    => $source['path'],
 				'cleanup' => array(),
 			);
 		}
-		$key = self::vwv_unwrap( $source );
+		$key = self::vwv_unwrap( $source, $diagnose );
 		if ( is_wp_error( $key ) ) {
 			return $key;
 		}
@@ -487,12 +564,31 @@ final class VWV_File_Services {
 		}
 		if ( is_wp_error( $result ) || $result['plaintext_size'] !== $source['member']['size'] || $result['plaintext_sha256'] !== $source['member']['sha256'] || is_wp_error( self::vwv_seal( $destination ) ) ) {
 			self::vwv_release( $destination );
-			return self::vwv_error( 'authentication' );
+			return $diagnose && is_wp_error( $result ) && 'vwv_crypto_dependency' === $result->get_error_code()
+				? self::vwv_error( 'dependency' )
+				: self::vwv_error( 'authentication' );
 		}
 		return array(
 			'path'    => $destination['path'],
 			'cleanup' => $destination,
 		);
+	}
+
+	/**
+	 * Classifies stored MIME for the native protected viewer.
+	 *
+	 * @since 1.0.0
+	 * @param string $mime Stored member MIME type.
+	 * @return string Native HTML element name, or an empty string when unsupported.
+	 */
+	private static function vwv_viewer_element( string $mime ): string {
+		return match ( true ) {
+			str_starts_with( $mime, 'audio/' ) => 'audio',
+			str_starts_with( $mime, 'video/' ) => 'video',
+			str_starts_with( $mime, 'image/' ) => 'img',
+			in_array( $mime, array( 'application/pdf', 'text/html' ), true ) => 'iframe',
+			default => '',
+		};
 	}
 
 	/**
@@ -523,6 +619,9 @@ final class VWV_File_Services {
 		$source   = self::vwv_storage( $id, $version, $member );
 		if ( is_wp_error( $settings ) || is_wp_error( $source ) || ( $settings['view_only'] && 'viewer' !== $purpose ) ) {
 			return self::vwv_error( 'view_only_or_source' );
+		}
+		if ( 'viewer' === $purpose && '' === self::vwv_viewer_element( $source['member']['mime'] ) ) {
+			return self::vwv_error( 'viewer_type' );
 		}
 		$plain = self::vwv_plaintext( $source );
 		if ( is_wp_error( $plain ) ) {
@@ -612,11 +711,38 @@ final class VWV_File_Services {
 	 * Acquires a nonexpiring effect claim before any transformation or publication.
 	 *
 	 * @since 1.0.0
-	 * @param string $operation Selected encrypt, restore or rewrap action.
-	 * @param array  $source Exact current source.
+	 * @param string      $operation Selected encrypt, restore or rewrap action.
+	 * @param array       $source Exact current source.
+	 * @param object|null $storage_proof Optional. Genuine Source storage child. Default null preserves ordinary user checks.
 	 * @return array|WP_Error Owned claim and namespace revision.
 	 */
-	private static function vwv_claim( $operation, array $source ) {
+	private static function vwv_claim( $operation, array $source, ?object $storage_proof = null ) {
+		if ( null !== $storage_proof ) {
+			$authority = VWV_Source_Runtime::vwv_verify_storage( $storage_proof, $source['file'], $source['version'], $source['member']['id'], $source['binding'], 'effect' );
+			if ( 'encrypt' !== $operation || is_wp_error( $authority ) ) {
+				return self::vwv_error( 'storage_authority' );
+			}
+			$claim  = $authority['claim'];
+			$record = VWV_Store::vwv_record( $source['file'] );
+			if ( ! is_array( $record ) ) {
+				return self::vwv_error( 'storage_record' );
+			}
+			$result = VWV_Admission::vwv_change(
+				static function ( $state ) use ( $source, $claim, $record, $storage_proof ) {
+					$value = self::vwv_state( $state );
+					$proof = VWV_Policy::vwv_storage_authority_state( $state, $source['file'], $record, $claim, $storage_proof, 'effect' );
+					if ( is_wp_error( $value ) || is_wp_error( $proof ) || $value['lease'] || ! $value['encryption'] || ! $value['auto_encrypt'] || $value['revision'] + 1 !== $claim['revision'] ) {
+						return self::vwv_error( 'storage_claim' );
+					}
+					$value['lease'] = $claim['lease'];
+					++$value['revision'];
+					$state['file_services'] = $value;
+					return $state;
+				}
+			);
+			return is_wp_error( $result ) ? $result : $claim;
+		}
+
 		$claim   = bin2hex( random_bytes( 16 ) );
 		$actor   = get_current_user_id();
 		$session = hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'nonce' ) );
@@ -650,13 +776,19 @@ final class VWV_File_Services {
 	 * Rechecks the exact actor, source and nonexpiring effect claim.
 	 *
 	 * @since 1.0.0
-	 * @param array $source Exact pre-effect source identity.
-	 * @param array $claim Owned claim and revision.
+	 * @param array       $source Exact pre-effect source identity.
+	 * @param array       $claim Owned claim and revision.
+	 * @param object|null $storage_proof Optional. Genuine Source storage child. Default null preserves ordinary user checks.
 	 * @return bool Whether the caller still owns the unchanged effect boundary.
 	 */
-	private static function vwv_owned_claim( array $source, array $claim ) {
+	private static function vwv_owned_claim( array $source, array $claim, ?object $storage_proof = null ) {
 		$state   = self::vwv_state();
 		$current = self::vwv_storage( $source['file'], $source['version'], $source['member']['id'] );
+		if ( null !== $storage_proof ) {
+			$authority = VWV_Source_Runtime::vwv_verify_storage( $storage_proof, $source['file'], $source['version'], $source['member']['id'], $source['binding'], 'effect' );
+			return ! is_wp_error( $authority ) && $authority['claim'] === $claim && ! is_wp_error( $state ) && $state['lease'] === $claim['lease'] && $state['revision'] === $claim['revision'] && $current === $source;
+		}
+
 		return ! is_wp_error( $state ) && $state['lease'] === $claim['lease'] && $state['revision'] === $claim['revision'] && get_current_user_id() === $claim['lease']['actor'] && hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'nonce' ) ) === $claim['lease']['session'] && ! is_wp_error( self::vwv_manage( $source['file'] ) ) && ! is_wp_error( self::vwv_permission( $source['file'], array() ) ) && $current === $source;
 	}
 
@@ -689,21 +821,29 @@ final class VWV_File_Services {
 	 * The trusted host publisher must implement the reserved immutable transition.
 	 *
 	 * @since 1.0.0
-	 * @param string $operation Selected encrypt, restore or rewrap action.
-	 * @param int    $id File ID.
-	 * @param string $version Exact selected immutable version.
-	 * @param string $member Exact selected immutable member.
+	 * @param string      $operation Selected encrypt, restore or rewrap action.
+	 * @param int         $id File ID.
+	 * @param string      $version Exact selected immutable version.
+	 * @param string      $member Exact selected immutable member.
+	 * @param object|null $storage_proof Optional. Genuine Source storage child. Default null preserves ordinary user checks.
 	 * @return array|WP_Error Verified actual storage state or retained interrupted claim.
 	 */
-	public static function vwv_transform( $operation, $id, $version = '', $member = '' ) {
-		if ( ! in_array( $operation, array( 'encrypt', 'restore', 'rewrap' ), true ) || ! self::vwv_ready() || is_wp_error( self::vwv_manage( $id ) ) || is_wp_error( self::vwv_permission( $id, array() ) ) ) {
+	public static function vwv_transform( $operation, $id, $version = '', $member = '', ?object $storage_proof = null ) {
+		if ( ! in_array( $operation, array( 'encrypt', 'restore', 'rewrap' ), true ) || ! self::vwv_ready() || ( null === $storage_proof && ( is_wp_error( self::vwv_manage( $id ) ) || is_wp_error( self::vwv_permission( $id, array() ) ) ) ) ) {
 			return self::vwv_error( 'setup_or_permission' );
 		}
 		$source = self::vwv_storage( $id, $version, $member );
 		if ( is_wp_error( $source ) || ( 'encrypt' === $operation ) !== ( null === $source['storage'] ) ) {
 			return self::vwv_error( 'storage_mode' );
 		}
-		$claim = self::vwv_claim( $operation, $source );
+		if ( null !== $storage_proof ) {
+			$authority = VWV_Source_Runtime::vwv_verify_storage( $storage_proof, $id, $source['version'], $source['member']['id'], $source['binding'], 'effect' );
+			if ( 'encrypt' !== $operation || is_wp_error( $authority ) ) {
+				return self::vwv_error( 'storage_authority' );
+			}
+		}
+
+		$claim = self::vwv_claim( $operation, $source, $storage_proof );
 		if ( is_wp_error( $claim ) ) {
 			return $claim; }
 		$prepared = array();
@@ -750,16 +890,32 @@ final class VWV_File_Services {
 					return $envelope; }
 				$prepared = array_replace( $source['storage'], array( 'key' => $envelope ) );
 			}
-			if ( ! self::vwv_owned_claim( $source, $claim ) ) {
+			if ( ! self::vwv_owned_claim( $source, $claim, $storage_proof ) ) {
 				return self::vwv_error( 'changed' ); }
-			$result = call_user_func( self::$vwv_bridges['publish'], $operation, $source, $prepared, $claim );
+			$result = null === $storage_proof ? call_user_func( self::$vwv_bridges['publish'], $operation, $source, $prepared, $claim ) : call_user_func( self::$vwv_bridges['publish'], $operation, $source, $prepared, $claim, $storage_proof );
 			if ( true !== $result ) {
 				return self::vwv_error( 'publication_uncertain' ); }
 			$current  = self::vwv_storage( $id, $source['version'], $source['member']['id'] );
 			$original = VWV_Vault::vwv_root() . '/' . $source['member']['path'];
-			if ( is_wp_error( $current ) || is_wp_error( self::vwv_permission( $id, array() ) ) || get_current_user_id() !== $claim['lease']['actor'] || hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'nonce' ) ) !== $claim['lease']['session'] || ( 'restore' === $operation ? null !== $current['storage'] : ( null === $current['storage'] || $current['storage']['key'] !== $prepared['key'] || file_exists( $original ) ) ) || ( 'encrypt' === $operation && ( $current['storage']['sha256'] !== $prepared['sha256'] || $current['storage']['size'] !== $prepared['size'] ) ) ) {
+			if ( is_wp_error( $current ) || ( null === $storage_proof && ( is_wp_error( self::vwv_permission( $id, array() ) ) || get_current_user_id() !== $claim['lease']['actor'] || hash_hmac( 'sha256', wp_get_session_token(), wp_salt( 'nonce' ) ) !== $claim['lease']['session'] ) ) || ( 'restore' === $operation ? null !== $current['storage'] : ( null === $current['storage'] || $current['storage']['key'] !== $prepared['key'] || file_exists( $original ) ) ) || ( 'encrypt' === $operation && ( $current['storage']['sha256'] !== $prepared['sha256'] || $current['storage']['size'] !== $prepared['size'] ) ) ) {
 				return self::vwv_error( 'publication_uncertain' );
 			}
+			if ( null !== $storage_proof ) {
+				$authority = VWV_Source_Runtime::vwv_verify_storage( $storage_proof, $id, $source['version'], $source['member']['id'], $source['binding'], 'effect' );
+				$record    = VWV_Store::vwv_record( $id );
+				$receipt   = is_array( $record ) ? ( $record['integration']['file_services']['publication'] ?? null ) : null;
+				if ( is_wp_error( $authority ) || $authority['claim'] !== $claim || ! is_array( $receipt ) || 'complete' !== ( $receipt['phase'] ?? null ) || ( $receipt['claim'] ?? null ) !== $claim['lease']['claim'] ) {
+					return self::vwv_error( 'publication_uncertain' );
+				}
+				return array(
+					'kind'        => 'storage_publication_pending',
+					'operation'   => 'encrypt',
+					'file'        => $id,
+					'claim'       => $claim,
+					'publication' => $receipt,
+				);
+			}
+
 			$finished = self::vwv_finish( $claim );
 			return is_wp_error( $finished ) ? $finished : array(
 				'operation' => $operation,
@@ -964,10 +1120,19 @@ final class VWV_File_Services {
 		$input     = is_string( $raw ) && strlen( $raw ) <= 8192 ? json_decode( $raw, true, 8 ) : null;
 		$result    = is_array( $input ) ? self::vwv_dispatch( $operation, $input, $nonce ) : self::vwv_error( 'input' );
 		if ( is_wp_error( $result ) ) {
+			$message = $result->get_error_message();
+			$code    = $result->get_error_code();
+			if ( 'save_file' === $operation && true === ( $input['configuration']['stamp'] ?? false ) && current_user_can( 'manage_vwv' ) ) {
+				$message = match ( $code ) {
+					'vwv_file_services_setup' => __( 'PDF stamping needs a verified private workspace and working private file access. Check the VaultWeave storage setup, then save again.', 'vaultweave' ),
+					'vwv_file_services_stamp_setup' => __( 'PDF stamping needs PHP Imagick with PDF support, the VaultWeave PDF files and the bundled font. Check with your host and verify the plugin installation, then save again.', 'vaultweave' ),
+					default => $message,
+				};
+			}
 			wp_send_json_error(
 				array(
-					'message' => $result->get_error_message(),
-					'code'    => $result->get_error_code(),
+					'message' => $message,
+					'code'    => $code,
 				),
 				400
 			); }
@@ -1079,6 +1244,33 @@ final class VWV_File_Services {
 	}
 
 	/**
+	 * Constructs the existing local inline viewer URL for an exact member.
+	 *
+	 * Callers check permission before presenting the URL. Delivery independently
+	 * checks current access and prepares the authorized viewer bytes.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id      Actual managed file ID.
+	 * @param string $version Exact immutable version.
+	 * @param string $member  Exact immutable member.
+	 * @return string Local controlled viewer URL.
+	 */
+	public static function vwv_viewer_url( int $id, string $version, string $member ): string {
+		return add_query_arg(
+			'vwv_viewer',
+			'1',
+			VWV_Delivery::vwv_url(
+				$id,
+				array(
+					'version' => $version,
+					'member'  => $member,
+					'inline'  => '1',
+				)
+			)
+		);
+	}
+
+	/**
 	 * Renders native authorized PDF, image, HTML, audio and video viewers or playlists.
 	 *
 	 * @since 1.0.0
@@ -1088,6 +1280,9 @@ final class VWV_File_Services {
 	public static function vwv_render( array $ids ) {
 		if ( ! $ids || ! array_is_list( $ids ) || count( $ids ) > 20 ) {
 			return ''; }
+		if ( headers_sent() && ! VWV_Frontend::vwv_response_private() ) {
+			return '<p>' . esc_html__( 'The protected viewer is unavailable on this page.', 'vaultweave' ) . '</p>';
+		}
 		self::vwv_assets();
 		if ( ! headers_sent() ) {
 			nocache_headers();
@@ -1101,26 +1296,15 @@ final class VWV_File_Services {
 			$record = VWV_Store::vwv_record( $id );
 			if ( is_wp_error( $source ) || is_wp_error( $config ) || is_wp_error( $record ) ) {
 				continue; }
-			$url   = add_query_arg(
-				'vwv_viewer',
-				'1',
-				VWV_Delivery::vwv_url(
-					$id,
-					array(
-						'version' => $source['version'],
-						'member'  => $source['member']['id'],
-						'inline'  => '1',
-					)
-				)
-			);
-			$mime  = $source['member']['mime'];
-			$html .= '<article class="vwv-fs-viewer"><h3>' . esc_html( $record['title'] ) . '</h3>';
-			if ( str_starts_with( $mime, 'audio/' ) || str_starts_with( $mime, 'video/' ) ) {
-				$tag   = str_starts_with( $mime, 'audio/' ) ? 'audio' : 'video';
+			$url     = self::vwv_viewer_url( $id, $source['version'], $source['member']['id'] );
+			$element = self::vwv_viewer_element( $source['member']['mime'] );
+			$html   .= '<article class="vwv-fs-viewer"><h3>' . esc_html( $record['title'] ) . '</h3>';
+			if ( 'audio' === $element || 'video' === $element ) {
+				$tag   = 'audio' === $element ? 'audio' : 'video';
 				$html .= '<' . $tag . ' controls="controls" controlslist="nodownload" preload="metadata" data-vwv-preview="' . esc_attr( $config['preview_seconds'] ) . '" src="' . esc_url( $url ) . '"></' . $tag . '><output class="vwv-fs-preview-status" aria-live="polite"></output>';
-			} elseif ( str_starts_with( $mime, 'image/' ) ) {
+			} elseif ( 'img' === $element ) {
 				$html .= '<img src="' . esc_url( $url ) . '" alt="' . esc_attr( $record['title'] ) . '" loading="lazy" />';
-			} elseif ( in_array( $mime, array( 'application/pdf', 'text/html' ), true ) ) {
+			} elseif ( 'iframe' === $element ) {
 				$html .= '<iframe title="' . esc_attr( $record['title'] ) . '" src="' . esc_url( $url ) . '" sandbox="" referrerpolicy="no-referrer" loading="lazy"></iframe>';
 			} else {
 				$html .= '<p>' . esc_html__( 'This file type has no supported native viewer.', 'vaultweave' ) . '</p>';
@@ -1153,20 +1337,21 @@ final class VWV_File_Services {
 	 * @param string $version Exact immutable version or current.
 	 * @param string $member Exact member or primary.
 	 * @param array  $context Existing sealed Policy context or empty.
+	 * @param bool   $diagnose Include detailed storage findings for integrity checks.
 	 * @return array|WP_Error Pathless verified logical digest or actual failure.
 	 */
-	public static function vwv_verify_member( $id, $version = '', $member = '', array $context = array() ) {
+	public static function vwv_verify_member( $id, $version = '', $member = '', array $context = array(), bool $diagnose = false ) {
 		if ( get_current_user_id() < 1 || is_wp_error( self::vwv_manage( $id ) ) || is_wp_error( self::vwv_permission( $id, $context ) ) ) {
 			return self::vwv_error( 'permission' );
 		}
-		$source = self::vwv_storage( $id, $version, $member );
+		$source = self::vwv_read_storage( $id, $version, $member, $diagnose );
 		if ( is_wp_error( $source ) ) {
 			return $source;
 		}
 		$actor    = get_current_user_id();
 		$session  = wp_get_session_token();
 		$settings = self::vwv_settings( $id );
-		$plain    = self::vwv_plaintext( $source );
+		$plain    = self::vwv_plaintext( $source, $diagnose );
 		if ( is_wp_error( $plain ) ) {
 			return $plain;
 		}
@@ -1186,5 +1371,77 @@ final class VWV_File_Services {
 				self::vwv_release( $plain['cleanup'] );
 			}
 		}
+	}
+
+	/**
+	 * Clears one exact worker lease after actual native terminal success.
+	 *
+	 * Reentry is consumed before fresh checks. Conditional callback retries share
+	 * this invocation and perform no binary, provider or native operations.
+	 *
+	 * @since 1.0.0
+	 * @param object $proof Genuine privately finalizing Source child.
+	 * @param int    $file Actual protected file.
+	 * @param string $version Exact immutable version.
+	 * @param string $member Exact immutable member.
+	 * @param string $binding Exact logical binding.
+	 * @param array  $claim Exact preallocated worker claim.
+	 * @param array  $publication Actual completed encryption receipt.
+	 * @return array|WP_Error Finalized transformation or retained uncertainty.
+	 */
+	public static function vwv_finish_storage( object $proof, int $file, string $version, string $member, string $binding, array $claim, array $publication ) {
+		$id = spl_object_id( $proof );
+		if ( isset( self::$vwv_storage_finishes[ $id ] ) ) {
+			return self::vwv_error( 'storage_finalization_used' );
+		}
+		self::$vwv_storage_finishes[ $id ] = $proof;
+		$authority                         = VWV_Source_Runtime::vwv_verify_storage( $proof, $file, $version, $member, $binding, 'finalize' );
+		$record                            = VWV_Store::vwv_record( $file );
+		$current                           = self::vwv_storage( $file, $version, $member );
+		$original                          = is_array( $current ) ? VWV_Vault::vwv_root() . '/' . $current['member']['path'] : '';
+		if ( is_wp_error( $authority ) || $authority['claim'] !== $claim || ! is_array( $record ) || ( $record['integration']['file_services']['publication'] ?? null ) !== $publication || array_keys( $publication ) !== array( 'schema', 'claim', 'revision', 'operation', 'version', 'member', 'binding', 'target', 'size', 'sha256', 'phase' ) || 1 !== $publication['schema'] || 'complete' !== $publication['phase'] || 'encrypt' !== $publication['operation'] || $publication['claim'] !== $claim['lease']['claim'] || $publication['revision'] !== $claim['revision'] || $publication['version'] !== $version || $publication['member'] !== $member || $publication['binding'] !== $binding || is_wp_error( $current ) || ! is_array( $current['storage'] ) || $current['storage']['path'] !== $publication['target'] || $current['storage']['size'] !== $publication['size'] || $current['storage']['sha256'] !== $publication['sha256'] || file_exists( $original ) ) {
+			return self::vwv_error( 'storage_finalization' );
+		}
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $proof, $file, $record, $claim ) {
+				$value     = self::vwv_state( $state );
+				$authority = VWV_Policy::vwv_storage_authority_state( $state, $file, $record, $claim, $proof, 'finalize' );
+				if ( is_wp_error( $value ) || is_wp_error( $authority ) || $value['lease'] !== $claim['lease'] || $value['revision'] !== $claim['revision'] ) {
+					return self::vwv_error( 'storage_finalization_candidate' );
+				}
+				$value['lease'] = array();
+				++$value['revision'];
+				$state['file_services'] = $value;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : array(
+			'operation' => 'encrypt',
+			'file'      => $file,
+			'encrypted' => true,
+			'verified'  => true,
+		);
+	}
+
+
+	/**
+	 * Validates the exact worker diagnostic lease without granting authority.
+	 *
+	 * @param array $lease Persisted worker lease.
+	 * @return bool Whether ordered fields and types are exact.
+	 */
+	private static function vwv_worker_lease( array $lease ) {
+		$authority = $lease['authority'] ?? null;
+		return array_keys( $lease ) === array( 'claim', 'actor', 'session', 'operation', 'file', 'binding', 'authority' )
+			&& is_string( $lease['claim'] ) && preg_match( '/^[a-f0-9]{32}$/D', $lease['claim'] )
+			&& 0 === $lease['actor'] && is_string( $lease['session'] ) && preg_match( '/^[a-f0-9]{64}$/D', $lease['session'] )
+			&& 'encrypt' === $lease['operation'] && is_int( $lease['file'] ) && $lease['file'] > 0
+			&& is_string( $lease['binding'] ) && preg_match( '/^[a-f0-9]{64}$/D', $lease['binding'] )
+			&& is_array( $authority ) && array_keys( $authority ) === array( 'kind', 'principal', 'job_id', 'job_type', 'payload_sha256', 'execution_sha256', 'scope_sha256' )
+			&& 'source_storage_v1' === $authority['kind'] && is_int( $authority['principal'] ) && $authority['principal'] > 0
+			&& is_int( $authority['job_id'] ) && $authority['job_id'] > 0 && in_array( $authority['job_type'], array( 'source_import', 'source_protection' ), true )
+			&& is_string( $authority['payload_sha256'] ) && preg_match( '/^[a-f0-9]{64}$/D', $authority['payload_sha256'] )
+			&& is_string( $authority['execution_sha256'] ) && preg_match( '/^[a-f0-9]{64}$/D', $authority['execution_sha256'] )
+			&& is_string( $authority['scope_sha256'] ) && preg_match( '/^[a-f0-9]{64}$/D', $authority['scope_sha256'] );
 	}
 }

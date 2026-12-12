@@ -35,6 +35,14 @@ final class VWV_Imports {
 	private static $vwv_reconcile = null;
 
 	/**
+	 * One synchronous manager selection; never persisted or reusable authority.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private static $vwv_reviewed_step = array();
+
+	/**
 	 * Registers trusted bootstrap services, never request-provided callbacks.
 	 *
 	 * @since 1.0.0
@@ -94,7 +102,7 @@ final class VWV_Imports {
 			return self::vwv_error( 'encoding' );
 		}
 		if ( 'json' === $format ) {
-			$result = self::vwv_json( $bytes );
+			$result = self::vwv_json( $bytes, true );
 		} elseif ( 'xml' === $format ) {
 			$result = self::vwv_xml( $bytes );
 		} else {
@@ -143,14 +151,16 @@ final class VWV_Imports {
 	 *
 	 * @since 1.0.0
 	 * @param string $bytes Bounded UTF-8 JSON.
+	 * @param bool   $envelope Whether the top-level records value must be a JSON array.
 	 * @return mixed
 	 */
-	private static function vwv_json( $bytes ) {
+	private static function vwv_json( $bytes, bool $envelope = false ) {
 		if ( ! json_validate( $bytes, 24 ) ) {
 			return self::vwv_error( 'json' );
 		}
-		$length = strlen( $bytes );
-		$stack  = array();
+		$length        = strlen( $bytes );
+		$stack         = array();
+		$records_array = false;
 		for ( $index = 0; $index < $length; ++$index ) {
 			$character = $bytes[ $index ];
 			if ( '"' === $character ) {
@@ -169,6 +179,11 @@ final class VWV_Imports {
 					if ( isset( $stack[ $top ]['keys'][ $key ] ) ) {
 						return self::vwv_error( 'duplicate_key' );
 					}
+					if ( $envelope && 0 === $top && 'key:records' === $key ) {
+						// JSON validation guarantees the property separator and a value.
+						$offset        = $index + 1 + strspn( $bytes, ": \t\r\n", $index + 1 );
+						$records_array = '[' === $bytes[ $offset ];
+					}
 					$stack[ $top ]['keys'][ $key ] = true;
 					$stack[ $top ]['key']          = false;
 				}
@@ -184,6 +199,9 @@ final class VWV_Imports {
 				$top                  = count( $stack ) - 1;
 				$stack[ $top ]['key'] = $stack[ $top ]['object'];
 			}
+		}
+		if ( $envelope && ! $records_array ) {
+			return self::vwv_error( 'envelope' );
 		}
 		return json_decode( $bytes, true, 24, JSON_BIGINT_AS_STRING );
 	}
@@ -389,7 +407,7 @@ final class VWV_Imports {
 			return self::vwv_error( 'format' );
 		}
 		if ( 'json' === $format ) {
-			$bytes = wp_json_encode( $document, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+			$bytes = wp_json_encode( $document, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION );
 			$mime  = 'application/json';
 		} else {
 			if ( 'xml' === $format ) {
@@ -409,7 +427,7 @@ final class VWV_Imports {
 			foreach ( $document['records'] as $row ) {
 				$cells = array();
 				foreach ( self::vwv_columns() as $key ) {
-					$cells[ $key ] = is_array( $row[ $key ] ) ? wp_json_encode( $row[ $key ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) : (string) $row[ $key ];
+					$cells[ $key ] = is_array( $row[ $key ] ) ? wp_json_encode( $row[ $key ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION ) : (string) $row[ $key ];
 				}
 				if ( 'xml' === $format ) {
 					$writer->startElement( 'record' );
@@ -525,6 +543,39 @@ final class VWV_Imports {
 			}
 		}
 		return $result;
+	}
+
+	/**
+	 * Supplies the native CLI export when no existing bridge handles it.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $bridges Existing operator filter value.
+	 * @return mixed Existing value with the available CLI export bridge.
+	 */
+	public static function vwv_cli_bridges( $bridges ) {
+		if ( is_array( $bridges ) && ! is_callable( $bridges['export'] ?? null ) ) {
+			$bridges['export'] = array( __CLASS__, 'vwv_cli_export' );
+		}
+		return $bridges;
+	}
+
+	/**
+	 * Exports the authorized files as a private native CLI manifest.
+	 *
+	 * @since 1.0.0
+	 * @param array $principal Existing sealed native operator principal.
+	 * @param array $input Typed operation input with the authorized file IDs.
+	 * @return array|WP_Error Native JSON transfer envelope or current failure.
+	 */
+	public static function vwv_cli_export( array $principal, array $input ): array|WP_Error {
+		if ( 'cli' !== ( $principal['channel'] ?? null ) || '' !== ( $principal['key'] ?? null ) || is_wp_error( VWV_API::vwv_verify_principal( $principal, 'export' ) ) ) {
+			return self::vwv_error( 'export_permission' );
+		}
+		if ( 'json' !== ( $input['format'] ?? 'json' ) ) {
+			return self::vwv_error( 'format' );
+		}
+		$files = $input['files'] ?? null;
+		return is_array( $files ) ? self::vwv_export( $files, $principal['user'], 'json' ) : self::vwv_error( 'selection' );
 	}
 
 	/**
@@ -1046,9 +1097,12 @@ final class VWV_Imports {
 	 * @return array|WP_Error Safe progress DTO or explicit failure.
 	 */
 	public static function vwv_prepare( array $document, $actor, $root ) {
-		$context = self::vwv_authority( 'prepare', $actor, $root );
-		if ( is_wp_error( $context ) || '' === $root || array_diff( array_keys( $document ), array( 'schema', 'records' ) ) || 1 !== ( $document['schema'] ?? null ) || ! is_array( $document['records'] ?? null ) || ! array_is_list( $document['records'] ) || count( $document['records'] ) > 100 || ! self::vwv_safe_data( $document ) || strlen( wp_json_encode( $document ) ) > 4194304 ) {
+		if ( '' === $root || array_diff( array_keys( $document ), array( 'schema', 'records' ) ) || 1 !== ( $document['schema'] ?? null ) || ! is_array( $document['records'] ?? null ) || ! array_is_list( $document['records'] ) || count( $document['records'] ) > 100 || ! self::vwv_safe_data( $document ) || strlen( wp_json_encode( $document ) ) > 4194304 ) {
 			return self::vwv_error( 'document' );
+		}
+		$context = self::vwv_authority( 'prepare', $actor, $root );
+		if ( is_wp_error( $context ) ) {
+			return new WP_Error( 'vwv_import_source_unavailable', __( 'The selected source is unavailable. Check its setup and permissions before trying the import again.', 'vaultweave' ) );
 		}
 		$deadline   = microtime( true ) + 20;
 		$rows       = array();
@@ -1342,7 +1396,14 @@ final class VWV_Imports {
 				}
 				$deadline = microtime( true ) + 20;
 				$handled  = 0;
-				$indices  = array_keys( $batch['rows'] );
+				$review   = self::$vwv_reviewed_step;
+				if ( $review ) {
+					if ( $review['used'] || $review['batch'] !== $id || $review['actor'] !== $actor || get_current_user_id() !== $actor || ! current_user_can( 'manage_vwv' ) || '' === $review['session'] || wp_get_session_token() !== $review['session'] || ! isset( $batch['rows'][ $review['index'] ] ) ) {
+						return self::vwv_error( 'recovery_review_changed' );
+					}
+					self::$vwv_reviewed_step['used'] = true;
+				}
+				$indices = $review ? array( $review['index'] ) : array_keys( $batch['rows'] );
 				usort(
 					$indices,
 					static function ( $left, $right ) use ( $batch ) {
@@ -1357,8 +1418,12 @@ final class VWV_Imports {
 					if ( ! in_array( $entry['status'], array( 'pending', 'uncertain', 'processing' ), true ) ) {
 						continue;
 					}
+					// Give package verification a fresh request deadline.
+					if ( 0 < $handled && 'package' === ( $entry['row']['kind'] ?? null ) ) {
+						break;
+					}
 					++$handled;
-					$result = self::vwv_execute( $id, $index, $actor, $deadline );
+					$result = self::vwv_execute( $id, $index, $actor, $deadline, $review ? $review['selection'] : null );
 					if ( is_wp_error( $result ) ) {
 						return $result;
 					}
@@ -1368,16 +1433,88 @@ final class VWV_Imports {
 		);
 	}
 
+
+	/**
+	 * Runs one reviewed row through original Protection and Imports orchestration.
+	 *
+	 * The private selector exists only for this synchronous call. It supplies no
+	 * publication proof and is cleared even if the original orchestration fails.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Exact current batch.
+	 * @param int    $index Reviewed row index.
+	 * @param int    $actor Genuine current manager.
+	 * @param array  $selection Exact identifiers and displayed-row fingerprint.
+	 * @return array|WP_Error Original protected progress or a truthful refusal.
+	 */
+	public static function vwv_review_interrupted( $id, $index, $actor, array $selection ) {
+		$batch = self::vwv_batch( $id, $actor, 'step' );
+		if ( is_wp_error( $batch ) || self::$vwv_reviewed_step || get_current_user_id() !== $actor || ! current_user_can( 'manage_vwv' ) || '' === wp_get_session_token() || ! is_int( $index ) || $index < 0 || ! isset( $batch['rows'][ $index ] ) || isset( $batch['storage'] ) || array_keys( $selection ) !== array( 'operation', 'claim', 'mapping', 'configuration', 'review_digest' ) || ! self::vwv_hex( $selection['operation'], 64 ) || ! self::vwv_hex( $selection['claim'], 64 ) || ! self::vwv_hex( $selection['mapping'], 64 ) || ! is_int( $selection['configuration'] ) || ! self::vwv_hex( $selection['review_digest'], 64 ) ) {
+			return self::vwv_error( 'recovery_review' );
+		}
+		$state         = VWV_Admission::vwv_read();
+		$entry         = $batch['rows'][ $index ];
+		$mapping       = is_array( $state ) ? ( $state['imports']['mappings'][ $entry['mapping'] ?? '' ] ?? null ) : null;
+		$configuration = is_array( $state ) ? ( $state['sources']['revision'] ?? null ) : null;
+		$fingerprint   = self::vwv_digest( array( $id, $index, $batch['root'], $batch['revision'], $batch['root_fingerprint'], $entry, $mapping, $configuration ) );
+		if ( ! in_array( $entry['status'], array( 'processing', 'uncertain' ), true ) || 0 !== $entry['file'] || count( $entry['recovery_history'] ?? array() ) >= 16 || ! is_array( $mapping ) || array_keys( $mapping ) !== array( 'operation', 'batch', 'claim', 'status', 'file', 'pull_hash' ) || $mapping['operation'] !== $entry['operation'] || $mapping['batch'] !== $id || $mapping['claim'] !== $entry['claim'] || $mapping['status'] !== $entry['status'] || 0 !== $mapping['file'] || ( 1 === count( $entry['sources'] ) ? $entry['sources'][0]['sha256'] : '' ) !== $mapping['pull_hash'] || $selection['operation'] !== $entry['operation'] || $selection['claim'] !== $entry['claim'] || $selection['mapping'] !== $entry['mapping'] || $selection['configuration'] !== $configuration || $selection['review_digest'] !== $fingerprint ) {
+			return self::vwv_error( 'recovery_review_changed' );
+		}
+		self::$vwv_reviewed_step = array(
+			'batch'     => $id,
+			'index'     => $index,
+			'actor'     => $actor,
+			'selection' => $selection,
+			'session'   => wp_get_session_token(),
+			'used'      => false,
+		);
+		try {
+			return VWV_Protection::vwv_step( $id, $actor, 1 );
+		} finally {
+			self::$vwv_reviewed_step = array();
+		}
+	}
+
+	/**
+	 * Validates retained review history without dropping older evidence.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $history Optional row-local recovery history.
+	 * @param array $entry Current full or completed row.
+	 * @return bool Whether the complete bounded chain is supported.
+	 */
+	private static function vwv_recovery_history( $history, array $entry ) {
+		if ( ! is_array( $history ) || ! array_is_list( $history ) || ! $history || count( $history ) > 16 || strlen( wp_json_encode( $history ) ) > 16384 ) {
+			return false;
+		}
+		$previous = '';
+		$seen     = array();
+		foreach ( $history as $review ) {
+			if ( ! is_array( $review ) || array_keys( $review ) !== array( 'schema', 'manager', 'reviewed_at', 'operation', 'mapping', 'prior_claim', 'prior_status', 'prior_error', 'successor_claim' ) || 1 !== $review['schema'] || ! is_int( $review['manager'] ) || $review['manager'] < 1 || ! is_int( $review['reviewed_at'] ) || $review['reviewed_at'] < 1 || ( $entry['operation'] ?? null ) !== $review['operation'] || ( $entry['mapping'] ?? null ) !== $review['mapping'] || ! self::vwv_hex( $review['prior_claim'], 64 ) || ! self::vwv_hex( $review['successor_claim'], 64 ) || $review['prior_claim'] === $review['successor_claim'] || ! in_array( $review['prior_status'], array( 'processing', 'uncertain' ), true ) || ! self::vwv_text( $review['prior_error'], 128 ) || ( '' !== $previous && $review['prior_claim'] !== $previous ) ) {
+				return false;
+			}
+			if ( isset( $seen[ $review['successor_claim'] ] ) ) {
+				return false;
+			}
+			$seen[ $review['prior_claim'] ]     = true;
+			$seen[ $review['successor_claim'] ] = true;
+			$previous                           = $review['successor_claim'];
+		}
+		return ( $entry['claim'] ?? null ) === $previous && 'pending' !== ( $entry['status'] ?? null );
+	}
+
 	/**
 	 * Returns actual retained row progress to the authorized batch subject.
 	 *
 	 * @since 1.0.0
-	 * @param string $id Immutable batch digest.
-	 * @param int    $actor Actual subject or verified job owner.
+	 * @param string $id          Immutable batch digest.
+	 * @param int    $actor       Actual subject or verified job owner.
+	 * @param string $root        Optional exact configured root.
+	 * @param bool   $local_apply Require current ordinary local batch authority before queueing.
 	 * @return array|WP_Error Safe progress without source paths.
 	 */
-	public static function vwv_status( $id, $actor ) {
-		$batch = self::vwv_batch( $id, $actor, 'status' );
+	public static function vwv_status( $id, $actor, string $root = '', bool $local_apply = false ) {
+		$batch = self::vwv_batch( $id, $actor, 'status', $root, $local_apply );
 		if ( is_wp_error( $batch ) ) {
 			return $batch;
 		}
@@ -1393,6 +1530,16 @@ final class VWV_Imports {
 			'rows'       => array(),
 		);
 		foreach ( $batch['rows'] as $entry ) {
+			if ( $local_apply && in_array( $entry['status'], array( 'processing', 'uncertain' ), true ) ) {
+				return self::vwv_error( 'batch_review' );
+			}
+			if ( $local_apply && 'pending' === $entry['status'] ) {
+				foreach ( $entry['sources'] as $source ) {
+					if ( 0 !== ( $source['attachment'] ?? null ) ) {
+						return self::vwv_error( 'source_type' );
+					}
+				}
+			}
 			++$result[ $entry['status'] ];
 			$result['rows'][] = array_intersect_key( $entry, array_flip( array( 'number', 'key', 'status', 'error', 'file', 'review' ) ) );
 		}
@@ -1468,12 +1615,14 @@ final class VWV_Imports {
 	 * Reads an owned batch and rechecks the current root revision for execution.
 	 *
 	 * @since 1.0.0
-	 * @param string $id Immutable batch digest.
-	 * @param int    $actor Actual subject or verified job owner.
-	 * @param string $operation Requested native bridge operation.
+	 * @param string $id          Immutable batch digest.
+	 * @param int    $actor       Actual subject or verified job owner.
+	 * @param string $operation   Requested native bridge operation.
+	 * @param string $root        Optional exact configured root.
+	 * @param bool   $local_apply Compare the prepared local scope during read-only admission.
 	 * @return array|WP_Error Authorized current batch or failure.
 	 */
-	private static function vwv_batch( $id, $actor, $operation ) {
+	private static function vwv_batch( $id, $actor, $operation, string $root = '', bool $local_apply = false ) {
 		if ( ! self::vwv_hex( $id, 64 ) ) {
 			return self::vwv_error( 'batch' );
 		}
@@ -1482,9 +1631,12 @@ final class VWV_Imports {
 		if ( is_wp_error( $imports ) || ! isset( $imports['batches'][ $id ] ) ) {
 			return self::vwv_error( 'batch' );
 		}
-		$batch   = $imports['batches'][ $id ];
+		$batch = $imports['batches'][ $id ];
+		if ( '' !== $root && $root !== $batch['root'] ) {
+			return self::vwv_error( 'batch_permission_or_revision' );
+		}
 		$context = self::vwv_authority( $operation, $actor, $batch['root'] );
-		if ( is_wp_error( $context ) || $actor !== $batch['actor'] || ( 'status' !== $operation && ( $context['revision'] !== $batch['revision'] || self::vwv_root_fingerprint( $context ) !== $batch['root_fingerprint'] ) ) ) {
+		if ( is_wp_error( $context ) || $actor !== $batch['actor'] || ( $local_apply && false !== ( $context['external'] ?? null ) ) || ( ( 'status' !== $operation || $local_apply ) && ( $context['revision'] !== $batch['revision'] || self::vwv_root_fingerprint( $context ) !== $batch['root_fingerprint'] ) ) ) {
 			return self::vwv_error( 'batch_permission_or_revision' );
 		}
 		return $batch;
@@ -1624,6 +1776,9 @@ final class VWV_Imports {
 				continue;
 			}
 			foreach ( $batch['rows'] as $entry ) {
+				if ( is_array( $entry ) && array_key_exists( 'recovery_history', $entry ) && ! self::vwv_recovery_history( $entry['recovery_history'], $entry ) ) {
+					return self::vwv_error( 'recovery_history' );
+				}
 				if ( ! is_array( $entry ) || ! in_array( $entry['status'] ?? null, array( 'pending', 'processing', 'uncertain', 'complete', 'review', 'error' ), true ) || ! is_int( $entry['number'] ?? null ) || ! is_string( $entry['key'] ?? null ) || ! is_string( $entry['error'] ?? null ) || ! is_int( $entry['file'] ?? null ) || ! is_array( $entry['review'] ?? null ) ) {
 					return self::vwv_error( 'state' );
 				}
@@ -1677,20 +1832,21 @@ final class VWV_Imports {
 	 * Reconciles first and verifies a single claimed native import outcome.
 	 *
 	 * @since 1.0.0
-	 * @param string $id Immutable batch digest.
-	 * @param int    $index Original row index.
-	 * @param int    $actor Actual subject or verified job owner.
-	 * @param float  $deadline Cooperative absolute deadline.
+	 * @param string            $id Immutable batch digest.
+	 * @param int               $index Original row index.
+	 * @param int               $actor Actual subject or verified job owner.
+	 * @param float             $deadline Cooperative absolute deadline.
+	 * @param array|object|null $review Manager selection or private live proof.
 	 * @return array|bool|WP_Error Durable transition or failure.
 	 */
-	private static function vwv_execute( $id, $index, $actor, $deadline ) {
+	private static function vwv_execute( $id, $index, $actor, $deadline, $review = null ) {
 		$batch = self::vwv_batch( $id, $actor, 'step' );
 		if ( is_wp_error( $batch ) ) {
 			return $batch;
 		}
 		$entry = $batch['rows'][ $index ];
 		if ( ! in_array( $entry['status'], array( 'pending', 'processing', 'uncertain' ), true ) ) {
-			return true;
+			return null === $review ? true : self::vwv_error( 'recovery_review_changed' );
 		}
 		$context = self::vwv_authority( 'step', $actor, $batch['root'] );
 		$sources = is_wp_error( $context ) ? $context : self::vwv_sources( $entry['row'], $context, $actor, $deadline );
@@ -1745,6 +1901,20 @@ final class VWV_Imports {
 			}
 			return self::vwv_reuse( $id, $index, $entry, $mapping );
 		}
+		if ( is_array( $review ) ) {
+			$configuration = $state['sources']['revision'] ?? null;
+			$fingerprint   = self::vwv_digest( array( $id, $index, $batch['root'], $batch['revision'], $batch['root_fingerprint'], $entry, $mapping, $configuration ) );
+			if ( $fresh || ! current_user_can( 'manage_vwv' ) || get_current_user_id() !== $actor || $review['operation'] !== $entry['operation'] || $review['claim'] !== $entry['claim'] || $review['mapping'] !== $entry['mapping'] || $review['configuration'] !== $configuration || $review['review_digest'] !== $fingerprint ) {
+				return self::vwv_error( 'recovery_review_changed' );
+			}
+			return VWV_Source_Runtime::vwv_with_import_recovery_review(
+				$request,
+				$deadline,
+				static function ( $proof ) use ( $id, $index, $actor, $deadline ) {
+					return self::vwv_execute( $id, $index, $actor, $deadline, $proof );
+				}
+			);
+		}
 		if ( $fresh ) {
 			$claimed = self::vwv_claim( $id, $index, $entry, $claim );
 			if ( is_wp_error( $claimed ) ) {
@@ -1752,7 +1922,10 @@ final class VWV_Imports {
 			}
 		}
 		try {
-			$outcome = call_user_func( self::$vwv_reconcile, $request );
+			$outcome = is_object( $review ) ? VWV_Source_Runtime::vwv_reconcile( $request, $review ) : call_user_func( self::$vwv_reconcile, $request );
+			if ( is_object( $review ) && is_wp_error( $outcome ) ) {
+				return $outcome;
+			}
 			if ( is_int( $outcome ) && 0 < $outcome ) {
 				$proof = self::vwv_outcome( $outcome, $request, $deadline );
 				return is_wp_error( $proof ) ? self::vwv_finish( $id, $index, $claim, 'uncertain', 0, $proof->get_error_code() ) : self::vwv_finish( $id, $index, $claim, $entry['review'] ? 'review' : 'complete', $outcome, '' );
@@ -1763,9 +1936,15 @@ final class VWV_Imports {
 			if ( ! $fresh ) {
 				$next           = bin2hex( random_bytes( 32 ) );
 				$entry['claim'] = $claim;
-				$rotated        = self::vwv_claim( $id, $index, $entry, $next );
+				$rotated        = self::vwv_claim( $id, $index, $entry, $next, is_object( $review ) ? $review : null, $request );
 				if ( is_wp_error( $rotated ) ) {
 					return $rotated;
+				}
+				if ( is_object( $review ) ) {
+					$verified = VWV_Source_Runtime::vwv_import_recovery_rotated( $review, $rotated, $next );
+					if ( is_wp_error( $verified ) ) {
+						return $verified;
+					}
 				}
 				$claim            = $next;
 				$request['claim'] = $claim;
@@ -1777,8 +1956,8 @@ final class VWV_Imports {
 				return self::vwv_finish( $id, $index, $claim, 'uncertain', 0, 'vwv_import_apply_changed' );
 			}
 			$request['context'] = $context;
-			$outcome            = call_user_func( self::$vwv_apply, $request );
-			$proof              = self::vwv_outcome( $outcome, $request, $deadline );
+			$outcome            = is_object( $review ) ? VWV_Source_Runtime::vwv_apply( $request, $review ) : call_user_func( self::$vwv_apply, $request );
+			$proof              = is_wp_error( $outcome ) && self::vwv_key( $outcome->get_error_code() ) ? $outcome : self::vwv_outcome( $outcome, $request, $deadline );
 			if ( is_wp_error( $proof ) ) {
 				return self::vwv_finish( $id, $index, $claim, 'uncertain', 0, $proof->get_error_code() );
 			}
@@ -1792,15 +1971,27 @@ final class VWV_Imports {
 	 * Atomically reserves a source identity without performing external effects.
 	 *
 	 * @since 1.0.0
-	 * @param string $id Immutable batch digest.
-	 * @param int    $index Original row index.
-	 * @param array  $expected Exact previous row claim.
-	 * @param string $claim New random execution identity.
+	 * @param string      $id Immutable batch digest.
+	 * @param int         $index Original row index.
+	 * @param array       $expected Exact previous row claim.
+	 * @param string      $claim New random execution identity.
+	 * @param object|null $review Optional one-use exact-prior review.
+	 * @param array|null  $request Original nonfresh callback request.
 	 * @return array|WP_Error Durable Admission candidate or conflict.
 	 */
-	private static function vwv_claim( $id, $index, array $expected, $claim ) {
+	private static function vwv_claim( $id, $index, array $expected, $claim, ?object $review = null, ?array $request = null ) {
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $index, $expected, $claim ) {
+			static function ( $state ) use ( $id, $index, $expected, $claim, $review, $request ) {
+				$history = null;
+				if ( null !== $review ) {
+					if ( null === $request ) {
+						return self::vwv_error( 'recovery_conflict' );
+					}
+					$history = VWV_Source_Runtime::vwv_import_recovery_claim( $review, $state, $request, $claim );
+					if ( is_wp_error( $history ) ) {
+						return $history;
+					}
+				}
 				$imports = self::vwv_state( $state );
 				if ( is_wp_error( $imports ) || ! isset( $imports['batches'][ $id ]['rows'][ $index ] ) ) {
 					return self::vwv_error( 'claim' );
@@ -1812,6 +2003,12 @@ final class VWV_Imports {
 				$mapping = $imports['mappings'][ $entry['mapping'] ] ?? null;
 				if ( null !== $mapping && ( $mapping['operation'] !== $entry['operation'] || $mapping['batch'] !== $id || $mapping['claim'] !== $expected['claim'] ) ) {
 					return self::vwv_error( 'source_already_claimed_or_changed' );
+				}
+				if ( null !== $history ) {
+					$entry['recovery_history']   = $entry['recovery_history'] ?? array();
+					$entry['recovery_history'][] = $history;
+				} elseif ( isset( $entry['recovery_history'] ) ) {
+					return self::vwv_error( 'recovery_review_required' );
 				}
 				$entry['claim']                              = $claim;
 				$entry['status']                             = 'processing';
@@ -2121,7 +2318,10 @@ final class VWV_Imports {
 			return false; }
 		$paths = array();
 		foreach ( $batch['rows'] as $row ) {
-			if ( ! is_array( $row ) || array_diff( array_keys( $row ), array( 'number', 'key', 'status', 'error', 'file', 'claim', 'review', 'mapping', 'operation', 'row', 'source_metadata', 'row_sha256', 'sources_sha256', 'native' ) ) || 'complete' !== ( $row['status'] ?? null ) || '' !== ( $row['error'] ?? null ) || array() !== ( $row['review'] ?? null ) || ! is_int( $row['number'] ?? null ) || $row['number'] < 1 || ! self::vwv_key( $row['key'] ?? null ) || ! is_int( $row['file'] ?? null ) || $row['file'] < 1 || ! self::vwv_hex( $row['claim'] ?? null, 64 ) || ! self::vwv_hex( $row['mapping'] ?? null, 64 ) || ! self::vwv_hex( $row['operation'] ?? null, 64 ) || ! self::vwv_hex( $row['row_sha256'] ?? null, 64 ) || ! self::vwv_hex( $row['sources_sha256'] ?? null, 64 ) || ! is_array( $row['source_metadata'] ?? null ) || ! is_array( $row['row'] ?? null ) || array_keys( $row['row'] ) !== array( 'owner', 'versions' ) || ! is_int( $row['row']['owner'] ) || $row['row']['owner'] < 1 || ! is_array( $row['row']['versions'] ) || ! array_is_list( $row['row']['versions'] ) || ! $row['row']['versions'] || count( $row['row']['versions'] ) > 20 ) {
+			if ( is_array( $row ) && array_key_exists( 'recovery_history', $row ) && ! self::vwv_recovery_history( $row['recovery_history'], $row ) ) {
+				return false;
+			}
+			if ( ! is_array( $row ) || array_diff( array_keys( $row ), array( 'number', 'key', 'status', 'error', 'file', 'claim', 'review', 'mapping', 'operation', 'row', 'source_metadata', 'recovery_history', 'row_sha256', 'sources_sha256', 'native' ) ) || 'complete' !== ( $row['status'] ?? null ) || '' !== ( $row['error'] ?? null ) || array() !== ( $row['review'] ?? null ) || ! is_int( $row['number'] ?? null ) || $row['number'] < 1 || ! self::vwv_key( $row['key'] ?? null ) || ! is_int( $row['file'] ?? null ) || $row['file'] < 1 || ! self::vwv_hex( $row['claim'] ?? null, 64 ) || ! self::vwv_hex( $row['mapping'] ?? null, 64 ) || ! self::vwv_hex( $row['operation'] ?? null, 64 ) || ! self::vwv_hex( $row['row_sha256'] ?? null, 64 ) || ! self::vwv_hex( $row['sources_sha256'] ?? null, 64 ) || ! is_array( $row['source_metadata'] ?? null ) || ! is_array( $row['row'] ?? null ) || array_keys( $row['row'] ) !== array( 'owner', 'versions' ) || ! is_int( $row['row']['owner'] ) || $row['row']['owner'] < 1 || ! is_array( $row['row']['versions'] ) || ! array_is_list( $row['row']['versions'] ) || ! $row['row']['versions'] || count( $row['row']['versions'] ) > 20 ) {
 				return false;
 			}
 			$mapping = $imports['mappings'][ $row['mapping'] ] ?? null;
@@ -2188,7 +2388,7 @@ final class VWV_Imports {
 					'members' => $members,
 				);
 			}
-			$projected                   = array_intersect_key( $row, array_flip( array( 'number', 'key', 'status', 'error', 'file', 'claim', 'review', 'mapping', 'operation', 'source_metadata' ) ) );
+			$projected                   = array_intersect_key( $row, array_flip( array( 'number', 'key', 'status', 'error', 'file', 'claim', 'review', 'mapping', 'operation', 'source_metadata', 'recovery_history' ) ) );
 			$projected['row']            = array(
 				'owner'    => $row['row']['owner'],
 				'versions' => $versions,
@@ -2342,6 +2542,9 @@ final class VWV_Imports {
 			return false;
 		}
 		foreach ( $batch['rows'] as $row ) {
+			if ( array_key_exists( 'recovery_history', $row ) ) {
+				return false;
+			}
 			$mapping = $imports['mappings'][ $row['mapping'] ?? '' ] ?? null;
 			if ( 'complete' !== $row['status'] || array() !== $row['review'] || '' !== $row['error'] || 'document' !== ( $row['row']['kind'] ?? null ) || array() !== ( $row['row']['package'] ?? null ) || ! is_array( $mapping ) || ( $mapping['batch'] ?? null ) !== $id || ( $mapping['operation'] ?? null ) !== $row['operation'] || ( $mapping['claim'] ?? null ) !== $row['claim'] || ( $mapping['file'] ?? null ) !== $row['file'] || 'complete' !== ( $mapping['status'] ?? null ) ) {
 				return false;
@@ -2363,5 +2566,114 @@ final class VWV_Imports {
 			}
 		}
 		return microtime( true ) <= $deadline;
+	}
+
+	/**
+	 * Reads one current native publication without replaying its producer.
+	 *
+	 * @since 1.0.0
+	 * @param string $batch Actual batch digest.
+	 * @param int    $index Actual row index.
+	 * @param string $operation Original import operation.
+	 * @param string $claim Original import claim.
+	 * @param int    $file Actual protected file.
+	 * @return array|WP_Error Verified immutable publication.
+	 */
+	public static function vwv_storage_publication( string $batch, int $index, string $operation, string $claim, int $file ) {
+		$state   = VWV_Admission::vwv_read();
+		$imports = is_array( $state ) ? self::vwv_state( $state ) : self::vwv_error( 'state' );
+		$input   = is_array( $imports ) ? ( $imports['batches'][ $batch ] ?? null ) : null;
+		$row     = is_array( $input ) ? ( $input['rows'][ $index ] ?? null ) : null;
+		$mapping = is_array( $row ) ? ( $imports['mappings'][ $row['mapping'] ?? '' ] ?? null ) : null;
+		if ( ! self::vwv_hex( $batch, 64 ) || $index < 0 || $index > 99 || ! self::vwv_hex( $operation, 64 ) || ! self::vwv_hex( $claim, 64 ) || $file < 1 || ! is_array( $row ) || 'complete' !== ( $row['status'] ?? null ) || array() !== ( $row['review'] ?? null ) || '' !== ( $row['error'] ?? null ) || ( $row['operation'] ?? null ) !== $operation || ( $row['claim'] ?? null ) !== $claim || ( $row['file'] ?? null ) !== $file || ! is_array( $mapping ) || ( $mapping['batch'] ?? null ) !== $batch || ( $mapping['operation'] ?? null ) !== $operation || ( $mapping['claim'] ?? null ) !== $claim || ( $mapping['file'] ?? null ) !== $file || 'complete' !== ( $mapping['status'] ?? null ) ) {
+			return self::vwv_error( 'storage_publication' );
+		}
+		$context = self::vwv_authority( 'verify', $input['actor'], $input['root'] );
+		if ( is_wp_error( $context ) || $context['revision'] !== $input['revision'] || self::vwv_root_fingerprint( $context ) !== $input['root_fingerprint'] ) {
+			return self::vwv_error( 'storage_configuration' );
+		}
+		$record  = VWV_Store::vwv_record( $file );
+		$receipt = is_array( $record ) ? ( $record['integration']['import'] ?? null ) : null;
+		if ( ! is_array( $record ) || ! is_array( $receipt ) || isset( $record['integration']['import_pending'] ) || 'protected' !== ( $record['status'] ?? null ) || 'private' !== get_post_status( $file ) || ! self::vwv_owned( $record, $input['actor'] ) ) {
+			return self::vwv_error( 'storage_record' );
+		}
+		$compact = 'completed-v1' === ( $input['storage'] ?? null );
+		if ( $compact ) {
+			$proof = VWV_Protection::vwv_completion_proof( $batch, $input['actor'] );
+			if ( is_wp_error( $proof ) || ! self::vwv_completed( $batch, $input, $imports, $state ) || ( $proof['native'][ $file ] ?? null ) !== ( $row['native'] ?? null ) ) {
+				return self::vwv_error( 'storage_completion' );
+			}
+		} else {
+			$deadline   = microtime( true ) + 20;
+			$sources    = self::vwv_sources( $row['row'], $context, $input['actor'], $deadline );
+			$comparison = $sources;
+			if ( is_array( $comparison ) ) {
+				foreach ( $comparison as &$source ) {
+					unset( $source['absolute_path'] );
+				}
+				unset( $source );
+			}
+			if ( ! is_array( $comparison ) || $comparison !== $row['sources'] ) {
+				return self::vwv_error( 'storage_sources' );
+			}
+			$references = array();
+			foreach ( $row['row']['package'] as $member ) {
+				foreach ( $input['rows'] as $child ) {
+					if ( $child['key'] === $member['file'] && 'complete' === $child['status'] ) {
+						$references[ $member['file'] ] = $child['file'];
+					}
+				}
+			}
+			$request = array(
+				'batch'           => $batch,
+				'index'           => $index,
+				'operation'       => $operation,
+				'claim'           => $claim,
+				'fresh'           => false,
+				'actor'           => $input['actor'],
+				'root'            => $input['root'],
+				'revision'        => $input['revision'],
+				'row'             => $row['row'],
+				'review'          => $row['review'],
+				'source_metadata' => $row['source_metadata'],
+				'sources'         => $sources,
+				'references'      => $references,
+				'context'         => $context,
+			);
+			if ( is_wp_error( $sources ) || true !== self::vwv_outcome( $file, $request, $deadline ) ) {
+				return self::vwv_error( 'storage_outcome' );
+			}
+		}
+		$members = array();
+		foreach ( $row['row']['versions'] as $version ) {
+			$native = $receipt['versions'][ $version['key'] ] ?? '';
+			foreach ( $version['members'] as $member ) {
+				$target = $receipt['members'][ $version['key'] ][ $member['key'] ] ?? '';
+				$source = VWV_File_Services::vwv_storage( $file, $native, $target );
+				if ( is_wp_error( $source ) || $source['member']['size'] !== $member['size'] || $source['member']['sha256'] !== $member['sha256'] ) {
+					return self::vwv_error( 'storage_member' );
+				}
+				$members[] = array(
+					'version' => $native,
+					'member'  => $target,
+					'binding' => $source['binding'],
+					'size'    => $member['size'],
+					'sha256'  => $member['sha256'],
+				);
+			}
+		}
+		return array(
+			'format'         => $compact ? 'completed-v1' : 'full',
+			'batch'          => $batch,
+			'index'          => $index,
+			'operation'      => $operation,
+			'claim'          => $claim,
+			'mapping'        => $row['mapping'],
+			'file'           => $file,
+			'owner'          => $record['owner'],
+			'receipt_sha256' => hash( 'sha256', wp_json_encode( $receipt ) ),
+			'record_sha256'  => hash( 'sha256', wp_json_encode( array( $record['owner'], $record['current'], $record['versions'], $receipt ) ) ),
+			'members'        => $members,
+		);
 	}
 }

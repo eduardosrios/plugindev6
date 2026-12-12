@@ -285,6 +285,7 @@ final class VWV_Uploads {
 		$id       = bin2hex( random_bytes( 16 ) );
 		$secret   = bin2hex( random_bytes( 32 ) );
 		$chunk    = $whole ? $size : 2097152;
+		$now      = time();
 		$entry    = array(
 			'owner'       => $context['owner'],
 			'binding'     => $context['binding'],
@@ -297,7 +298,8 @@ final class VWV_Uploads {
 			'description' => wp_kses_post( $description ),
 			'chunk'       => $chunk,
 			'count'       => (int) ceil( $size / $chunk ),
-			'created'     => time(),
+			'created'     => $now,
+			'touched'     => $now,
 			'status'      => 'receiving',
 			'parts'       => array(),
 			'operation'   => '',
@@ -330,7 +332,7 @@ final class VWV_Uploads {
 							++$owned;
 						}
 					}
-					if ( $owned >= 10 || count( $uploads['sessions'] ) >= 100 || isset( $uploads['sessions'][ $id ] ) ) {
+					if ( $owned >= 10 || count( $uploads['sessions'] ) >= 100 || isset( $uploads['sessions'][ $id ] ) || isset( $uploads['retired'][ $id ] ) || isset( $uploads['expired'][ $id ] ) ) {
 						return self::vwv_bot_error( 'capacity' );
 					}
 					$next = $uploads;
@@ -381,6 +383,9 @@ final class VWV_Uploads {
 	 */
 	public static function vwv_part( $id, $secret, $index, array $upload ) {
 		$entry = self::vwv_session( $id, $secret );
+		if ( is_wp_error( $entry ) && 'vwv_upload_expired' === $entry->get_error_code() ) {
+			return $entry;
+		}
 		if ( is_wp_error( $entry ) || ! is_int( $index ) || $index < 0 || $index >= $entry['count'] || 'receiving' !== $entry['status'] || ! is_string( $upload['tmp_name'] ?? null ) || ! is_uploaded_file( $upload['tmp_name'] ) || UPLOAD_ERR_OK !== ( $upload['error'] ?? null ) ) {
 			return self::vwv_error( 'part' );
 		}
@@ -415,7 +420,7 @@ final class VWV_Uploads {
 			if ( is_wp_error( $result ) ) {
 				return $result;
 			}
-			$entry   = $next;
+			$entry   = $result;
 			$target  = self::vwv_part_path( $id, $index, $part['claim'] );
 			$current = self::vwv_session( $id, $secret );
 			if ( $current instanceof WP_Error || $current !== $entry ) {
@@ -578,7 +583,7 @@ final class VWV_Uploads {
 		if ( is_wp_error( $claimed ) ) {
 			return $claimed;
 		}
-		$entry   = $next;
+		$entry   = $claimed;
 		$current = self::vwv_session( $id, $secret );
 		if ( $current instanceof WP_Error || $current !== $entry ) {
 			return self::vwv_bot_error( 'verification_required' );
@@ -652,7 +657,7 @@ final class VWV_Uploads {
 		if ( is_wp_error( $claimed ) ) {
 			return $claimed;
 		}
-		$entry   = $next;
+		$entry   = $claimed;
 		$current = self::vwv_session( $id, $secret );
 		if ( is_wp_error( $current ) || $current !== $entry || ! self::vwv_bytes( $source, $entry['size'], $hash ) ) {
 			return self::vwv_error( 'publication_uncertain' );
@@ -883,7 +888,7 @@ final class VWV_Uploads {
 		if ( ! $count || ! isset( $record['versions'][ $expected ] ) ) {
 			return self::vwv_error( 'approval_integrity' );
 		}
-		return VWV_Store::vwv_notice_record(
+		$saved = VWV_Store::vwv_notice_record(
 			$file,
 			static function ( $candidate ) use ( $record, $expected, $actor ) {
 				if ( get_current_user_id() !== $actor || ! current_user_can( 'manage_vwv' ) || ( $candidate['owner'] ?? null ) !== $record['owner'] || 'pending_review' !== ( $candidate['status'] ?? null ) || ( $candidate['current'] ?? null ) !== $expected || ( $candidate['versions'] ?? null ) !== $record['versions'] ) {
@@ -897,6 +902,24 @@ final class VWV_Uploads {
 				'first'     => true,
 			)
 		);
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_array( $state ) && ( empty( $state['file_services']['encryption'] ) || empty( $state['file_services']['auto_encrypt'] ) ) ) {
+			return $saved;
+		}
+		$selection = array();
+		foreach ( $record['versions'] as $version => $entry ) {
+			foreach ( $entry['members'] as $member ) {
+				$selection[] = array(
+					'version' => $version,
+					'member'  => $member['id'],
+				);
+			}
+		}
+		$encrypted = VWV_File_Runtime::vwv_automatic( $file, $selection );
+		return is_wp_error( $encrypted ) ? new WP_Error( 'vwv_automatic_encryption_review', __( 'The approval was saved. Automatic encryption needs review; do not repeat the approval.', 'vaultweave' ), array( 'file' => $file ) ) : $saved;
 	}
 
 	/**
@@ -918,23 +941,699 @@ final class VWV_Uploads {
 				return self::vwv_error( 'forget' );
 			}
 		}
+		$now    = time();
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $ids, $context ) {
+			static function ( $state ) use ( $ids, $context, $now ) {
 				$uploads = self::vwv_state( $state );
 				if ( is_wp_error( $uploads ) ) {
 					return $uploads;
+				}
+				$retired = $uploads['retired'] ?? array();
+				if ( count( $ids ) > 100 - count( $retired ) ) {
+					return self::vwv_error( 'forget_capacity' );
 				}
 				foreach ( $ids as $id ) {
 					$entry = $uploads['sessions'][ $id ] ?? null;
 					if ( ! is_array( $entry ) || $entry['owner'] !== $context['owner'] || 'complete' !== $entry['status'] ) {
 						return self::vwv_error( 'forget' );
 					}
+					$receipt = self::vwv_retire_complete( $entry, $now );
+					if ( is_wp_error( $receipt ) ) {
+						return $receipt;
+					}
+					$retired[ $id ] = $receipt;
 					unset( $uploads['sessions'][ $id ] );
 				}
+				$uploads['retired'] = $retired;
 				return self::vwv_next( $state, $uploads );
 			}
 		);
 		return is_wp_error( $result ) ? $result : array( 'released' => count( array_unique( $ids ) ) );
+	}
+
+	/**
+	 * Retires stale upload sessions and removes only their proved part files.
+	 *
+	 * @since 1.0.0
+	 * @param int   $job_id Exact executing native maintenance job.
+	 * @param array $payload Immutable native job payload.
+	 * @return array|WP_Error Actual bounded retention outcome.
+	 */
+	public static function vwv_prune( int $job_id, array $payload ) {
+		$owns_job = static function () use ( $job_id, $payload ) {
+			return class_exists( 'VWV_Maintenance', false ) && VWV_Maintenance::vwv_retention_executor() && VWV_Jobs::vwv_is_executing_identity( 'maintenance', $job_id, $payload );
+		};
+		$days     = self::vwv_retention_days();
+		if ( ! $owns_job() || ! is_int( $days ) || $days < 0 || $days > 3650 ) {
+			return self::vwv_error( 'retention_claim' );
+		}
+
+		$result = array(
+			'backfilled' => 0,
+			'retired'    => 0,
+			'files'      => 0,
+			'bytes'      => 0,
+			'review'     => 0,
+		);
+		if ( 0 === $days ) {
+			return $result;
+		}
+
+		$state   = VWV_Admission::vwv_read();
+		$uploads = is_wp_error( $state ) ? $state : self::vwv_state( $state );
+		if ( is_wp_error( $uploads ) ) {
+			return $uploads;
+		}
+		if ( empty( $uploads['sessions'] ) && empty( $uploads['retired'] ) && empty( $uploads['expired'] ) ) {
+			return $result;
+		}
+
+		$now      = time();
+		$cutoff   = $now - $days * DAY_IN_SECONDS;
+		$deadline = microtime( true ) + 20;
+		$boundary = self::vwv_retention_boundary();
+		if ( null === $boundary ) {
+			++$result['review'];
+			return $result;
+		}
+		$filesystem = self::vwv_retention_filesystem();
+		if ( null === $filesystem ) {
+			++$result['review'];
+			return $result;
+		}
+		$guard = static function () use ( $owns_job, $days, $boundary, $deadline, $filesystem ) {
+			return microtime( true ) <= $deadline && $owns_job() && self::vwv_retention_days() === $days
+				&& self::vwv_retention_boundary() === $boundary && ( $GLOBALS['wp_filesystem'] ?? null ) === $filesystem;
+		};
+
+		$next = $uploads;
+		foreach ( $uploads['expired'] ?? array() as $id => $receipt ) {
+			if ( $receipt['retired_at'] <= $now - DAY_IN_SECONDS ) {
+				unset( $next['expired'][ $id ] );
+			}
+		}
+		if ( $next !== $uploads ) {
+			$uploads = self::vwv_retention_save( $uploads, $next, $guard );
+			if ( is_wp_error( $uploads ) ) {
+				return $uploads;
+			}
+		}
+
+		$remaining = 2;
+		foreach ( array_keys( self::vwv_retention_order( $uploads['retired'] ?? array(), $now ) ) as $id ) {
+			if ( 0 === $remaining || microtime( true ) > $deadline ) {
+				break;
+			}
+			$receipt = $uploads['retired'][ $id ] ?? null;
+			if ( null === $receipt ) {
+				continue;
+			}
+			if ( isset( $receipt['work'] ) || $receipt['retired_at'] > $now ) {
+				++$result['review'];
+				continue;
+			}
+			--$remaining;
+			$uploads = self::vwv_retention_collect( $id, $uploads, $job_id, $guard, $filesystem, $result );
+			if ( is_wp_error( $uploads ) ) {
+				return $uploads;
+			}
+		}
+
+		$remaining = 2;
+		foreach ( array_keys( self::vwv_retention_order( $uploads['sessions'], $now ) ) as $id ) {
+			if ( 0 === $remaining || microtime( true ) > $deadline ) {
+				break;
+			}
+			$entry = $uploads['sessions'][ $id ] ?? null;
+			if ( null === $entry || ! in_array( $entry['status'], array( 'receiving', 'complete' ), true ) || in_array( 'writing', array_column( $entry['parts'], 'status' ), true )
+				|| ( 'receiving' === $entry['status'] && '' !== $entry['sha256'] ) ) {
+				continue;
+			}
+			if ( ! isset( $entry['touched'] ) ) {
+				$next                               = $uploads;
+				$next['sessions'][ $id ]['touched'] = max( $now, $entry['created'] );
+				$uploads                            = self::vwv_retention_save( $uploads, $next, $guard );
+				if ( is_wp_error( $uploads ) ) {
+					return $uploads;
+				}
+				++$result['backfilled'];
+				--$remaining;
+				continue;
+			}
+			if ( $entry['touched'] >= $cutoff ) {
+				continue;
+			}
+			--$remaining;
+			$uploads = self::vwv_retention_retire( $id, $uploads, $now, $guard, $result );
+			if ( is_wp_error( $uploads ) ) {
+				return $uploads;
+			}
+			if ( isset( $uploads['retired'][ $id ] ) ) {
+				$uploads = self::vwv_retention_collect( $id, $uploads, $job_id, $guard, $filesystem, $result );
+				if ( is_wp_error( $uploads ) ) {
+					return $uploads;
+				}
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Removes verified resumable payloads before uninstall removes their Admission provenance.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact current Admission snapshot owned by uninstall.
+	 * @return bool Whether all recorded private upload payloads are safely absent.
+	 */
+	public static function vwv_uninstall_payloads( array $state ): bool {
+		if ( ! self::vwv_uninstall_current( $state ) ) {
+			return false;
+		}
+		$uploads = self::vwv_state( $state );
+		if ( is_wp_error( $uploads ) ) {
+			return false;
+		}
+		$rows = $uploads['sessions'] + ( $uploads['retired'] ?? array() );
+		if ( ! $rows ) {
+			return true;
+		}
+		foreach ( $rows as $row ) {
+			$status = $row['status'] ?? '';
+			if ( isset( $row['work'] ) || in_array( $status, array( 'assembling', 'publishing' ), true )
+				|| in_array( 'writing', array_column( $row['parts'], 'status' ), true )
+				|| ( 'receiving' === $status && '' !== $row['sha256'] )
+				|| ( 'complete' === $status && count( $row['parts'] ) !== $row['count'] ) ) {
+				return false;
+			}
+		}
+		$boundary = self::vwv_retention_boundary();
+		if ( null === $boundary ) {
+			return false;
+		}
+		$plan = array();
+		foreach ( $rows as $id => $row ) {
+			$files = self::vwv_uninstall_inventory( $id, $row );
+			if ( null === $files ) {
+				return false;
+			}
+			$plan[ $id ] = $files;
+		}
+		$filesystem = null;
+		foreach ( $plan as $files ) {
+			$identities = array();
+			foreach ( $files as $path => $part ) {
+				$identity = self::vwv_retention_identity( $path, $part );
+				if ( null === $identity ) {
+					return false;
+				}
+				$identities[ $path ] = $identity;
+			}
+			foreach ( $files as $path => $part ) {
+				$filesystem ??= self::vwv_retention_filesystem();
+				if ( null === $filesystem || self::vwv_retention_identity( $path, $part ) !== $identities[ $path ]
+					|| ! self::vwv_uninstall_current( $state ) || self::vwv_retention_boundary() !== $boundary
+					|| ( $GLOBALS['wp_filesystem'] ?? null ) !== $filesystem ) {
+					return false;
+				}
+				try {
+					$deleted = $filesystem->delete( $path, false, 'f' );
+				} catch ( Throwable $error ) {
+					return false;
+				}
+				clearstatcache( true, $path );
+				if ( ! $deleted || file_exists( $path ) || is_link( $path ) ) {
+					return false;
+				}
+			}
+		}
+		foreach ( $rows as $id => $row ) {
+			if ( array() !== self::vwv_uninstall_inventory( $id, $row ) ) {
+				return false;
+			}
+		}
+		return self::vwv_uninstall_current( $state ) && self::vwv_retention_boundary() === $boundary;
+	}
+
+	/**
+	 * Confirms native uninstall opt-in and the exact current Admission snapshot.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact prior Admission snapshot.
+	 * @return bool Whether the uninstall still owns that snapshot.
+	 */
+	private static function vwv_uninstall_current( array $state ): bool {
+		if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
+			return false;
+		}
+		wp_cache_delete( 'vwv_settings', 'options' );
+		$settings = get_option( 'vwv_settings' );
+		return is_array( $settings ) && true === ( $settings['delete_on_uninstall'] ?? false )
+			&& VWV_Admission::vwv_read() === $state;
+	}
+
+	/**
+	 * Lists present, recorded payload paths inside a single private upload receipt.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Validated native session ID.
+	 * @param array  $row Validated live or retired upload receipt.
+	 * @return array|null Present payload identity descriptors or an unproved inventory.
+	 */
+	private static function vwv_uninstall_inventory( string $id, array $row ): ?array {
+		$directory = self::vwv_directory( $id );
+		$children  = self::vwv_uninstall_children( $directory );
+		if ( null === $children ) {
+			return null;
+		}
+		$known = array();
+		foreach ( $row['parts'] as $index => $part ) {
+			$path                       = self::vwv_part_path( $id, $index, $part['claim'] );
+			$known[ basename( $path ) ] = $part;
+		}
+		$source    = empty( $row['file'] ) ? '' : self::vwv_source( $id, $row );
+		$assembly  = '' === $source ? '' : basename( dirname( $source ) );
+		$inventory = array();
+		foreach ( array_keys( $children ) as $name ) {
+			if ( isset( $known[ $name ] ) ) {
+				$inventory[ $directory . '/' . $name ] = $known[ $name ];
+			} elseif ( $assembly === $name ) {
+				$members = self::vwv_uninstall_children( dirname( $source ) );
+				if ( null === $members ) {
+					return null;
+				}
+				if ( isset( $members[ basename( $source ) ] ) ) {
+					$inventory[ $source ] = array(
+						'size'   => $row['size'],
+						'sha256' => $row['sha256'],
+					);
+				}
+			} elseif ( str_starts_with( $name, 'part-' ) || str_starts_with( $name, 'assembly-' ) ) {
+				return null;
+			}
+		}
+		return $inventory;
+	}
+
+	/**
+	 * Enumerates only one exact, nonlinked directory and treats absence as a retry.
+	 *
+	 * @since 1.0.0
+	 * @param string $directory Server-derived upload or assembly directory.
+	 * @return array|null Present names or an unproved directory.
+	 */
+	private static function vwv_uninstall_children( string $directory ): ?array {
+		clearstatcache( true, $directory );
+		if ( ! is_dir( $directory ) ) {
+			return file_exists( $directory ) || is_link( $directory ) || ! is_readable( dirname( $directory ) ) ? null : array();
+		}
+		if ( ! self::vwv_contained( $directory ) ) {
+			return null;
+		}
+		$children = array();
+		try {
+			foreach ( new DirectoryIterator( $directory ) as $child ) {
+				if ( ! $child->isDot() ) {
+					$children[ $child->getFilename() ] = true;
+					if ( count( $children ) > 128 ) {
+						return null;
+					}
+				}
+			}
+		} catch ( Throwable $error ) {
+			return null;
+		}
+		return $children;
+	}
+
+	/**
+	 * Initializes the normal Direct WordPress filesystem for a stock cron request.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Filesystem_Direct|null The actual supported filesystem or unavailable.
+	 */
+	private static function vwv_retention_filesystem(): ?WP_Filesystem_Direct {
+		global $wp_filesystem;
+		if ( ! $wp_filesystem ) {
+			if ( ! function_exists( 'WP_Filesystem' ) ) {
+				require_once ABSPATH . 'wp-admin/includes/file.php';
+			}
+			if ( ! WP_Filesystem() ) {
+				return null;
+			}
+		}
+		return $wp_filesystem instanceof WP_Filesystem_Direct ? $wp_filesystem : null;
+	}
+
+	/**
+	 * Refreshes the native non-autoloaded settings before checking the cutoff.
+	 *
+	 * @since 1.0.0
+	 * @return mixed Current configured retention days for validation.
+	 */
+	private static function vwv_retention_days() {
+		wp_cache_delete( 'vwv_settings', 'options' );
+		return VWV_Store::vwv_settings()['retention_days'] ?? null;
+	}
+
+	/**
+	 * Rotates the bounded scan so unavailable entries cannot block later rows.
+	 *
+	 * @since 1.0.0
+	 * @param array $rows Current bounded retained or live rows.
+	 * @param int   $now Original batch time.
+	 * @return array Current rows starting at this hour's offset.
+	 */
+	private static function vwv_retention_order( array $rows, int $now ): array {
+		if ( ! $rows ) {
+			return $rows;
+		}
+		$offset = intdiv( $now, HOUR_IN_SECONDS ) % count( $rows );
+		return array_slice( $rows, $offset, null, true ) + array_slice( $rows, 0, $offset, true );
+	}
+
+	/**
+	 * Observes the exact initialized ordinary private ingress.
+	 *
+	 * @since 1.0.0
+	 * @return array|null Stable managed boundary identity or unavailable.
+	 */
+	private static function vwv_retention_boundary(): ?array {
+		$root     = VWV_Vault::vwv_root();
+		$incoming = $root . '/incoming';
+		$rule     = $root . '/.htaccess';
+		wp_cache_delete( 'vwv_boundary', 'options' );
+		$proof = get_option( 'vwv_boundary' );
+		if ( wp_normalize_path( WP_CONTENT_DIR . '/vaultweave-private' ) !== $root || ! is_array( $proof )
+			|| ! in_array( $proof['status'] ?? null, array( 403, 404 ), true ) || ! is_int( $proof['checked'] ?? null ) || $proof['checked'] < 1 ) {
+			return null;
+		}
+		$boundary = array();
+		foreach ( array( WP_CONTENT_DIR, $root, $incoming, $rule ) as $path ) {
+			clearstatcache( true, $path );
+			$real = realpath( $path );
+			$stat = $real && ! is_link( $path ) ? lstat( $path ) : false;
+			if ( ! is_array( $stat ) || wp_normalize_path( $real ) !== wp_normalize_path( $path )
+				|| ( $rule === $path ? 0100000 : 0040000 ) !== ( $stat['mode'] & 0170000 ) ) {
+				return null;
+			}
+			$boundary[ $path ] = array( $stat['dev'], $stat['ino'], $stat['mode'] );
+		}
+		// This is the exact native deny rule written by VWV_Vault::vwv_prepare().
+		if ( 1 !== $stat['nlink'] || 177 !== $stat['size'] || '8fede0849e6d6f7fb40e2f23cd7577f135563f8a483d55aba1fa07e249d309e7' !== hash_file( 'sha256', $rule ) ) {
+			return null;
+		}
+		return $boundary;
+	}
+
+	/**
+	 * Rechecks the exact upload namespace inside the pure Admission compare-and-swap.
+	 *
+	 * @since 1.0.0
+	 * @param array    $before Current upload namespace.
+	 * @param array    $next Proposed uploads only.
+	 * @param callable $guard Exact current maintenance and boundary authority.
+	 * @return array|WP_Error Saved uploads or a safe halt.
+	 */
+	private static function vwv_retention_save( array $before, array $next, callable $guard ) {
+		if ( ! $guard() ) {
+			return self::vwv_error( 'retention_claim' );
+		}
+		$changes = array();
+		foreach ( array( 'sessions', 'retired', 'expired' ) as $group ) {
+			$previous = $before[ $group ] ?? array();
+			$proposed = $next[ $group ] ?? array();
+			foreach ( array_keys( $previous + $proposed ) as $id ) {
+				$expected    = $previous[ $id ] ?? null;
+				$replacement = $proposed[ $id ] ?? null;
+				if ( $expected !== $replacement ) {
+					$changes[ $group ][ $id ] = array(
+						'expected'    => $expected,
+						'replacement' => $replacement,
+					);
+				}
+			}
+		}
+
+		$changed = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $changes ) {
+				$current = self::vwv_state( $state );
+				if ( is_wp_error( $current ) ) {
+					return $current;
+				}
+				foreach ( $changes as $group => $rows ) {
+					foreach ( $rows as $id => $change ) {
+						if ( ( $current[ $group ][ $id ] ?? null ) !== $change['expected'] ) {
+							return self::vwv_error( 'retention_changed' );
+						}
+						if ( null === $change['replacement'] ) {
+							unset( $current[ $group ][ $id ] );
+						} else {
+							$current[ $group ][ $id ] = $change['replacement'];
+						}
+					}
+				}
+				$candidate = self::vwv_next( $state, $current );
+				if ( is_wp_error( $candidate ) ) {
+					return $candidate;
+				}
+				$validated = self::vwv_state( $candidate );
+				return is_wp_error( $validated ) ? $validated : $candidate;
+			}
+		);
+		return is_wp_error( $changed ) ? $changed : $changed['uploads'];
+	}
+
+	/**
+	 * Fences a proved eligible live row without changing any staged or saved bytes.
+	 *
+	 * @since 1.0.0
+	 * @param string   $id Exact live upload ID.
+	 * @param array    $uploads Current uploads namespace.
+	 * @param int      $now Original trusted batch time.
+	 * @param callable $guard Exact current maintenance and boundary authority.
+	 * @param array    $result Current observed counts.
+	 * @return array|WP_Error Current uploads or a safe halt.
+	 */
+	private static function vwv_retention_retire( string $id, array $uploads, int $now, callable $guard, array &$result ) {
+		$entry    = $uploads['sessions'][ $id ];
+		$complete = 'complete' === $entry['status'];
+		if ( count( $uploads['retired'] ?? array() ) >= 100 || ( ! $complete && count( $uploads['expired'] ?? array() ) >= 100 ) ) {
+			++$result['review'];
+			return $uploads;
+		}
+		if ( $complete ) {
+			$receipt = self::vwv_retire_complete( $entry, $now );
+			if ( is_wp_error( $receipt ) || null === self::vwv_retention_saved( $id, $receipt ) ) {
+				++$result['review'];
+				return $uploads;
+			}
+		} else {
+			$receipt = array(
+				'reason'     => 'expired',
+				'parts'      => self::vwv_retirement_parts( $entry['parts'] ),
+				'retired_at' => $now,
+			);
+		}
+		if ( null === self::vwv_retention_inventory( $id, $receipt['parts'] ) ) {
+			++$result['review'];
+			return $uploads;
+		}
+
+		$next = $uploads;
+		unset( $next['sessions'][ $id ] );
+		if ( $receipt['parts'] ) {
+			$next['retired'][ $id ] = $receipt;
+		}
+		if ( ! $complete ) {
+			$next['expired'][ $id ] = array(
+				'owner'      => $entry['owner'],
+				'binding'    => $entry['binding'],
+				'config'     => $entry['config'],
+				'digest'     => $entry['digest'],
+				'retired_at' => $now,
+			);
+		}
+		$saved = self::vwv_retention_save( $uploads, $next, $guard );
+		if ( ! is_wp_error( $saved ) ) {
+			++$result['retired'];
+		}
+		return $saved;
+	}
+
+	/**
+	 * Preflights every deterministic upload part and rejects unowned part inventory.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Exact session ID.
+	 * @param array  $parts Canonical receipt part map.
+	 * @return array|null Exact current file identities or unproved inventory.
+	 */
+	private static function vwv_retention_inventory( string $id, array $parts ): ?array {
+		$directory = self::vwv_directory( $id );
+		clearstatcache( true, $directory );
+		if ( ! is_dir( $directory ) || ! self::vwv_contained( $directory ) ) {
+			return null;
+		}
+
+		$expected = array();
+		foreach ( $parts as $index => $part ) {
+			$path    = self::vwv_part_path( $id, $index, $part['claim'] );
+			$current = self::vwv_retention_identity( $path, $part );
+			if ( null === $current ) {
+				return null;
+			}
+			$expected[ basename( $path ) ] = $current;
+		}
+		try {
+			$scanned = 0;
+			foreach ( new DirectoryIterator( $directory ) as $child ) {
+				if ( ! $child->isDot() && ( ++$scanned > 128 || ( str_starts_with( $child->getFilename(), 'part-' ) && ! isset( $expected[ $child->getFilename() ] ) ) ) ) {
+					return null;
+				}
+			}
+		} catch ( Throwable $error ) {
+			return null;
+		}
+
+		return $expected;
+	}
+
+	/**
+	 * Proves stable regular-file identity and exact content for one ordinary part.
+	 *
+	 * @since 1.0.0
+	 * @param string $path Server-derived part path.
+	 * @param array  $part Exact immutable part receipt.
+	 * @return array|null Stable nonlinked identity or an unproved part.
+	 */
+	private static function vwv_retention_identity( string $path, array $part ): ?array {
+		clearstatcache( true, $path );
+		if ( ! is_file( $path ) || ! self::vwv_contained( $path ) ) {
+			return null;
+		}
+		$before = lstat( $path );
+		if ( ! is_array( $before ) || 0100000 !== ( $before['mode'] & 0170000 ) || 1 !== $before['nlink'] || $part['size'] !== $before['size']
+			|| hash_file( 'sha256', $path ) !== $part['sha256'] ) {
+			return null;
+		}
+		clearstatcache( true, $path );
+		$after = is_file( $path ) && ! is_link( $path ) ? lstat( $path ) : false;
+		$keys  = array_flip( array( 'dev', 'ino', 'mode', 'nlink', 'size', 'mtime', 'ctime' ) );
+		return is_array( $after ) && array_intersect_key( $before, $keys ) === array_intersect_key( $after, $keys ) && self::vwv_contained( $path )
+			? array_intersect_key( $after, $keys )
+			: null;
+	}
+
+
+	/**
+	 * Proves that the exact native saved version and its ordinary local bytes still exist.
+	 *
+	 * @since 1.0.0
+	 * @param string $id Exact retained upload ID.
+	 * @param array  $receipt Exact native upload completion reference.
+	 * @return array|null Exact local saved version observation or unavailable.
+	 */
+	private static function vwv_retention_saved( string $id, array $receipt ): ?array {
+		wp_cache_delete( $receipt['file'], 'posts' );
+		wp_cache_delete( $receipt['file'], 'post_meta' );
+		$record = VWV_Store::vwv_record( $receipt['file'] );
+		if ( ! is_array( $record ) || ! self::vwv_completion( $id, $receipt ) ) {
+			return null;
+		}
+		$member = $record['versions'][ $receipt['version'] ]['members'][0] ?? null;
+		if ( ! is_array( $member ) || ! VWV_Vault::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $receipt['version'] . '/' ) ) {
+			return null;
+		}
+		$path     = VWV_Vault::vwv_root() . '/' . $member['path'];
+		$identity = self::vwv_retention_identity( $path, $receipt );
+		return null !== $identity && VWV_Store::vwv_record( $receipt['file'] ) === $record
+			? array(
+				'record'   => $record,
+				'path'     => $path,
+				'identity' => $identity,
+			)
+			: null;
+	}
+
+	/**
+	 * Rechecks unchanged saved object identity without opening it as a delivery.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Exact saved file ID.
+	 * @param array $saved Earlier exact private member observation.
+	 * @return bool Whether its native record and stable local object still agree.
+	 */
+	private static function vwv_retention_saved_current( int $file, array $saved ): bool {
+		wp_cache_delete( $file, 'posts' );
+		wp_cache_delete( $file, 'post_meta' );
+		clearstatcache( true, $saved['path'] );
+		$stat = is_file( $saved['path'] ) && self::vwv_contained( $saved['path'] ) ? lstat( $saved['path'] ) : false;
+		return is_array( $stat ) && array_intersect_key( $stat, $saved['identity'] ) === $saved['identity']
+			&& 'private' === get_post_status( $file ) && VWV_Store::vwv_record( $file ) === $saved['record'];
+	}
+
+	/**
+	 * Removes a preflighted terminal inventory once under a durable exact work claim.
+	 *
+	 * @since 1.0.0
+	 * @param string               $id Exact retained upload ID.
+	 * @param array                $uploads Current uploads namespace.
+	 * @param int                  $job Exact native maintenance job ID.
+	 * @param callable             $guard Exact current maintenance and boundary authority.
+	 * @param WP_Filesystem_Direct $filesystem The actual current supported local filesystem.
+	 * @param array                $result Current observed counts.
+	 * @return array|WP_Error Current uploads or a nonreplayable review failure.
+	 */
+	private static function vwv_retention_collect( string $id, array $uploads, int $job, callable $guard, WP_Filesystem_Direct $filesystem, array &$result ) {
+		$receipt    = $uploads['retired'][ $id ];
+		$saved_file = isset( $receipt['file'] ) ? self::vwv_retention_saved( $id, $receipt ) : null;
+		$expected   = self::vwv_retention_inventory( $id, $receipt['parts'] );
+		if ( null === $expected || ( isset( $receipt['file'] ) && null === $saved_file ) ) {
+			++$result['review'];
+			return $uploads;
+		}
+
+		$next                           = $uploads;
+		$next['retired'][ $id ]['work'] = array(
+			'claim'   => bin2hex( random_bytes( 16 ) ),
+			'job'     => $job,
+			'removed' => 0,
+		);
+		$uploads                        = self::vwv_retention_save( $uploads, $next, $guard );
+		if ( is_wp_error( $uploads ) ) {
+			return $uploads;
+		}
+		foreach ( $receipt['parts'] as $index => $part ) {
+			$path    = self::vwv_part_path( $id, $index, $part['claim'] );
+			$state   = VWV_Admission::vwv_read();
+			$current = is_wp_error( $state ) ? $state : self::vwv_state( $state );
+			if ( is_wp_error( $current ) || ( $current['retired'][ $id ] ?? null ) !== $uploads['retired'][ $id ]
+				|| self::vwv_retention_identity( $path, $part ) !== $expected[ basename( $path ) ]
+				|| ( null !== $saved_file && ! self::vwv_retention_saved_current( $receipt['file'], $saved_file ) ) || ! $guard() ) {
+				return self::vwv_error( 'retention_review' );
+			}
+
+			try {
+				$deleted = $filesystem->delete( $path, false, 'f' );
+			} catch ( Throwable $error ) {
+				return self::vwv_error( 'retention_review' );
+			}
+			clearstatcache( true, $path );
+			if ( ! $deleted || file_exists( $path ) || is_link( $path ) ) {
+				return self::vwv_error( 'retention_review' );
+			}
+			$next = $uploads;
+			++$next['retired'][ $id ]['work']['removed'];
+			$uploads = self::vwv_retention_save( $uploads, $next, $guard );
+			if ( is_wp_error( $uploads ) ) {
+				return $uploads;
+			}
+			++$result['files'];
+			$result['bytes'] += $part['size'];
+		}
+		$next = $uploads;
+		unset( $next['retired'][ $id ] );
+		return self::vwv_retention_save( $uploads, $next, $guard );
 	}
 
 	/**
@@ -952,6 +1651,12 @@ final class VWV_Uploads {
 		$uploads = is_wp_error( $state ) ? $state : self::vwv_state( $state );
 		if ( is_wp_error( $context ) || is_wp_error( $uploads ) || ! self::vwv_hex( $id, 32 ) || ! self::vwv_hex( $secret, 64 ) ) {
 			return self::vwv_error( 'session' );
+		}
+		$expired = $uploads['expired'][ $id ] ?? null;
+		if ( is_array( $expired ) && $expired['owner'] === $context['owner'] && hash_equals( $expired['binding'], $context['binding'] )
+			&& $expired['config'] === $context['config'] && hash_equals( $expired['digest'], self::vwv_digest( $secret ) )
+			&& $expired['retired_at'] > time() - DAY_IN_SECONDS ) {
+			return new WP_Error( 'vwv_upload_expired', __( 'This unfinished upload expired. Submit the file again to start a new upload.', 'vaultweave' ) );
 		}
 		$entry = $uploads['sessions'][ $id ] ?? null;
 		if ( ! is_array( $entry ) || $entry['owner'] !== $context['owner'] || ! hash_equals( $entry['digest'], self::vwv_digest( $secret ) ) || ! hash_equals( $entry['binding'], $context['binding'] ) || $entry['config'] !== $context['config'] || $entry['size'] > $context['maximum'] ) {
@@ -983,17 +1688,20 @@ final class VWV_Uploads {
 	 */
 	private static function vwv_state( array $state ) {
 		$uploads = $state['uploads'] ?? array( 'sessions' => array() );
-		if ( ! is_array( $uploads ) || ! self::vwv_bot_tree( $uploads ) || array_keys( $uploads ) !== array( 'sessions' ) || ! is_array( $uploads['sessions'] ) || count( $uploads['sessions'] ) > 100 || strlen( wp_json_encode( $uploads ) ) > 1048576 ) {
+		if ( ! is_array( $uploads ) || ! self::vwv_bot_tree( $uploads ) || array_diff( array_keys( $uploads ), array( 'sessions', 'retired', 'expired' ) ) || ! is_array( $uploads['sessions'] ?? null ) || count( $uploads['sessions'] ) > 100 || strlen( wp_json_encode( $uploads ) ) > 1048576 ) {
 			return self::vwv_error( 'state' );
 		}
 		foreach ( $uploads['sessions'] as $id => $entry ) {
-			if ( is_array( $entry ) && array_diff( array_keys( $entry ), array( 'owner', 'binding', 'config', 'digest', 'name', 'size', 'mime', 'title', 'description', 'chunk', 'count', 'created', 'status', 'parts', 'operation', 'sha256', 'file', 'version', 'bot' ) ) ) {
+			if ( is_array( $entry ) && array_diff( array_keys( $entry ), array( 'owner', 'binding', 'config', 'digest', 'name', 'size', 'mime', 'title', 'description', 'chunk', 'count', 'created', 'touched', 'status', 'parts', 'operation', 'sha256', 'file', 'version', 'bot' ) ) ) {
 				return self::vwv_error( 'state' );
 			}
 			if ( ! self::vwv_hex( $id, 32 ) || ! is_array( $entry ) || ! is_int( $entry['owner'] ?? null ) || $entry['owner'] < 1 || ! self::vwv_hex( $entry['binding'] ?? null, 64 ) || ! self::vwv_hex( $entry['config'] ?? null, 64 ) || ! self::vwv_hex( $entry['digest'] ?? null, 64 ) || ! is_string( $entry['name'] ?? null ) || sanitize_file_name( $entry['name'] ) !== $entry['name'] || ! is_string( $entry['title'] ?? null ) || ! is_string( $entry['description'] ?? null ) || ! is_string( $entry['mime'] ?? null ) || ! is_int( $entry['size'] ?? null ) || $entry['size'] < 1 || $entry['size'] > 67108864 || ! is_int( $entry['chunk'] ?? null ) || $entry['chunk'] < 1 || $entry['chunk'] > 67108864 || ! is_int( $entry['count'] ?? null ) || $entry['count'] < 1 || $entry['count'] > 32 || (int) ceil( $entry['size'] / $entry['chunk'] ) !== $entry['count'] || ! in_array( $entry['status'] ?? null, array( 'receiving', 'assembling', 'publishing', 'complete' ), true ) || ! is_array( $entry['parts'] ?? null ) || count( $entry['parts'] ) > $entry['count'] || ! is_string( $entry['operation'] ?? null ) || ! is_string( $entry['sha256'] ?? null ) || ! is_int( $entry['file'] ?? null ) || ! is_string( $entry['version'] ?? null ) ) {
 				return self::vwv_error( 'state' );
 			}
 			if ( ( 'complete' === $entry['status'] && ( $entry['file'] < 1 || ! self::vwv_hex( $entry['version'], 24 ) ) ) || ( 'complete' !== $entry['status'] && ( 0 !== $entry['file'] || '' !== $entry['version'] ) ) || '' === $entry['name'] || strlen( $entry['name'] ) > 160 || wp_basename( $entry['name'] ) !== $entry['name'] || str_contains( $entry['name'], '\\' ) || strlen( $entry['title'] ) > 160 || strlen( $entry['description'] ) > 16000 || ! preg_match( '#^[a-z0-9.+-]+/[a-z0-9.+-]+$#iD', $entry['mime'] ) || ! is_int( $entry['created'] ?? null ) || ! in_array( $entry['chunk'], array( 2097152, $entry['size'] ), true ) ) {
+				return self::vwv_error( 'state' );
+			}
+			if ( array_key_exists( 'touched', $entry ) && ( ! is_int( $entry['touched'] ) || $entry['touched'] < max( 0, $entry['created'] ) ) ) {
 				return self::vwv_error( 'state' );
 			}
 			if ( ( 'receiving' === $entry['status'] && '' !== $entry['operation'] ) || ( 'receiving' !== $entry['status'] && ! self::vwv_hex( $entry['operation'], 64 ) ) || ( in_array( $entry['status'], array( 'publishing', 'complete' ), true ) && ! self::vwv_hex( $entry['sha256'], 64 ) ) ) {
@@ -1011,7 +1719,146 @@ final class VWV_Uploads {
 				}
 			}
 		}
+		if ( ( array_key_exists( 'expired', $uploads ) && ! self::vwv_expired_state( $uploads ) )
+			|| ( array_key_exists( 'retired', $uploads ) && ! self::vwv_retired_state( $uploads ) ) ) {
+			return self::vwv_error( 'state' );
+		}
 		return $uploads;
+	}
+
+	/**
+	 * Preserves the exact closed part inventory when an owner releases a complete session.
+	 *
+	 * @since 1.0.0
+	 * @param array $entry Validated, owner-bound completed session.
+	 * @param int   $now Current trusted server time.
+	 * @return array|WP_Error Bounded native completion reference and part receipts, or an unproved inventory error.
+	 */
+	private static function vwv_retire_complete( array $entry, int $now ) {
+		if ( count( $entry['parts'] ) !== $entry['count'] ) {
+			return self::vwv_error( 'forget_inventory' );
+		}
+		if ( in_array( 'writing', array_column( $entry['parts'], 'status' ), true ) ) {
+			return self::vwv_error( 'forget_inventory' );
+		}
+		return array(
+			'owner'      => $entry['owner'],
+			'operation'  => $entry['operation'],
+			'name'       => $entry['name'],
+			'mime'       => $entry['mime'],
+			'size'       => $entry['size'],
+			'sha256'     => $entry['sha256'],
+			'file'       => $entry['file'],
+			'version'    => $entry['version'],
+			'parts'      => self::vwv_retirement_parts( $entry['parts'] ),
+			'retired_at' => max( $now, $entry['touched'] ?? $entry['created'] ),
+		);
+	}
+
+	/**
+	 * Projects immutable part ownership without a browser secret or pathname.
+	 *
+	 * @since 1.0.0
+	 * @param array $original Native completed parts.
+	 * @return array Ordered exact part receipts.
+	 */
+	private static function vwv_retirement_parts( array $original ): array {
+		$parts = array();
+		foreach ( $original as $index => $part ) {
+			$parts[ $index ] = array(
+				'claim'  => $part['claim'],
+				'size'   => $part['size'],
+				'sha256' => $part['sha256'],
+			);
+		}
+		ksort( $parts, SORT_NUMERIC );
+		return $parts;
+	}
+
+	/**
+	 * Validates optional one-time retirement work and immutable ownership receipts.
+	 *
+	 * @since 1.0.0
+	 * @param array $uploads Current validated live upload namespace.
+	 * @return bool Whether each retained row has the exact bounded ownership shape.
+	 */
+	private static function vwv_retired_state( array $uploads ): bool {
+		$retired = $uploads['retired'];
+		if ( ! is_array( $retired ) || count( $retired ) > 100 ) {
+			return false;
+		}
+		foreach ( $retired as $id => $row ) {
+			if ( ! self::vwv_hex( $id, 32 ) || isset( $uploads['sessions'][ $id ] ) || ! is_array( $row )
+				|| ! is_int( $row['retired_at'] ?? null ) || $row['retired_at'] < 1 || ! is_array( $row['parts'] ?? null )
+				|| ! $row['parts'] || count( $row['parts'] ) > 32 ) {
+				return false;
+			}
+			$shape = array_keys( array_diff_key( $row, array( 'work' => true ) ) );
+			if ( array_key_exists( 'work', $row ) && ( ! is_array( $row['work'] ) || array_keys( $row['work'] ) !== array( 'claim', 'job', 'removed' )
+				|| ! self::vwv_hex( $row['work']['claim'], 32 ) || ! is_int( $row['work']['job'] ) || $row['work']['job'] < 1
+				|| ! is_int( $row['work']['removed'] ) || $row['work']['removed'] < 0 || $row['work']['removed'] > count( $row['parts'] ) ) ) {
+				return false;
+			}
+
+			$size = 0;
+			$last = -1;
+			foreach ( $row['parts'] as $index => $part ) {
+				if ( ! is_int( $index ) || $index <= $last || $index > 31 || ! is_array( $part ) || array_keys( $part ) !== array( 'claim', 'size', 'sha256' )
+					|| ! self::vwv_hex( $part['claim'], 32 ) || ! is_int( $part['size'] ) || $part['size'] < 1 || $part['size'] > 67108864 - $size
+					|| ! self::vwv_hex( $part['sha256'], 64 ) ) {
+					return false;
+				}
+				$last  = $index;
+				$size += $part['size'];
+			}
+			if ( array( 'reason', 'parts', 'retired_at' ) === $shape && 'expired' === $row['reason'] ) {
+				continue;
+			}
+			if ( array( 'owner', 'operation', 'name', 'mime', 'size', 'sha256', 'file', 'version', 'parts', 'retired_at' ) !== $shape
+				|| ! self::vwv_retired_complete_valid( $row ) || ! array_is_list( $row['parts'] ) || $size !== $row['size']
+				|| isset( $uploads['expired'][ $id ] ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Validates a retained immutable native completion reference.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Exact retained field shape.
+	 * @return bool Whether the reference can identify a native file version.
+	 */
+	private static function vwv_retired_complete_valid( array $row ): bool {
+		return is_int( $row['owner'] ) && $row['owner'] > 0 && self::vwv_hex( $row['operation'], 64 )
+			&& is_string( $row['name'] ) && '' !== $row['name'] && strlen( $row['name'] ) <= 160 && mb_check_encoding( $row['name'], 'UTF-8' )
+			&& sanitize_file_name( $row['name'] ) === $row['name'] && wp_basename( $row['name'] ) === $row['name'] && ! str_contains( $row['name'], '\\' )
+			&& is_string( $row['mime'] ) && preg_match( '#^[a-z0-9.+-]+/[a-z0-9.+-]+$#iD', $row['mime'] )
+			&& is_int( $row['size'] ) && self::vwv_hex( $row['sha256'], 64 ) && is_int( $row['file'] ) && $row['file'] > 0 && self::vwv_hex( $row['version'], 24 );
+	}
+
+	/**
+	 * Validates bounded authenticated expiry notices for receiving uploads only.
+	 *
+	 * @since 1.0.0
+	 * @param array $uploads Current validated live upload namespace.
+	 * @return bool Whether the expired references are exact and safe.
+	 */
+	private static function vwv_expired_state( array $uploads ): bool {
+		$expired = $uploads['expired'];
+		if ( ! is_array( $expired ) || count( $expired ) > 100 ) {
+			return false;
+		}
+		foreach ( $expired as $id => $row ) {
+			if ( ! self::vwv_hex( $id, 32 ) || isset( $uploads['sessions'][ $id ] ) || ! is_array( $row )
+				|| array_keys( $row ) !== array( 'owner', 'binding', 'config', 'digest', 'retired_at' )
+				|| ! is_int( $row['owner'] ) || $row['owner'] < 1 || ! self::vwv_hex( $row['binding'], 64 ) || ! self::vwv_hex( $row['config'], 64 )
+				|| ! self::vwv_hex( $row['digest'], 64 ) || ! is_int( $row['retired_at'] ) || $row['retired_at'] < 1 ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -1038,7 +1885,7 @@ final class VWV_Uploads {
 	 * @param string $id Session identifier.
 	 * @param array  $before Exact validated previous session.
 	 * @param array  $after Next session.
-	 * @return array|WP_Error Next shared state.
+	 * @return array|WP_Error Exact committed session or transition error.
 	 */
 	private static function vwv_replace( $id, array $before, array $after ) {
 		$context = self::vwv_context();
@@ -1054,8 +1901,9 @@ final class VWV_Uploads {
 			}
 			return self::vwv_bot_error( 'changed' );
 		}
+		$after['touched'] = max( time(), $before['touched'] ?? $before['created'] );
 		try {
-			return VWV_Admission::vwv_change(
+			$result = VWV_Admission::vwv_change(
 				static function ( $candidate ) use ( $id, $before, $after, $state, $uploads, $observation ) {
 					if ( array_key_exists( 'uploads', $candidate ) !== array_key_exists( 'uploads', $state ) || ( $candidate['uploads'] ?? null ) !== ( $state['uploads'] ?? null ) ) {
 						return self::vwv_bot_error( 'changed' );
@@ -1069,6 +1917,7 @@ final class VWV_Uploads {
 					return self::vwv_upload_next( $candidate, $next );
 				}
 			);
+			return is_wp_error( $result ) ? $result : $after;
 		} finally {
 			self::vwv_bot_forget( $observation['scope'] );
 		}
@@ -1708,7 +2557,10 @@ final class VWV_Uploads {
 	 * @return array|WP_Error Current safe progress or denied fresh verification.
 	 */
 	public static function vwv_reverify( string $id, string $secret, string $gate_handle ): array|WP_Error {
-		$entry   = self::vwv_session( $id, $secret, true );
+		$entry = self::vwv_session( $id, $secret, true );
+		if ( $entry instanceof WP_Error && 'vwv_upload_expired' === $entry->get_error_code() ) {
+			return $entry;
+		}
 		$state   = VWV_Admission::vwv_read();
 		$context = self::vwv_context();
 		if ( $entry instanceof WP_Error || $state instanceof WP_Error || $context instanceof WP_Error ) {
@@ -1726,9 +2578,10 @@ final class VWV_Uploads {
 			}
 			return self::vwv_bot_error( 'changed' );
 		}
+		$now = time();
 		try {
 			$result = VWV_Admission::vwv_change(
-				static function ( $candidate ) use ( $id, $entry, $scope, $gate_handle, $state, $uploads, $receipt ) {
+				static function ( $candidate ) use ( $id, $entry, $scope, $gate_handle, $state, $uploads, $receipt, $now ) {
 					if ( array_key_exists( 'uploads', $candidate ) !== array_key_exists( 'uploads', $state ) || ( $candidate['uploads'] ?? null ) !== ( $state['uploads'] ?? null ) ) {
 						return self::vwv_bot_error( 'changed' );
 					}
@@ -1736,8 +2589,9 @@ final class VWV_Uploads {
 					if ( $consumed instanceof WP_Error ) {
 						return $consumed;
 					}
-					$next                           = $uploads;
-					$next['sessions'][ $id ]['bot'] = self::vwv_upload_bind( $id, $entry, $consumed['evidence'], $receipt['whole'], $receipt['content'] );
+					$next                               = $uploads;
+					$next['sessions'][ $id ]['bot']     = self::vwv_upload_bind( $id, $entry, $consumed['evidence'], $receipt['whole'], $receipt['content'] );
+					$next['sessions'][ $id ]['touched'] = max( $now, $entry['touched'] ?? $entry['created'] );
 					return self::vwv_upload_next( $consumed['state'], $next );
 				}
 			);

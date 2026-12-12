@@ -415,6 +415,33 @@ final class VWV_Entitlements {
 	}
 
 	/**
+	 * Lists configured providers whose native plugin is missing or inactive.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current admission state.
+	 * @return array<string,string>|WP_Error Provider keys and display names, or invalid state.
+	 */
+	public static function vwv_missing_setups( array $state ) {
+		$settings = self::vwv_namespace( $state );
+		if ( is_wp_error( $settings ) ) {
+			return $settings;
+		}
+		$configured = array_filter( $settings['enabled'] );
+		foreach ( $settings['files'] as $assignments ) {
+			if ( is_array( $assignments ) ) {
+				$configured += $assignments;
+			}
+		}
+		$missing = array();
+		foreach ( self::vwv_adapters() as $adapter => $definition ) {
+			if ( isset( $configured[ $adapter ] ) && ! self::vwv_loaded( $adapter ) ) {
+				$missing[ $adapter ] = $definition['label'];
+			}
+		}
+		return $missing;
+	}
+
+	/**
 	 * Reads only the selected file's typed assignments for policy composition.
 	 *
 	 * Every returned row must be AND-composed with all existing policy layers.
@@ -879,9 +906,35 @@ final class VWV_Entitlements {
 		if ( ! is_array( $data ) || ! isset( $data['arm_start_plan'], $data['arm_expire_plan'] ) ) {
 			return false;
 		}
-		$start = self::vwv_timestamp( $data['arm_start_plan'] );
-		$end   = self::vwv_timestamp( $data['arm_expire_plan'] );
-		return self::vwv_observation_result( null !== $start && null !== $end && $start <= time() && ( 0 === $end || $end > time() ), $end );
+		$timezone = wp_timezone();
+		$start    = self::vwv_armember_timestamp( $data['arm_start_plan'], $timezone );
+		$end      = self::vwv_armember_timestamp( $data['arm_expire_plan'], $timezone );
+		$now      = time();
+		return self::vwv_observation_result( null !== $start && null !== $end && $start <= $now && ( 0 === $end || $end > $now ), $end );
+	}
+
+	/**
+	 * Converts an ARMember local wall-clock value to an absolute timestamp.
+	 *
+	 * ARMember parses the site's local date in PHP's UTC timezone. Reverse
+	 * that representation using the site timezone, as WordPress does when
+	 * displaying these dates. An empty or zero value retains its meaning.
+	 *
+	 * @since 1.0.0
+	 * @param mixed        $value Native plan start or expiry.
+	 * @param DateTimeZone $timezone The WordPress site timezone.
+	 * @return int|null Unix timestamp, zero for an empty value, or null if invalid.
+	 */
+	private static function vwv_armember_timestamp( $value, DateTimeZone $timezone ): ?int {
+		$timestamp = self::vwv_timestamp( $value );
+		if ( null === $timestamp || 0 === $timestamp ) {
+			return $timestamp;
+		}
+
+		$local = gmdate( 'Y-m-d H:i:s', $timestamp );
+		$date  = DateTimeImmutable::createFromFormat( '!Y-m-d H:i:s', $local, $timezone );
+		$unix  = false !== $date ? $date->getTimestamp() : 0;
+		return $unix > 0 ? $unix : null;
 	}
 
 	/**
@@ -972,7 +1025,8 @@ final class VWV_Entitlements {
 		if ( ! is_callable( array( 'c_ws_plugin__s2member_utils_users', 'get_user_field' ) ) ) {
 			return self::vwv_unavailable();
 		}
-		$end   = self::vwv_timestamp( c_ws_plugin__s2member_utils_users::get_user_field( 's2member_auto_eot_time', $user ) );
+		$eot   = c_ws_plugin__s2member_utils_users::get_user_field( 's2member_auto_eot_time', $user );
+		$end   = false === $eot ? 0 : self::vwv_timestamp( $eot );
 		$level = self::vwv_timestamp( c_ws_plugin__s2member_utils_users::get_user_field( 's2member_access_level', $user ) );
 		return self::vwv_observation_result( null !== $end && null !== $level && ( 0 === $end || $end > time() ) && $level >= $id, $end );
 	}

@@ -152,15 +152,16 @@ final class VWV_Forms_Runtime {
 			$source = $upload['locator'];
 			$root   = wpcf7_upload_tmp_dir();
 		} elseif ( 'acf' === $receipt['adapter'] && 'attachment' === ( $upload['source'] ?? null ) ) {
-			// Repeater provenance must be supplied by installed PRO acceptance first.
-			if ( count( $upload['rows'] ) || str_contains( $upload['field'], '.' ) ) {
-				return self::vwv_error( 'repeater_tool' );
-			}
 			$post       = get_post( $receipt['form'] );
 			$attachment = $upload['attachment'];
 			$media      = get_post( $attachment );
-			$field      = get_field_object( $upload['field'], $receipt['form'], false, true );
-			if ( ! $post || ! current_user_can( 'edit_post', $post->ID ) || ! $media || 'attachment' !== $media->post_type || ( get_current_user_id() !== (int) $media->post_author && ! current_user_can( 'manage_vwv' ) ) || ! is_array( $field ) || ( $field['key'] ?? null ) !== $upload['field'] || ! in_array( $field['type'] ?? null, array( 'file', 'image' ), true ) || (int) ( $field['value'] ?? 0 ) !== $attachment ) {
+			$nested     = count( $upload['rows'] ) || str_contains( $upload['field'], '.' );
+			$field      = $nested ? VWV_Forms::vwv_acf_field( $upload['field'], $receipt['form'], $upload['rows'] ) : get_field_object( $upload['field'], $receipt['form'], false, true );
+			$keys       = explode( '.', $upload['field'] );
+			if ( is_wp_error( $field ) && 'vwv_forms_repeater_tool' === $field->get_error_code() ) {
+				return self::vwv_error( 'repeater_tool' );
+			}
+			if ( ! $post || ! current_user_can( 'edit_post', $post->ID ) || ! $media || 'attachment' !== $media->post_type || ( get_current_user_id() !== (int) $media->post_author && ! current_user_can( 'manage_vwv' ) ) || ! is_array( $field ) || ( $field['key'] ?? null ) !== $keys[ count( $keys ) - 1 ] || ( $nested && ! in_array( $field['value'] ?? null, array( $attachment, (string) $attachment ), true ) ) || ! in_array( $field['type'] ?? null, array( 'file', 'image' ), true ) || (int) ( $field['value'] ?? 0 ) !== $attachment ) {
 				return self::vwv_error( 'native_source' );
 			}
 			$source = get_attached_file( $attachment, true );

@@ -45,10 +45,12 @@ final class VWV_API {
 	 * Reads strictly typed server configuration.
 	 *
 	 * @since 1.0.0
+	 * @param array|null $state Exact Admission candidate, when available.
 	 * @return array|WP_Error Configuration.
 	 */
-	public static function vwv_configuration() {
-		$config = apply_filters( 'vwv_api_configuration', self::vwv_defaults() );
+	public static function vwv_configuration( ?array $state = null ) {
+		$defaults = self::vwv_defaults();
+		$config   = null === $state ? apply_filters( 'vwv_api_configuration', $defaults ) : apply_filters( 'vwv_api_configuration', $defaults, $state );
 		if ( ! is_array( $config ) || count( $config ) !== count( self::vwv_defaults() ) || array_diff( array_keys( $config ), array_keys( self::vwv_defaults() ) ) ) {
 			return self::vwv_error( 'configuration' );
 		}
@@ -184,7 +186,7 @@ final class VWV_API {
 			}
 		}
 		foreach ( $owned['audit'] as $id => $row ) {
-			if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $id ) || ! is_array( $row ) || count( $row ) !== 5 || array_diff( array_keys( $row ), array( 'user', 'operation', 'file', 'time', 'outcome' ) ) || ! is_int( $row['user'] ?? null ) || $row['user'] < 1 || ! is_int( $row['file'] ?? null ) || $row['file'] < 1 || ! is_int( $row['time'] ?? null ) || $row['time'] < 1 || ! is_string( $row['operation'] ?? null ) || ! isset( self::vwv_operations()[ $row['operation'] ] ) || ! in_array( $row['outcome'] ?? null, array( 'pending', 'completed', 'failed_or_uncertain', 'authorization_changed' ), true ) ) {
+			if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $id ) || ! is_array( $row ) || count( $row ) !== 5 || array_diff( array_keys( $row ), array( 'user', 'operation', 'file', 'scope', 'time', 'outcome' ) ) || ! is_int( $row['user'] ?? null ) || $row['user'] < 1 || ! is_int( $row['time'] ?? null ) || $row['time'] < 1 || ! is_string( $row['operation'] ?? null ) || ! isset( self::vwv_operations()[ $row['operation'] ] ) || ! self::vwv_audit_subject( $row ) || ! in_array( $row['outcome'] ?? null, array( 'pending', 'completed', 'failed_or_uncertain', 'authorization_changed' ), true ) ) {
 				return self::vwv_error( 'state' );
 			}
 		}
@@ -393,16 +395,17 @@ final class VWV_API {
 	 * Rechecks a sealed principal, exact current identity and current key state.
 	 *
 	 * @since 1.0.0
-	 * @param array  $principal Request-local sealed principal.
-	 * @param string $operation Fixed operation.
-	 * @param int    $file Exact file or zero before input parsing.
+	 * @param array      $principal Request-local sealed principal.
+	 * @param string     $operation Fixed operation.
+	 * @param int        $file Exact file or zero before input parsing.
+	 * @param array|null $state Exact Admission candidate, when available.
 	 * @return true|WP_Error Result.
 	 */
-	public static function vwv_verify_principal( array $principal, $operation, $file = 0 ) {
+	public static function vwv_verify_principal( array $principal, $operation, $file = 0, ?array $state = null ) {
 		if ( ! is_string( $operation ) || ! is_int( $file ) || $file < 0 ) {
 			return self::vwv_error( 'input' );
 		}
-		$config = self::vwv_configuration();
+		$config = self::vwv_configuration( $state );
 		$seal   = $principal['seal'] ?? '';
 		unset( $principal['seal'] );
 		$kind = self::vwv_operations()[ $operation ] ?? '';
@@ -410,7 +413,7 @@ final class VWV_API {
 			return self::vwv_error();
 		}
 		if ( '' !== $principal['key'] ) {
-			$state = VWV_Admission::vwv_read();
+			$state = $state ?? VWV_Admission::vwv_read();
 			$owned = is_wp_error( $state ) ? $state : self::vwv_state( $state );
 			return is_wp_error( $owned ) ? $owned : self::vwv_key_check( $owned, $principal, $operation, $file );
 		}
@@ -484,74 +487,310 @@ final class VWV_API {
 	}
 
 	/**
+	 * Checks either an original file audit or a native CLI import subject.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Audit row with only recognized fields.
+	 * @return bool Whether the row has one recognized subject.
+	 */
+	private static function vwv_audit_subject( array $row ): bool {
+		if ( array_key_exists( 'file', $row ) ) {
+			return ! array_key_exists( 'scope', $row ) && is_int( $row['file'] ) && 0 < $row['file'];
+		}
+		return 'import' === $row['operation'] && is_array( $row['scope'] ?? null ) && self::vwv_cli_import_scope( $row['scope'] );
+	}
+
+	/**
+	 * Checks the exact typed subject of a CLI import attempt.
+	 *
+	 * @since 1.0.0
+	 * @param array $scope Root and operation, with batch for status.
+	 * @return bool Whether the subject is well formed.
+	 */
+	private static function vwv_cli_import_scope( array $scope ): bool {
+		if ( ! is_string( $scope['root'] ?? null ) || ! preg_match( '/^[a-z][a-z0-9_-]{0,63}$/D', $scope['root'] ) || 'media' === $scope['root'] || str_starts_with( $scope['root'], 'remote-' ) ) {
+			return false;
+		}
+		return in_array( $scope['mode'] ?? null, array( 'status', 'apply' ), true ) && 3 === count( $scope ) && is_string( $scope['batch'] ?? null ) && 1 === preg_match( '/^[a-f0-9]{64}$/D', $scope['batch'] );
+	}
+
+	/**
 	 * Charges a bounded attempt atomically; external effects never run in CAS.
 	 *
 	 * @since 1.0.0
-	 * @param array  $principal Verified principal.
-	 * @param string $operation Operation.
-	 * @param int    $file Primary file.
-	 * @param string $request Unique retry identifier.
+	 * @param array     $principal Verified principal.
+	 * @param string    $operation Operation.
+	 * @param int|array $subject Exact file or native CLI import scope.
+	 * @param string    $request Unique retry identifier.
 	 * @return true|WP_Error Result.
 	 */
-	private static function vwv_charge( array $principal, $operation, $file, $request ) {
+	private static function vwv_charge( array $principal, $operation, $subject, $request ) {
 		$config = self::vwv_configuration();
-		$kind   = self::vwv_operations()[ $operation ];
 		if ( is_wp_error( $config ) ) {
 			return $config;
 		}
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $principal, $operation, $file, $request, $config, $kind ) {
-				$owned = self::vwv_state( $state );
-				$now   = time();
-				if ( is_wp_error( $owned ) || get_current_user_id() !== $principal['user'] || hash( 'sha256', wp_json_encode( self::vwv_configuration() ) ) !== $principal['configuration'] ) {
-					return self::vwv_error( 'state' );
-				}
-				$check = '' === $principal['key'] ? true : self::vwv_key_check( $owned, $principal, $operation, $file );
-				if ( is_wp_error( $check ) || isset( $owned['audit'][ $request ] ) ) {
-					return self::vwv_error( 'duplicate_or_revoked' );
-				}
-				if ( ! isset( $owned['usage'][ $principal['user'] ] ) && count( $owned['usage'] ) >= 1000 ) {
-					return self::vwv_error( 'quota_state_full' );
-				}
-				$usage = $owned['usage'][ $principal['user'] ] ?? array(
-					'started' => $now,
-					'read'    => 0,
-					'write'   => 0,
-					'email'   => 0,
-				);
-				foreach ( array( 'started', 'read', 'write', 'email' ) as $field ) {
-					if ( ! is_int( $usage[ $field ] ?? null ) || $usage[ $field ] < 0 ) {
-						return self::vwv_error( 'state' );
-					}
-				}
-				if ( $now >= $usage['started'] + $config['period'] ) {
-					$usage = array(
-						'started' => $now,
-						'read'    => 0,
-						'write'   => 0,
-						'email'   => 0,
-					);
-				}
-				if ( $usage[ $kind ] >= $config[ $kind . '_limit' ] ) {
-					return self::vwv_error( 'quota' );
-				}
-				if ( count( $owned['audit'] ) >= 1000 ) {
-					return self::vwv_error( 'audit_full' );
-				}
-				++$usage[ $kind ];
-				$owned['usage'][ $principal['user'] ] = $usage;
-				$owned['audit'][ $request ]           = array(
-					'user'      => $principal['user'],
-					'operation' => $operation,
-					'file'      => $file,
-					'time'      => $now,
-					'outcome'   => 'pending',
-				);
-				$state['operators']                   = $owned;
-				return $state;
-			}
+			static fn( $state ) => self::vwv_charge_state( $state, $principal, $operation, $subject, $request, $config )
 		);
 		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Projects one existing operator attempt onto the Admission candidate.
+	 *
+	 * @since 1.0.0
+	 * @param array      $state Admission candidate.
+	 * @param array      $principal Verified operator.
+	 * @param string     $operation Known operation.
+	 * @param int|array  $subject Exact file or native CLI import scope.
+	 * @param string     $request Exact request identifier.
+	 * @param array      $config Existing applicable operator settings.
+	 * @param array|null $configuration_state Exact state for native REST admission.
+	 * @return array|WP_Error Projected candidate or business denial.
+	 */
+	private static function vwv_charge_state( array $state, array $principal, $operation, $subject, $request, array $config, ?array $configuration_state = null ) {
+		$kind  = self::vwv_operations()[ $operation ];
+		$owned = self::vwv_state( $state );
+		$now   = time();
+		if ( is_wp_error( $owned ) || get_current_user_id() !== $principal['user'] || hash( 'sha256', wp_json_encode( self::vwv_configuration( $configuration_state ) ) ) !== $principal['configuration'] ) {
+			return self::vwv_error( 'state' );
+		}
+		if ( is_array( $subject ) && ( 'import' !== $operation || 'cli' !== $principal['channel'] || '' !== $principal['key'] || ! current_user_can( 'manage_vwv' ) || ! self::vwv_cli_import_scope( $subject ) ) ) {
+			return self::vwv_error();
+		}
+		$check = '' === $principal['key'] ? true : self::vwv_key_check( $owned, $principal, $operation, $subject );
+		if ( is_wp_error( $check ) || isset( $owned['audit'][ $request ] ) ) {
+			return self::vwv_error( 'duplicate_or_revoked' );
+		}
+		if ( ! isset( $owned['usage'][ $principal['user'] ] ) && count( $owned['usage'] ) >= 1000 ) {
+			return self::vwv_error( 'quota_state_full' );
+		}
+		$usage = $owned['usage'][ $principal['user'] ] ?? array(
+			'started' => $now,
+			'read'    => 0,
+			'write'   => 0,
+			'email'   => 0,
+		);
+		foreach ( array( 'started', 'read', 'write', 'email' ) as $field ) {
+			if ( ! is_int( $usage[ $field ] ?? null ) || $usage[ $field ] < 0 ) {
+				return self::vwv_error( 'state' );
+			}
+		}
+		if ( $now >= $usage['started'] + $config['period'] ) {
+			$usage = array(
+				'started' => $now,
+				'read'    => 0,
+				'write'   => 0,
+				'email'   => 0,
+			);
+		}
+		if ( $usage[ $kind ] >= $config[ $kind . '_limit' ] ) {
+			return self::vwv_error( 'quota' );
+		}
+		if ( count( $owned['audit'] ) >= 1000 ) {
+			return self::vwv_error( 'audit_full' );
+		}
+		++$usage[ $kind ];
+		$subject_key                          = is_array( $subject ) ? 'scope' : 'file';
+		$owned['usage'][ $principal['user'] ] = $usage;
+		$owned['audit'][ $request ]           = array(
+			'user'       => $principal['user'],
+			'operation'  => $operation,
+			$subject_key => $subject,
+			'time'       => $now,
+			'outcome'    => 'pending',
+		);
+		$state['operators']                   = $owned;
+		return $state;
+	}
+
+	/**
+	 * Prepares a full single-file download from an authenticated REST operation.
+	 *
+	 * @since 1.0.0
+	 * @param array $principal Native scoped key principal.
+	 * @param array $input Validated JSON object shape.
+	 * @return array|WP_Error Internal plan input or safe failure.
+	 */
+	public static function vwv_download_request( array $principal, array $input ) {
+		$files = self::vwv_ids( $input['files'] ?? null );
+		$valid = self::vwv_input( 'download', $input );
+		if ( is_wp_error( $files ) || 1 !== count( $input['files'] ) || is_wp_error( $valid ) || 'GET' !== ( $input['method'] ?? 'GET' ) || array_key_exists( 'range', $input ) ) {
+			return self::vwv_error( 'input' );
+		}
+		$file    = $files[0];
+		$request = $input['request_id'] ?? '';
+		$check   = self::vwv_download_principal( $principal, $file );
+		if ( is_wp_error( $check ) || ! is_string( $request ) || ( '' !== $request && ! preg_match( '/^[a-f0-9]{64}$/D', $request ) ) ) {
+			return is_wp_error( $check ) ? $check : self::vwv_error( 'input' );
+		}
+		try {
+			return array(
+				'file'      => $file,
+				'principal' => $principal,
+				'request'   => '' === $request ? bin2hex( random_bytes( 32 ) ) : $request,
+			);
+		} catch ( Exception $exception ) {
+			return self::vwv_error( 'random' );
+		}
+	}
+
+	/**
+	 * Rechecks the same REST download key, actor, operation and exact file.
+	 *
+	 * @since 1.0.0
+	 * @param array      $principal Request-owned principal.
+	 * @param int        $file Protected file ID.
+	 * @param array|null $state Exact Admission candidate, when available.
+	 * @return true|WP_Error Current permission.
+	 */
+	public static function vwv_download_principal( array $principal, int $file, ?array $state = null ) {
+		if ( 'rest' !== ( $principal['channel'] ?? null ) || empty( $principal['key'] ) || $file < 1 ) {
+			return self::vwv_error();
+		}
+		return self::vwv_verify_principal( $principal, 'download', $file, $state );
+	}
+
+	/**
+	 * Applies the operator projection within this exact regular-file admission.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Admission candidate.
+	 * @param array $operator Request-bound operator download.
+	 * @param int   $file Exact protected file.
+	 * @return array|WP_Error Updated candidate or safe refusal.
+	 */
+	public static function vwv_download_charge( array $state, array $operator, int $file ) {
+		if ( ( $operator['file'] ?? null ) !== $file || ! is_array( $operator['principal'] ?? null ) || ! is_string( $operator['request'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $operator['request'] ) ) {
+			return self::vwv_error( 'input' );
+		}
+		$check = self::vwv_download_principal( $operator['principal'], $file, $state );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		$config = self::vwv_configuration( $state );
+		return is_wp_error( $config ) ? $config : self::vwv_charge_state( $state, $operator['principal'], 'download', $file, $operator['request'], $config, $state );
+	}
+
+	/**
+	 * Uses the existing operator visibility and file access policy.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Exact protected file.
+	 * @param array $context Current sealed access claims.
+	 * @return true|WP_Error Current permission.
+	 */
+	public static function vwv_download_allowed( int $file, array $context ) {
+		return self::vwv_authorize( $file, get_current_user_id(), 'download', $context );
+	}
+
+	/**
+	 * Finishes only the reserved audit row for this settled transfer.
+	 *
+	 * @since 1.0.0
+	 * @param array $operator Exact admitted operator download.
+	 * @param bool  $complete Whether the complete stream settled.
+	 * @return array|WP_Error Terminal state or audit uncertainty.
+	 */
+	public static function vwv_download_finish( array $operator, bool $complete ) {
+		return self::vwv_finish( $operator['request'], $complete ? 'completed' : 'failed_or_uncertain', $operator );
+	}
+
+	/**
+	 * Binds the exact ordered private ZIP file list to this REST request.
+	 *
+	 * @since 1.0.0
+	 * @param array $principal Current sealed REST principal.
+	 * @param array $input Decoded JSON object.
+	 * @return array|WP_Error Internal list or safe refusal.
+	 */
+	public static function vwv_zip_request( array $principal, array $input ) {
+		$files   = self::vwv_ids( $input['files'] ?? null );
+		$valid   = self::vwv_input( 'zip', $input );
+		$request = $input['request_id'] ?? '';
+		$page    = $input['page'] ?? 1;
+		if ( is_wp_error( $files ) || $files !== $input['files'] || is_wp_error( $valid ) || ! is_int( $page ) || $page < 1 || $page > 10000 || ! is_string( $request ) || ( '' !== $request && ! preg_match( '/^[a-f0-9]{64}$/D', $request ) ) ) {
+			return self::vwv_error( 'input' );
+		}
+		try {
+			$operator = array(
+				'files'     => $files,
+				'principal' => $principal,
+				'request'   => '' === $request ? bin2hex( random_bytes( 32 ) ) : $request,
+			);
+		} catch ( Exception $exception ) {
+			return self::vwv_error( 'random' );
+		}
+		$check = self::vwv_zip_principal( $operator );
+		return is_wp_error( $check ) ? $check : $operator;
+	}
+
+	/**
+	 * Verifies the same REST key and every explicit file in one current state.
+	 *
+	 * @since 1.0.0
+	 * @param array      $operator Exact request-bound list and principal.
+	 * @param array|null $state Optional exact Admission candidate.
+	 * @return true|WP_Error Current authorization.
+	 */
+	public static function vwv_zip_principal( array $operator, ?array $state = null ) {
+		$principal = $operator['principal'] ?? null;
+		$files     = self::vwv_ids( $operator['files'] ?? null );
+		if ( ! is_array( $principal ) || 'rest' !== ( $principal['channel'] ?? null ) || empty( $principal['key'] ) || is_wp_error( $files ) || $files !== $operator['files'] || ! is_string( $operator['request'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $operator['request'] ) ) {
+			return self::vwv_error( 'input' );
+		}
+		$state = $state ?? VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$check = self::vwv_verify_principal( $principal, 'zip', 0, $state );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		$key = $state['operators']['keys'][ $principal['key'] ];
+		return array_diff( $files, $key['files'] ) ? self::vwv_error( 'scope' ) : true;
+	}
+
+	/**
+	 * Applies exactly one operator attempt inside the archive Admission change.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Exact native candidate.
+	 * @param array $operator Exact request-bound list.
+	 * @return array|WP_Error Updated candidate or safe refusal.
+	 */
+	public static function vwv_zip_charge( array $state, array $operator ) {
+		$check = self::vwv_zip_principal( $operator, $state );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		$config = self::vwv_configuration( $state );
+		return is_wp_error( $config ) ? $config : self::vwv_charge_state( $state, $operator['principal'], 'zip', $operator['files'][0], $operator['request'], $config, $state );
+	}
+
+	/**
+	 * Uses the existing operator access and file visibility policy for an entry.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Exact protected file.
+	 * @param array $context Current sealed access claims.
+	 * @return true|WP_Error Current permission.
+	 */
+	public static function vwv_zip_allowed( int $file, array $context ) {
+		return self::vwv_authorize( $file, get_current_user_id(), 'zip', $context );
+	}
+
+	/**
+	 * Settles the exact admitted archive audit once.
+	 *
+	 * @since 1.0.0
+	 * @param array $operator Exact admitted list.
+	 * @param bool  $complete Whether the full transfer settled.
+	 * @return array|WP_Error Terminal state or audit uncertainty.
+	 */
+	public static function vwv_zip_finish( array $operator, bool $complete ) {
+		$operator['file'] = $operator['files'][0];
+		return self::vwv_finish( $operator['request'], $complete ? 'completed' : 'failed_or_uncertain', $operator, 'zip' );
 	}
 
 	/**
@@ -694,6 +933,9 @@ final class VWV_API {
 			);
 		}
 		$bridges = self::vwv_bridges();
+		if ( 'email' === $operation && ! isset( $bridges['email'] ) && '' === $principal['key'] && in_array( $principal['channel'], array( 'tools', 'cli' ), true ) && function_exists( 'wp_mail' ) ) {
+			$bridges['email'] = array( __CLASS__, 'vwv_email' );
+		}
 		if ( in_array( $operation, array( 'download', 'zip', 'import', 'export', 'email' ), true ) && ! isset( $bridges[ $operation ] ) ) {
 			return self::vwv_error( 'bridge_unavailable' );
 		}
@@ -834,18 +1076,85 @@ final class VWV_API {
 	}
 
 	/**
+	 * Sends one native recipient link after the operator attempt is reserved.
+	 *
+	 * @since 1.0.0
+	 * @param array $principal Current sealed local operator.
+	 * @param array $input Validated dispatch input.
+	 * @param array $contexts Existing sealed authorization contexts.
+	 * @return array|WP_Error WordPress mail acceptance or a private failure.
+	 */
+	private static function vwv_email( array $principal, array $input, array $contexts ) {
+		$file        = $input['files'][0];
+		$recipient   = $input['recipient'];
+		$address     = self::vwv_recipient_email( $recipient );
+		$constraints = $input['constraints'] + array(
+			'expires'  => time() + DAY_IN_SECONDS,
+			'starts'   => 0,
+			'max_uses' => 0,
+		);
+		if ( '' === $address ) {
+			return self::vwv_error( 'input' );
+		}
+
+		$issued = VWV_Delivery::vwv_issue( $file, $constraints );
+		if ( is_wp_error( $issued ) || ! is_int( $issued['id'] ?? null ) || $issued['id'] < 1 || ! is_string( $issued['url'] ?? null ) || '' === $issued['url'] ) {
+			return self::vwv_error( 'effect_uncertain' );
+		}
+
+		$subject = __( 'Your VaultWeave private link', 'vaultweave' );
+		$body    = __( 'Sign in with your account to use this private link. Current access rules, expiry and usage limits apply.', 'vaultweave' ) . "\n\n" . $issued['url'];
+		$state   = VWV_Admission::vwv_read();
+		$grant   = is_wp_error( $state ) ? null : ( $state['grants'][ $issued['id'] ] ?? null );
+		if ( ! is_array( $grant ) || 'vwv_link' !== get_post_type( $issued['id'] )
+			|| ( $grant['file'] ?? null ) !== $file || ( $grant['user'] ?? null ) !== $recipient
+			|| 'recipient' !== ( $grant['mode'] ?? null ) || false !== ( $grant['revoked'] ?? null )
+			|| ( $grant['expires'] ?? null ) !== $constraints['expires'] || $grant['expires'] <= time()
+			|| ( $grant['starts'] ?? null ) !== $constraints['starts'] || ( $grant['max_uses'] ?? null ) !== $constraints['max_uses']
+			|| is_wp_error( self::vwv_verify_principal( $principal, 'email', $file ) )
+			|| is_wp_error( self::vwv_authorize( $file, $principal['user'], 'email', $contexts[ $file ] ?? array() ) )
+			|| self::vwv_recipient_email( $recipient ) !== $address
+		) {
+			return self::vwv_error( 'effect_uncertain' );
+		}
+		if ( true !== wp_mail( $address, $subject, $body, array( 'Content-Type: text/plain; charset=UTF-8' ) ) ) {
+			return self::vwv_error( 'effect_uncertain' );
+		}
+		return array( 'accepted' => true );
+	}
+
+	/**
+	 * Resolves a current account's valid address without reusing prior request data.
+	 *
+	 * @since 1.0.0
+	 * @param int $recipient Exact named WordPress account.
+	 * @return string Current valid address or an empty string.
+	 */
+	private static function vwv_recipient_email( int $recipient ): string {
+		wp_cache_delete( $recipient, 'users' );
+		$account = get_userdata( $recipient );
+		return $account && is_email( $account->user_email ) ? $account->user_email : '';
+	}
+
+	/**
 	 * Records a safe terminal audit outcome without refunding uncertain attempts.
 	 *
 	 * @since 1.0.0
 	 * @param string $request Request ID.
 	 * @param string $outcome Fixed outcome.
+	 * @param array  $operator Optional exact admitted REST transfer.
+	 * @param string $operation Exact expected REST operation. Default regular download.
 	 * @return array|WP_Error CAS state.
 	 */
-	private static function vwv_finish( $request, $outcome ) {
+	private static function vwv_finish( $request, $outcome, array $operator = array(), string $operation = 'download' ) {
 		return VWV_Admission::vwv_change(
-			static function ( $state ) use ( $request, $outcome ) {
+			static function ( $state ) use ( $request, $outcome, $operator, $operation ) {
 				$owned = self::vwv_state( $state );
 				if ( is_wp_error( $owned ) || ! isset( $owned['audit'][ $request ] ) ) {
+					return self::vwv_error( 'state' );
+				}
+				$row = $owned['audit'][ $request ];
+				if ( $operator && ( 'pending' !== $row['outcome'] || $operation !== $row['operation'] || $operator['file'] !== $row['file'] || $operator['principal']['user'] !== $row['user'] ) ) {
 					return self::vwv_error( 'state' );
 				}
 				$owned['audit'][ $request ]['outcome'] = $outcome;
@@ -1007,7 +1316,7 @@ final class VWV_API {
 							'type'        => 'assoc',
 							'name'        => 'input',
 							'optional'    => false,
-							'description' => 'A JSON object with explicit files and typed operation fields.',
+							'description' => 'A JSON object with files or an import data object for status/apply of a prepared batch.',
 						),
 					),
 				)
@@ -1104,6 +1413,113 @@ final class VWV_API {
 	}
 
 	/**
+	 * Rechecks the native manager and the current enabled local import root.
+	 *
+	 * @since 1.0.0
+	 * @param array  $principal Native CLI principal.
+	 * @param string $root Configured root selector.
+	 * @return bool Whether this manager can use the selected root.
+	 */
+	private static function vwv_cli_import_allowed( array $principal, string $root ): bool {
+		if ( is_wp_error( self::vwv_verify_principal( $principal, 'import' ) ) || ! current_user_can( 'manage_vwv' ) ) {
+			return false;
+		}
+		$context = VWV_Source_Runtime::vwv_import_context( 'status', $principal['user'], $root );
+		return ! is_wp_error( $context ) && false === ( $context['external'] ?? null );
+	}
+
+	/**
+	 * Inspects or queues a prepared import batch through native WP-CLI.
+	 *
+	 * @since 1.0.0
+	 * @param array $principal Native CLI principal.
+	 * @param array $input Exact CLI request.
+	 * @return array|WP_Error Safe result or generic error.
+	 */
+	private static function vwv_cli_import( array $principal, array $input ): array|WP_Error {
+		$data = $input['data'] ?? null;
+		if ( array_diff( array_keys( $input ), array( 'data', 'request_id' ) ) || ! is_array( $data ) ) {
+			return self::vwv_error( 'input' );
+		}
+		$scope = $data;
+		if ( ! self::vwv_cli_import_scope( $scope ) ) {
+			return self::vwv_error( 'input' );
+		}
+		$actor   = $principal['user'];
+		$root    = $scope['root'];
+		$apply   = 'apply' === $scope['mode'];
+		$batch   = $scope['batch'];
+		$request = $input['request_id'] ?? '';
+		if ( '' === $request ) {
+			try {
+				$request = bin2hex( random_bytes( 32 ) );
+			} catch ( Exception $exception ) {
+				return self::vwv_error( 'random' );
+			}
+		}
+		if ( ! is_string( $request ) || ! preg_match( '/^[a-f0-9]{64}$/D', $request ) ) {
+			return self::vwv_error( 'input' );
+		}
+		if ( ! self::vwv_cli_import_allowed( $principal, $root ) ) {
+			return self::vwv_error();
+		}
+		$preflight = $apply ? VWV_Source_Runtime::vwv_cli_apply_import( $principal, $root, $batch, false ) : VWV_Imports::vwv_status( $batch, $actor, $root );
+		if ( is_wp_error( $preflight ) ) {
+			return self::vwv_error();
+		}
+		$check = self::vwv_charge( $principal, 'import', $scope, $request );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		try {
+			$result = self::vwv_error();
+			if ( self::vwv_cli_import_allowed( $principal, $root ) ) {
+				$result = $apply ? VWV_Source_Runtime::vwv_cli_apply_import( $principal, $root, $batch, true ) : VWV_Imports::vwv_status( $batch, $actor, $root );
+			}
+		} catch ( Throwable $exception ) {
+			$result = self::vwv_error( 'effect_uncertain' );
+		}
+		$allowed  = self::vwv_cli_import_allowed( $principal, $root );
+		$outcome  = ! $allowed ? 'authorization_changed' : ( is_wp_error( $result ) ? 'failed_or_uncertain' : 'completed' );
+		$recorded = self::vwv_finish( $request, $outcome );
+		if ( is_wp_error( $recorded ) ) {
+			return self::vwv_error( 'audit_uncertain' );
+		}
+		if ( ! $allowed || is_wp_error( $result ) ) {
+			return self::vwv_error( ! $allowed ? 'effect_uncertain' : 'operation_failed' );
+		}
+		return self::vwv_cli_import_result( $scope['mode'], $result );
+	}
+
+	/**
+	 * Projects a native status receipt without paths, file metadata or claims.
+	 *
+	 * @since 1.0.0
+	 * @param string $mode Exact CLI import mode.
+	 * @param array  $result Current authorized domain receipt.
+	 * @return array Scoped CLI result for the current manager.
+	 */
+	private static function vwv_cli_import_result( string $mode, array $result ): array {
+		$summary = array_intersect_key( $result, array_flip( array( 'id', 'total', 'pending', 'processing', 'uncertain', 'complete', 'review', 'error', 'terminal', 'compacted' ) ) );
+		if ( 'apply' === $mode ) {
+			$summary['job']        = $result['job'];
+			$summary['job_status'] = $result['job_status'];
+		}
+		$summary['mode'] = $mode;
+		$summary['rows'] = array();
+		foreach ( $result['rows'] as $row ) {
+			$error             = $row['error'];
+			$summary['rows'][] = array(
+				'number'          => $row['number'],
+				'status'          => $row['status'],
+				'error'           => '' === $error || preg_match( '/^vwv_[a-z0-9_]{1,60}$/D', $error ) ? $error : 'vwv_import_row_error',
+				'requires_review' => ! empty( $row['review'] ),
+			);
+		}
+		return $summary;
+	}
+
+	/**
 	 * Runs CLI work as the user established by native WP-CLI authentication only.
 	 *
 	 * @since 1.0.0
@@ -1119,7 +1535,7 @@ final class VWV_API {
 			WP_CLI::error( __( 'The scoped CLI operation is unavailable. Private link secrets must use the private issuance interface.', 'vaultweave' ) );
 			return;
 		}
-		$result = self::vwv_execute( $principal, $operation, $input );
+		$result = 'import' === $operation && ! array_key_exists( 'files', $input ) ? self::vwv_cli_import( $principal, $input ) : self::vwv_execute( $principal, $operation, $input );
 		if ( is_wp_error( $result ) ) {
 			WP_CLI::error( $result->get_error_message() );
 			return;

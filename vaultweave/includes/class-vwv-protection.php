@@ -1146,6 +1146,66 @@ final class VWV_Protection {
 	}
 
 	/**
+	 * Checks the recorded Media protection associated with a native attachment.
+	 *
+	 * @since 1.0.0
+	 * @param int $attachment Native WordPress attachment ID.
+	 * @return bool Whether the native attachment page should stay private.
+	 */
+	public static function vwv_media_attachment_private( int $attachment ): bool {
+		if ( 1 > $attachment ) {
+			return false;
+		}
+		$state = VWV_Admission::vwv_read();
+		$value = is_wp_error( $state ) ? $state : self::vwv_state( $state );
+		if ( is_wp_error( $value ) ) {
+			return false;
+		}
+		$key   = hash( 'sha256', wp_json_encode( array( 'media', $attachment, array() ) ) );
+		$entry = $value['entries'][ $key ] ?? null;
+		if ( ! $entry || 'media' !== $entry['selector'] || $attachment !== $entry['attachment'] || ! $entry['members'] || ! $entry['batches'] ) {
+			return false;
+		}
+
+		$prepared = 'prepared' === $entry['status'];
+		if ( $prepared && $entry['maps'] ) {
+			return false;
+		}
+		if ( ! $prepared && 'protected' !== $entry['status'] ) {
+			// A restore releases the exact lease only after verifying public delivery.
+			$lease = $value['lease'];
+			if ( 'unprotected' !== $entry['status']
+				|| 'media' !== ( $lease['selector'] ?? null )
+				|| ( $lease['attachment'] ?? null ) !== $attachment
+				|| ( $lease['entry'] ?? null ) !== $key
+				|| ( $lease['config'] ?? null ) !== $entry['config']
+			) {
+				return false;
+			}
+		}
+
+		$maps = $entry['maps'];
+		$seen = array();
+		foreach ( $entry['members'] as $member ) {
+			$path      = $member['path'];
+			$directory = dirname( $path );
+			if ( isset( $seen[ $path ] ) || ! isset( $entry['boundaries'][ '.' === $directory ? '' : $directory ] ) ) {
+				return false;
+			}
+			$seen[ $path ] = true;
+			if ( $prepared ) {
+				continue;
+			}
+			$map = $maps[ $path ] ?? null;
+			if ( ! $map || $member['sha256'] !== $map['sha256'] || $member['size'] !== $map['size'] ) {
+				return false;
+			}
+			unset( $maps[ $path ] );
+		}
+		return ! $maps;
+	}
+
+	/**
 	 * Returns safe actual setup/progress without exposing roots, source names or keys.
 	 *
 	 * @since 1.0.0
@@ -1886,6 +1946,80 @@ final class VWV_Protection {
 			'entry'        => $key,
 			'entry_sha256' => hash( 'sha256', wp_json_encode( $entry ) ),
 			'native'       => $native,
+		);
+	}
+
+	/**
+	 * Verifies one published protected file within a full or partial source batch.
+	 *
+	 * @since 1.0.0
+	 * @param string $batch Exact retained batch.
+	 * @param int    $principal Genuine current Source principal.
+	 * @param int    $file Exact protected file.
+	 * @return array|WP_Error Current source and native-map evidence.
+	 */
+	public static function vwv_storage_publication( string $batch, int $principal, int $file ) {
+		$state = VWV_Admission::vwv_read();
+		$value = is_array( $state ) ? self::vwv_state( $state ) : self::vwv_error( 'state' );
+		$input = is_array( $state ) ? ( $state['imports']['batches'][ $batch ] ?? null ) : null;
+		if ( ! self::vwv_hex( $batch, 64 ) || $principal < 1 || $file < 1 || is_wp_error( $value ) || ! is_array( $input ) || ( $input['actor'] ?? null ) !== $principal ) {
+			return self::vwv_error( 'storage_publication' );
+		}
+		$matches = array();
+		foreach ( $value['entries'] as $key => $entry ) {
+			if ( in_array( $batch, $entry['batches'], true ) ) {
+				$matches[ $key ] = $entry;
+			}
+		}
+		if ( 1 !== count( $matches ) ) {
+			return self::vwv_error( 'storage_reference' );
+		}
+		$key    = array_key_first( $matches );
+		$entry  = $matches[ $key ];
+		$config = self::vwv_authority( 'status', $principal, $entry['selector'], $entry['attachment'] );
+		if ( is_wp_error( $config ) || ! in_array( $entry['status'], array( 'prepared', 'protected' ), true ) || ! $entry['members'] || ( $input['root'] ?? null ) !== $entry['selector'] || ( $input['revision'] ?? null ) !== $entry['revision'] || $config['revision'] !== $entry['revision'] || self::vwv_fingerprint( $config ) !== $entry['config'] ) {
+			return self::vwv_error( 'storage_configuration' );
+		}
+		if ( $entry['attachment'] > 0 ) {
+			if ( self::vwv_inventory( $entry['attachment'], $config ) !== $entry['members'] ) {
+				return self::vwv_error( 'storage_source' );
+			}
+		} else {
+			foreach ( $entry['members'] as $member ) {
+				if ( self::vwv_member( $member['path'], $config ) !== $member ) {
+					return self::vwv_error( 'storage_source' );
+				}
+			}
+		}
+		$maps = self::vwv_native_maps( $entry, $state );
+		if ( is_wp_error( $maps ) || $maps !== $entry['maps'] ) {
+			return self::vwv_error( 'storage_maps' );
+		}
+		$selected = array_values(
+			array_filter(
+				$maps,
+				static function ( $map ) use ( $file ) {
+					return $map['file'] === $file;
+				}
+			)
+		);
+		if ( ! $selected ) {
+			return self::vwv_error( 'storage_file' );
+		}
+		$complete = 'protected' === $entry['status'] && count( $maps ) === count( $entry['members'] );
+		$proof    = $complete ? self::vwv_completion_proof( $batch, $principal ) : null;
+		if ( is_wp_error( $proof ) ) {
+			return $proof;
+		}
+		return array(
+			'batch'        => $batch,
+			'file'         => $file,
+			'entry'        => $key,
+			'entry_sha256' => hash( 'sha256', wp_json_encode( $entry ) ),
+			'state'        => $complete ? 'complete' : 'partial',
+			'attachment'   => $entry['attachment'],
+			'maps'         => $selected,
+			'completion'   => $proof,
 		);
 	}
 }

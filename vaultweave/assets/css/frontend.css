@@ -272,3 +272,18 @@
 	display: inline-block;
 	margin: 0 12px 12px 0;
 }
+
+.vwv-public .vwv-public-denial {
+	box-sizing: border-box;
+	width: calc(100% - 2rem);
+	max-width: 28rem;
+	margin: auto;
+}
+
+.vwv-public .vwv-public-denial:not([open]) {
+	display: none;
+}
+
+.vwv-public .vwv-public-denial::backdrop {
+	background: rgba(20, 32, 56, .55);
+}

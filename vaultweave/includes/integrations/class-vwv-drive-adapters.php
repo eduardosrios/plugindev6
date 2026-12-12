@@ -1156,9 +1156,11 @@ final class VWV_Drive_Adapters {
 		if ( ! is_string( $owner ) || ! preg_match( '/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/D', $owner ) || ! is_string( $repo ) || ! preg_match( '/^[A-Za-z0-9_.-]{1,100}$/D', $repo ) || in_array( $repo, array( '.', '..' ), true ) || ( true !== ( $config['public'] ?? false ) && ( ! self::vwv_text( $config['access_token'] ?? null, 16384 ) || '' === $config['access_token'] ) ) ) {
 			return self::vwv_error( 'setup' );
 		}
-		$base  = 'https://api.github.com/repos/' . rawurlencode( $owner ) . '/' . rawurlencode( $repo ) . '/releases';
-		$path  = $base;
-		$paged = 'releases' === $operation || 'assets' === $operation;
+		$repository = 'https://api.github.com/repos/' . rawurlencode( $owner ) . '/' . rawurlencode( $repo );
+		$path       = $repository . '/releases';
+		$paged      = 'releases' === $operation || 'assets' === $operation;
+		$release_id = 0;
+		$tag        = '';
 		if ( 'assets' === $operation ) {
 			if ( ! is_int( $input['release_id'] ?? null ) || 0 >= $input['release_id'] ) {
 				return self::vwv_error( 'input' );
@@ -1177,7 +1179,8 @@ final class VWV_Drive_Adapters {
 			if ( '' !== $tag ) {
 				$path .= '/tags/' . rawurlencode( $tag );
 			} elseif ( is_int( $input['release_id'] ?? null ) && 0 < $input['release_id'] ) {
-				$path .= '/' . $input['release_id'];
+				$release_id = $input['release_id'];
+				$path      .= '/' . $release_id;
 			} elseif ( true === ( $input['latest'] ?? false ) ) {
 				$path .= '/latest';
 			} else {
@@ -1190,7 +1193,9 @@ final class VWV_Drive_Adapters {
 		if ( ! is_int( $page ) || 1 > $page || 100000 < $page ) {
 			return self::vwv_error( 'input' );
 		}
-		$response = self::vwv_json( 'github', 'GET', $path . ( $paged ? '?per_page=100&page=' . $page : '' ), null, $config );
+		// Release responses carry notes and embedded asset metadata.
+		$per_page = 'releases' === $operation ? 25 : 100;
+		$response = self::vwv_json( 'github', 'GET', $path . ( $paged ? '?per_page=' . $per_page . '&page=' . $page : '' ), null, $config );
 		if ( is_wp_error( $response ) ) {
 			return $response;
 		}
@@ -1204,7 +1209,11 @@ final class VWV_Drive_Adapters {
 				$url   = $parts[1];
 				$query = array();
 				parse_str( wp_parse_url( $url, PHP_URL_QUERY ) ?? '', $query );
-				if ( ! self::vwv_url( $url, 'github', false ) || 'api.github.com' !== wp_parse_url( $url, PHP_URL_HOST ) || wp_parse_url( $path, PHP_URL_PATH ) !== wp_parse_url( $url, PHP_URL_PATH ) || ! isset( $query['page'] ) || ! is_string( $query['page'] ) || ! ctype_digit( $query['page'] ) || $page >= (int) $query['page'] || 100000 < (int) $query['page'] ) {
+				// GitHub can return a numeric repository path. New requests still use the configured repository.
+				$next_path  = wp_parse_url( $url, PHP_URL_PATH );
+				$collection = substr( $path, strlen( $repository ) );
+				$alias      = is_string( $next_path ) && preg_match( '#\A/repositories/[1-9][0-9]*' . preg_quote( $collection, '#' ) . '\z#', $next_path );
+				if ( ! self::vwv_url( $url, 'github', false ) || 'api.github.com' !== wp_parse_url( $url, PHP_URL_HOST ) || ( ! $alias && wp_parse_url( $path, PHP_URL_PATH ) !== $next_path ) || ! isset( $query['page'] ) || ! is_string( $query['page'] ) || ! ctype_digit( $query['page'] ) || $page >= (int) $query['page'] || 100000 < (int) $query['page'] ) {
 					return self::vwv_error( 'endpoint' );
 				}
 				$next = (int) $query['page'];
@@ -1225,6 +1234,12 @@ final class VWV_Drive_Adapters {
 				$input['expected_sha256'] = $parts[1];
 			}
 			return self::vwv_download( 'github', 'GET', $path, array(), $input, $config );
+		}
+		if ( 'release' === $operation ) {
+			$resolved_id = $response['data']['id'] ?? null;
+			if ( ! is_int( $resolved_id ) || 1 > $resolved_id || ( 0 < $release_id && $release_id !== $resolved_id ) || ( '' !== $tag && ( $response['data']['tag_name'] ?? null ) !== $tag ) ) {
+				return self::vwv_error( 'scope' );
+			}
 		}
 		return array( 'item' => $response['data'] );
 	}

@@ -72,7 +72,14 @@ final class VWV_Source_Native {
 	 * @return true|WP_Error
 	 */
 	public static function vwv_register() {
-		return VWV_Source_Host::vwv_set_bridge( array( __CLASS__, 'vwv_definitions' ), array( __CLASS__, 'vwv_mapping' ), array( __CLASS__, 'vwv_readiness' ) );
+		return VWV_Source_Host::vwv_set_bridge(
+			array( __CLASS__, 'vwv_definitions' ),
+			array( __CLASS__, 'vwv_mapping' ),
+			array( __CLASS__, 'vwv_readiness' ),
+			null,
+			null,
+			Closure::fromCallable( array( __CLASS__, 'vwv_mapping_observed' ) )
+		);
 	}
 
 	/**
@@ -306,7 +313,20 @@ final class VWV_Source_Native {
 	 * @return array|WP_Error
 	 */
 	public static function vwv_mapping( $kind, array $binding, array $config ) {
-		$rollout = self::vwv_readiness();
+		return self::vwv_mapping_observed( $kind, $binding, $config, self::vwv_readiness() );
+	}
+
+	/**
+	 * Resolves native mapping using the rollout just observed by its caller.
+	 *
+	 * @since 1.0.0
+	 * @param string          $kind Existing certificate kind.
+	 * @param array           $binding Exact Runtime request binding.
+	 * @param array           $config Existing trusted resolved root configuration.
+	 * @param string|WP_Error $rollout Fresh native rollout or its original failure.
+	 * @return array|WP_Error
+	 */
+	private static function vwv_mapping_observed( $kind, array $binding, array $config, string|WP_Error $rollout ): array|WP_Error {
 		$anchors = self::vwv_anchors();
 		if ( ! in_array( $kind, array( 'mapping', 'private' ), true ) || is_wp_error( $rollout ) || is_wp_error( $anchors ) || PHP_SAPI !== 'apache2handler' ) {
 			return self::vwv_error( 'mapping' );

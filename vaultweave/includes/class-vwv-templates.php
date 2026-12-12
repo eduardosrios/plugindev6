@@ -582,7 +582,7 @@ final class VWV_Templates {
 		$reference = $record['template']['references']['email'];
 		$name      = sanitize_text_field( $account->display_name );
 		$title     = sanitize_text_field( $record['title'] );
-		/* translators: %s: The current subscription verification code. */
+		/* translators: %s: one-time verification code. */
 		$message = sprintf( __( 'Your VaultWeave verification code is: %s', 'vaultweave' ), $model['code'] );
 		foreach ( array( $name, $title, $message ) as $value ) {
 			if ( strlen( $value ) > 8192 || wp_check_invalid_utf8( $value, true ) !== $value ) {

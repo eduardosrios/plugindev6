@@ -13,7 +13,8 @@
         ['portal', translate('Client portal', 'vaultweave')],
         ['file', translate('File', 'vaultweave')],
         ['upload', translate('Upload', 'vaultweave')],
-        ['my-files', translate('My files', 'vaultweave')]
+        ['my-files', translate('My files', 'vaultweave')],
+        ['search', translate('Search files', 'vaultweave')]
     ];
 
     function number(value, fallback, minimum, maximum) {
@@ -30,6 +31,16 @@
 
     views.forEach(function (view) {
         var name = 'vaultweave/' + view[0];
+        var search = view[0] === 'search';
+        var schema = {
+            id: {type: 'integer', default: 0},
+            title: {type: 'string', default: ''},
+            per_page: {type: 'integer', default: 20},
+            presentation: {type: 'string', enum: ['list', 'grid', 'tree', 'table'], default: 'list'}
+        };
+        if (search) {
+            schema.category = {type: 'string', default: '0'};
+        }
         if (wp.blocks.getBlockType(name)) {
             return;
         }
@@ -38,15 +49,16 @@
             title: 'VaultWeave: ' + view[1],
             icon: 'lock',
             category: 'widgets',
-            attributes: {
-                id: {type: 'integer', default: 0},
-                title: {type: 'string', default: ''},
-                per_page: {type: 'integer', default: 20},
-                presentation: {type: 'string', enum: ['list', 'grid', 'tree', 'table'], default: 'list'}
-            },
+            attributes: schema,
             supports: {html: false, customClassName: false},
             edit: function (props) {
                 var attributes = props.attributes;
+                var display = {
+                    id: number(attributes.id, 0, 0, 999999999999999),
+                    title: title(attributes.title),
+                    per_page: number(attributes.per_page, 20, 1, 100),
+                    presentation: ['list', 'grid', 'tree', 'table'].indexOf(attributes.presentation) >= 0 ? attributes.presentation : 'list'
+                };
                 var controls = [el(wp.components.TextControl, {
                     key: 'title',
                     label: translate('Title', 'vaultweave'),
@@ -63,7 +75,17 @@
                         onChange: function (value) { props.setAttributes({id: number(value, 0, 0, 999999999999999)}); }
                     }));
                 }
-                if (view[0] === 'library' || view[0] === 'portal' || view[0] === 'my-files') {
+                if (search) {
+                    display.category = typeof attributes.category === 'string' ? attributes.category : '0';
+                    controls.push(el(wp.components.TextControl, {
+                        key: 'category', inputMode: 'numeric', maxLength: 19,
+                        label: translate('Category ID', 'vaultweave'),
+                        value: display.category === '0' ? '' : display.category,
+                        help: translate('Leave blank to search all permitted categories.', 'vaultweave'),
+                        onChange: function (value) { props.setAttributes({category: value === '' ? '0' : value}); }
+                    }));
+                }
+                if (search || view[0] === 'library' || view[0] === 'portal' || view[0] === 'my-files') {
                     controls.push(el(wp.components.TextControl, {
                         key: 'per_page', type: 'number', min: 1, max: 100, step: 1,
                         label: translate('Files per page', 'vaultweave'),
@@ -88,12 +110,7 @@
                         el(wp.components.PanelBody, {title: translate('Display', 'vaultweave'), initialOpen: true}, controls)),
                     el(preview, {
                         block: name,
-                        attributes: {
-                            id: number(attributes.id, 0, 0, 999999999999999),
-                            title: title(attributes.title),
-                            per_page: number(attributes.per_page, 20, 1, 100),
-                            presentation: ['list', 'grid', 'tree', 'table'].indexOf(attributes.presentation) >= 0 ? attributes.presentation : 'list'
-                        },
+                        attributes: display,
                         httpMethod: 'POST',
                         skipBlockSupportAttributes: true
                     })

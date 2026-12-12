@@ -80,6 +80,9 @@ final class VWV_Jobs {
 	public static function vwv_register() {
 		add_action( 'vwv_jobs_tick', array( __CLASS__, 'vwv_tick' ) );
 		add_action( 'vwv_job_wake', array( __CLASS__, 'vwv_run' ) );
+		if ( is_callable( array( 'VWV_Documents', 'vwv_register_index_jobs' ) ) ) {
+			VWV_Documents::vwv_register_index_jobs();
+		}
 	}
 
 	/**
@@ -90,13 +93,14 @@ final class VWV_Jobs {
 	 * Execution receives that data once after its durable effect marker exists.
 	 *
 	 * @since 1.0.0
-	 * @param string   $type Existing canonical job type.
-	 * @param callable $prepare Current-state preparation callback.
-	 * @param callable $execute Actual effect callback.
-	 * @param bool     $idempotent Whether replay is demonstrably safe. Default false.
+	 * @param string        $type Existing canonical job type.
+	 * @param callable      $prepare Current-state preparation callback.
+	 * @param callable      $execute Actual effect callback.
+	 * @param bool          $idempotent Whether replay is demonstrably safe. Default false.
+	 * @param callable|null $dispatch   Optional pure request-local eligibility check.
 	 * @return true|WP_Error Registration result.
 	 */
-	public static function vwv_register_handler( $type, callable $prepare, callable $execute, $idempotent = false ) {
+	public static function vwv_register_handler( $type, callable $prepare, callable $execute, $idempotent = false, ?callable $dispatch = null ) {
 		if ( ! is_string( $type ) || ! preg_match( '/^[a-z][a-z0-9_]{0,63}$/D', $type ) || ! is_bool( $idempotent ) || isset( self::$vwv_handlers[ $type ] ) ) {
 			return new WP_Error( 'vwv_job_handler', __( 'The operation handler is invalid or already registered.', 'vaultweave' ) );
 		}
@@ -104,8 +108,22 @@ final class VWV_Jobs {
 			'prepare'    => $prepare,
 			'execute'    => $execute,
 			'idempotent' => $idempotent,
+			'dispatch'   => $dispatch,
 		);
 		return true;
+	}
+
+	/**
+	 * Checks optional request-local dispatch eligibility without changing durable state.
+	 *
+	 * @since 1.0.0
+	 * @param array $job Exact validated job.
+	 * @param int   $id  Canonical job ID.
+	 * @return bool Whether this request may claim the job.
+	 */
+	private static function vwv_dispatchable( array $job, int $id ): bool {
+		$dispatch = self::$vwv_handlers[ $job['type'] ]['dispatch'] ?? null;
+		return null === $dispatch || true === $dispatch( $job['payload'], $id );
 	}
 
 	/**
@@ -115,9 +133,10 @@ final class VWV_Jobs {
 	 * @param int    $id Canonical job ID.
 	 * @param string $type Optional. Expected exact internal type. Default empty.
 	 * @param array  $payload Optional. Exact immutable input when type is supplied.
+	 * @param bool   $readiness Whether to include the current timing readiness.
 	 * @return array|WP_Error Safe state without immutable private payload.
 	 */
-	public static function vwv_status( $id, $type = '', array $payload = array() ) {
+	public static function vwv_status( $id, $type = '', array $payload = array(), bool $readiness = false ) {
 		if ( ! current_user_can( 'manage_vwv' ) && ! wp_doing_cron() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
 			return new WP_Error( 'vwv_job_forbidden', __( 'You cannot inspect background operations.', 'vaultweave' ) );
 		}
@@ -125,12 +144,54 @@ final class VWV_Jobs {
 		if ( ! is_wp_error( $job ) && '' !== $type && ( $job['type'] !== $type || $job['payload'] !== $payload ) ) {
 			return new WP_Error( 'vwv_job_identity', __( 'The saved operation does not match its expected input.', 'vaultweave' ) );
 		}
-		return is_wp_error( $job ) ? $job : array(
+		if ( is_wp_error( $job ) ) {
+			return $job;
+		}
+		$result = array(
 			'status'   => $job['status'],
 			'attempts' => $job['attempts'],
 			'due'      => $job['due'],
 			'message'  => $job['message'] ?? '',
 		);
+		if ( $readiness ) {
+			$now               = time();
+			$result['due_now'] = $job['due'] <= $now && ( 'pending' === $job['status'] || ( 'running' === $job['status'] && is_int( $job['lease'] ?? null ) && $job['lease'] > 0 && $job['lease'] <= $now && is_string( $job['claim'] ?? null ) && preg_match( '/^[a-f0-9]{32}$/D', $job['claim'] ) && in_array( $job['phase'] ?? '', array( 'prepared', 'effect' ), true ) ) );
+		}
+		return $result;
+	}
+
+	/**
+	 * Finds completed folder-pull continuation pointers that can be discarded.
+	 *
+	 * @since 1.0.0
+	 * @param array $continuations Saved continuation cycles keyed by native job ID.
+	 * @return int[] Exact completed job IDs, up to one bounded batch.
+	 */
+	public static function vwv_completed_source_continuations( array $continuations ): array {
+		update_meta_cache( 'post', array_keys( $continuations ) );
+		$completed = array();
+		foreach ( $continuations as $id => $cycle ) {
+			$hint = get_post_meta( $id, '_vwv_job', true );
+			if ( ! is_array( $hint ) || 'complete' !== ( $hint['status'] ?? null ) || 'source_import' !== ( $hint['type'] ?? null ) ) {
+				continue;
+			}
+			$job = self::vwv_read( $id );
+			if ( is_wp_error( $job ) || 'complete' !== $job['status'] || 'source_import' !== $job['type'] ) {
+				continue;
+			}
+			$payload = $job['payload'];
+			if ( isset( $payload['kind'] ) || 'imports' !== ( $payload['engine'] ?? null ) || ! is_string( $payload['batch'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $payload['batch'] ) ) {
+				continue;
+			}
+			$payload['batch'] = '';
+			if ( $payload === $cycle ) {
+				$completed[] = $id;
+				if ( count( $completed ) >= 16 ) {
+					break;
+				}
+			}
+		}
+		return $completed;
 	}
 
 	/**
@@ -202,7 +263,10 @@ final class VWV_Jobs {
 		$token = bin2hex( random_bytes( 16 ) );
 		$job   = self::vwv_change(
 			$id,
-			static function ( $candidate ) use ( $token ) {
+			static function ( $candidate ) use ( $id, $token ) {
+				if ( ! self::vwv_dispatchable( $candidate, $id ) ) {
+					return new WP_Error( 'vwv_job_deferred', __( 'This operation is waiting for its authorized requester.', 'vaultweave' ) );
+				}
 				if ( 'complete' === $candidate['status'] || in_array( $candidate['status'], array( 'error', 'uncertain' ), true ) || $candidate['due'] > time() ) {
 					return new WP_Error( 'vwv_job_not_due', __( 'This operation is complete, waiting or needs explicit review.', 'vaultweave' ) );
 				}
@@ -322,7 +386,9 @@ final class VWV_Jobs {
 		$result = self::vwv_change(
 			$id,
 			static function ( $candidate ) use ( $expected_status ) {
-				if ( ( '' !== $expected_status && ( $candidate['status'] !== $expected_status || '' !== ( $candidate['claim'] ?? null ) ) ) || ! in_array( $candidate['status'], array( 'error', 'uncertain', 'blocked' ), true ) ) {
+				$claim         = $candidate['claim'] ?? null;
+				$settled_error = 'error' === $expected_status && is_string( $claim ) && preg_match( '/^[a-f0-9]{32}$/D', $claim ) && $candidate['attempts'] > 0 && in_array( $candidate['phase'] ?? '', array( 'prepared', 'effect' ), true ) && is_int( $candidate['lease'] ?? null ) && $candidate['lease'] > 0 && is_int( $candidate['finished'] ?? null ) && $candidate['finished'] > 0;
+				if ( ( '' !== $expected_status && ( $candidate['status'] !== $expected_status || ( '' !== $claim && ! $settled_error ) ) ) || ! in_array( $candidate['status'], array( 'error', 'uncertain', 'blocked' ), true ) ) {
 					return new WP_Error( 'vwv_job_retry_state', __( 'This operation is not awaiting a retry.', 'vaultweave' ) );
 				}
 				$candidate['status']  = 'pending';
@@ -336,7 +402,7 @@ final class VWV_Jobs {
 	}
 
 	/**
-	 * Scans at most100 canonical registry entries and runs at most5 due operations.
+	 * Examines up to 100 queued IDs in ascending order and runs at most five due jobs.
 	 *
 	 * @since 1.0.0
 	 * @return array|WP_Error Safe outcomes; no payload, credentials or recipients.
@@ -346,36 +412,49 @@ final class VWV_Jobs {
 			return new WP_Error( 'vwv_job_forbidden', __( 'You cannot run background operations.', 'vaultweave' ) );
 		}
 		$state = VWV_Admission::vwv_read();
-		if ( is_wp_error( $state ) || ! is_array( $state['jobs'] ?? array() ) || ! is_int( $state['job_cursor'] ?? 0 ) || count( $state['jobs'] ?? array() ) > 25000 ) {
+		if ( is_wp_error( $state ) || ! is_array( $state['jobs'] ?? array() ) || ! is_int( $state['job_cursor'] ?? 0 ) ) {
 			return new WP_Error( 'vwv_job_registry', __( 'The background registry needs administrative recovery.', 'vaultweave' ) );
 		}
-		$ids = array_values( $state['jobs'] ?? array() );
-		foreach ( $ids as $id ) {
+
+		$cursor   = $state['job_cursor'] ?? 0;
+		$highest  = 0;
+		$heap     = new SplMaxHeap();
+		$selected = array();
+		foreach ( $state['jobs'] ?? array() as $id ) {
 			if ( ! is_int( $id ) || $id < 1 ) {
 				return new WP_Error( 'vwv_job_registry', __( 'The background registry needs administrative recovery.', 'vaultweave' ) );
 			}
+			$highest = max( $highest, $id );
+			if ( $id <= $cursor || isset( $selected[ $id ] ) ) {
+				continue;
+			}
+			// Keep only the smallest 100 distinct IDs after the cursor.
+			if ( count( $selected ) >= 100 ) {
+				if ( $id >= $heap->top() ) {
+					continue;
+				}
+				unset( $selected[ $heap->extract() ] );
+			}
+			$heap->insert( $id );
+			$selected[ $id ] = true;
 		}
-		sort( $ids, SORT_NUMERIC );
-		$cursor   = $state['job_cursor'] ?? 0;
-		$scanned  = 0;
+
+		$ids = array_keys( $selected );
+		sort( $ids, SORT_REGULAR );
 		$outcomes = array();
 		$started  = microtime( true );
 		foreach ( $ids as $id ) {
-			if ( $id <= $cursor ) {
-				continue;
-			}
 			$cursor = $id;
-			++$scanned;
-			$job = self::vwv_read( $id );
-			if ( ! is_wp_error( $job ) && in_array( $job['status'], array( 'pending', 'running', 'blocked' ), true ) && $job['due'] <= time() ) {
+			$job    = self::vwv_read( $id );
+			if ( ! is_wp_error( $job ) && in_array( $job['status'], array( 'pending', 'running', 'blocked' ), true ) && $job['due'] <= time() && self::vwv_dispatchable( $job, $id ) ) {
 				$result          = self::vwv_run( $id );
 				$outcomes[ $id ] = is_wp_error( $result ) ? $result->get_error_code() : $result['status'];
 			}
-			if ( $scanned >= 100 || count( $outcomes ) >= 5 || microtime( true ) - $started >= 25 ) {
+			if ( count( $outcomes ) >= 5 || microtime( true ) - $started >= 25 ) {
 				break;
 			}
 		}
-		$next = $ids && $cursor < max( $ids ) ? $cursor : 0;
+		$next = $highest > 0 && $cursor < $highest ? $cursor : 0;
 		VWV_Admission::vwv_change(
 			static function ( $candidate ) use ( $next ) {
 				$candidate['job_cursor'] = $next;

@@ -52,6 +52,7 @@ final class VWV_Forms_UI {
 		add_action( 'admin_post_vwv_forms_settings', array( __CLASS__, 'vwv_handle' ) );
 		add_action( 'admin_post_vwv_forms_entry', array( __CLASS__, 'vwv_host' ) );
 		add_action( 'admin_post_nopriv_vwv_forms_entry', array( __CLASS__, 'vwv_host' ) );
+		add_action( 'wp', array( __CLASS__, 'vwv_wpforms_submit' ), 0 );
 		add_shortcode( 'vaultweave_form', array( __CLASS__, 'vwv_shortcode' ) );
 	}
 
@@ -530,14 +531,16 @@ final class VWV_Forms_UI {
 					return '<p role="status">' . esc_html__( 'The native form identity or attributes changed.', 'vaultweave' ) . '</p>';
 				}
 			} elseif ( 'ninja_forms' === $adapter && function_exists( 'Ninja_Forms' ) ) {
-				Ninja_Forms()->display( $form, false );
-				$html = ob_get_contents();
+				$html = self::vwv_render_ninja( $form );
 			} elseif ( 'wpforms' === $adapter && function_exists( 'wpforms_display' ) ) {
-				wpforms_display( $form, false, false );
+				self::vwv_wpforms_display( $form, $file );
 				$html = ob_get_contents();
 			} elseif ( 'gravity_forms' === $adapter && function_exists( 'gravity_form' ) ) {
 				$html = gravity_form( $form, false, false, false, null, false, 0, false );
 			} elseif ( 'acf' === $adapter && function_exists( 'acf_form' ) && current_user_can( 'edit_post', $form ) ) {
+				if ( ! empty( $mapping['uploads'] ) && is_wp_error( VWV_Source_Host::vwv_readiness() ) ) {
+					echo '<p role="status">' . esc_html__( 'Selected files cannot be protected right now. Leave optional file fields empty, or contact the site administrator if the form requires a file.', 'vaultweave' ) . '</p>';
+				}
 				$fields = array_unique(
 					array_merge(
 						array( $mapping['token_field'] ),
@@ -547,7 +550,8 @@ final class VWV_Forms_UI {
 							},
 							$mapping['uploads']
 						),
-						$mapping['email']['enabled'] ? array( $mapping['email']['field'] ) : array()
+						$mapping['email']['enabled'] ? array( $mapping['email']['field'] ) : array(),
+						self::vwv_acf_required_text_fields( $form, $mapping['token_field'] )
 					)
 				);
 				acf_form(
@@ -556,6 +560,7 @@ final class VWV_Forms_UI {
 						'fields'  => $fields,
 					)
 				);
+				self::vwv_acf_host_assets();
 				$html = ob_get_contents();
 			} else {
 				$html = '<p role="status">' . esc_html__( 'The selected native provider is unavailable.', 'vaultweave' ) . '</p>';
@@ -568,6 +573,132 @@ final class VWV_Forms_UI {
 			}
 			self::$vwv_render = array();
 		}
+	}
+
+	/**
+	 * Finds required top-level Text fields in the mapped token's current visible ACF group.
+	 *
+	 * @since 1.0.0
+	 * @param int    $post_id   The authorized native form post.
+	 * @param string $token_key The approved ACF token field key.
+	 * @return array Selected native Text field keys.
+	 */
+	private static function vwv_acf_required_text_fields( int $post_id, string $token_key ): array {
+		if ( ! function_exists( 'acf_get_field' ) || ! function_exists( 'acf_get_field_group' ) || ! function_exists( 'acf_get_field_group_visibility' ) || ! function_exists( 'acf_get_fields' ) || ! function_exists( 'acf_is_field_key' ) ) {
+			return array();
+		}
+
+		$token  = acf_get_field( $token_key );
+		$parent = is_array( $token ) ? ( $token['parent'] ?? null ) : null;
+		if ( ! is_array( $token ) || ( $token['key'] ?? null ) !== $token_key || ! in_array( $token['type'] ?? null, array( 'text', 'hidden' ), true ) || ( ! is_int( $parent ) && ! is_string( $parent ) ) || ! $parent ) {
+			return array();
+		}
+		$group = acf_get_field_group( $parent );
+		if ( ! is_array( $group ) || ! acf_get_field_group_visibility( $group, array( 'post_id' => $post_id ) ) ) {
+			return array();
+		}
+		$fields = acf_get_fields( $group );
+		if ( ! is_array( $fields ) ) {
+			return array();
+		}
+
+		$required = array();
+		foreach ( $fields as $field ) {
+			$key = is_array( $field ) ? ( $field['key'] ?? null ) : null;
+			if ( is_string( $key ) && ( $field['parent'] ?? null ) === $parent && 'text' === ( $field['type'] ?? null ) && ! empty( $field['required'] ) && acf_is_field_key( $key ) ) {
+				$required[] = $key;
+			}
+		}
+		return $required;
+	}
+
+	/**
+	 * Carries ACF's scheduled admin assets to the hooks printed by the private host.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	private static function vwv_acf_host_assets(): void {
+		if ( ! is_admin() || ! function_exists( 'acf_get_instance' ) || ! class_exists( 'ACF_Assets', false ) ) {
+			return;
+		}
+
+		$assets = acf_get_instance( 'ACF_Assets' );
+		$hooks  = array(
+			'enqueue_scripts'        => array( 'admin_enqueue_scripts', 'wp_enqueue_scripts' ),
+			'print_scripts'          => array( 'admin_print_scripts', 'wp_print_scripts' ),
+			'print_footer_scripts'   => array( 'admin_print_footer_scripts', 'wp_print_footer_scripts' ),
+			'print_uploader_scripts' => array( 'admin_footer', 'wp_footer' ),
+		);
+		foreach ( $hooks as $method => list( $admin, $frontend ) ) {
+			$callback = array( $assets, $method );
+			$priority = has_action( $admin, $callback );
+			if ( false === $priority ) {
+				continue;
+			}
+			remove_action( $admin, $callback, $priority );
+			if ( false === has_action( $frontend, $callback ) ) {
+				add_action( $frontend, $callback, $priority, 0 );
+			}
+		}
+	}
+
+	/**
+	 * Renders one private Ninja form with provider data queued separately from its HTML.
+	 *
+	 * @since 1.0.0
+	 * @param int $form Configured native form ID.
+	 * @return string Native controls or escaped setup feedback.
+	 */
+	private static function vwv_render_ninja( $form ) {
+		$fields   = null;
+		$settings = null;
+		$observed = false;
+
+		$matches = static function ( $id ) use ( $form ) {
+			return ( is_int( $id ) || is_string( $id ) ) && (string) $id === (string) $form;
+		};
+
+		$capture_fields   = static function ( $value, $id ) use ( &$fields, &$observed, $matches ) {
+			$observed = true;
+			if ( $matches( $id ) && is_array( $value ) ) {
+				$fields = $value;
+			}
+			return $value;
+		};
+		$capture_settings = static function ( $id, $value ) use ( &$settings, &$observed, $matches ) {
+			$observed = true;
+			if ( $matches( $id ) && is_array( $value ) ) {
+				$settings = $value;
+			}
+		};
+		add_filter( 'ninja_forms_display_fields', $capture_fields, PHP_INT_MAX, 2 );
+		add_action( 'ninja_forms_before_container', $capture_settings, PHP_INT_MAX, 2 );
+		try {
+			Ninja_Forms()->display( $form, false );
+			$html = ob_get_contents();
+		} finally {
+			remove_filter( 'ninja_forms_display_fields', $capture_fields, PHP_INT_MAX );
+			remove_action( 'ninja_forms_before_container', $capture_settings, PHP_INT_MAX );
+		}
+		// Keep executable provider markup out of KSES. WordPress prints the typed payload before its registered script.
+		$markup = is_string( $html ) ? preg_replace( '@<script\b[^>]*>.*?</script\s*>@is', '', $html ) : null;
+		// The native provider may return its own notice before producing form data.
+		if ( ! $observed && is_string( $markup ) && '' !== trim( $markup ) ) {
+			return $markup;
+		}
+		$data = is_array( $settings ) && is_array( $fields ) ? wp_json_encode(
+			array(
+				'id'       => (string) $form,
+				'settings' => $settings,
+				'fields'   => $fields,
+			),
+			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+		) : false;
+		if ( null === $markup || false === $data || ! wp_add_inline_script( 'nf-front-end', 'window.formDisplay = 1; window.nfForms = window.nfForms || []; window.nfForms.push(' . $data . ');', 'before' ) ) {
+			return '<p role="status">' . esc_html__( 'The configured native form could not be loaded.', 'vaultweave' ) . '</p>';
+		}
+		return $markup;
 	}
 
 	/**
@@ -751,11 +882,12 @@ final class VWV_Forms_UI {
 			}
 		} elseif ( 'acf' === $adapter && function_exists( 'get_field_object' ) && current_user_can( 'edit_post', $form ) ) {
 			foreach ( array_merge( array( $mapping['token_field'] ), $mapping['uploads'], $mapping['email']['enabled'] ? array( $mapping['email']['field'] ) : array() ) as $selector ) {
-				if ( str_contains( $selector, '.' ) ) {
-					return self::vwv_error( 'repeater_tool' );
+				$field = str_contains( $selector, '.' ) ? VWV_Forms::vwv_acf_field( $selector, $form ) : get_field_object( $selector, $form, false, true );
+				if ( is_wp_error( $field ) ) {
+					return self::vwv_error( 'vwv_forms_repeater_tool' === $field->get_error_code() ? 'repeater_tool' : 'native_catalog' );
 				}
-				$field = get_field_object( $selector, $form, false, true );
-				if ( ! is_array( $field ) || ( $field['key'] ?? null ) !== $selector ) {
+				$keys = explode( '.', $selector );
+				if ( ! is_array( $field ) || ( $field['key'] ?? null ) !== $keys[ count( $keys ) - 1 ] ) {
 					return self::vwv_error( 'native_catalog' );
 				}
 				$definitions[ $selector ] = $field['type'];
@@ -960,6 +1092,121 @@ final class VWV_Forms_UI {
 	}
 
 	/**
+	 * Renders WPForms with a scoped action only for native non-AJAX submission.
+	 *
+	 * @since 1.0.0
+	 * @param int $form Native form ID.
+	 * @param int $file Requested file, or zero for an upload-only mapping.
+	 * @return void
+	 */
+	private static function vwv_wpforms_display( int $form, int $file ) {
+		$standard = static function ( array $data ) use ( $form ): bool {
+			return (int) ( $data['id'] ?? 0 ) === $form && empty( $data['settings']['ajax_submit'] );
+		};
+		$action   = static function ( $url, array $data ) use ( $form, $file, $standard ) {
+			return $standard( $data ) ? add_query_arg( 'vwv_wpforms', $form . ':' . $file, home_url( '/' ) ) : $url;
+		};
+		$nonce    = static function ( array $data ) use ( $form, $file, $standard ): void {
+			if ( $standard( $data ) ) {
+				wp_nonce_field( 'vwv_wpforms_submit:' . $form . ':' . $file, '_vwv_wpforms_submit', false );
+			}
+		};
+		add_filter( 'wpforms_frontend_form_action', $action, 30, 2 );
+		add_action( 'wpforms_frontend_output', $nonce, 30 );
+		try {
+			wpforms_display( $form, false, false );
+		} finally {
+			remove_filter( 'wpforms_frontend_form_action', $action, 30 );
+			remove_action( 'wpforms_frontend_output', $nonce, 30 );
+		}
+	}
+
+	/**
+	 * Accepts the scoped WPForms POST before its standard frontend listener runs.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_wpforms_submit() {
+		if ( ! isset( $_GET['vwv_wpforms'] ) ) {
+			return;
+		}
+		if ( headers_sent() ) {
+			exit;
+		}
+		self::vwv_host_headers();
+		$request = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+		$method  = isset( $_SERVER['REQUEST_METHOD'] ) && is_string( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '';
+		$query   = wp_parse_url( $request, PHP_URL_QUERY );
+		if ( 'POST' !== $method || ! is_string( $query ) || wp_parse_url( home_url( '/' ), PHP_URL_PATH ) !== wp_parse_url( $request, PHP_URL_PATH ) || ! preg_match( '/^vwv_wpforms=([1-9][0-9]{0,18})(?::|%3[aA])(0|[1-9][0-9]{0,18})$/D', $query, $match ) ) {
+			self::vwv_page( self::vwv_error( 'scope' ) );
+			exit;
+		}
+		$form  = self::vwv_int( $match[1], 1, PHP_INT_MAX );
+		$file  = self::vwv_int( $match[2], 0, PHP_INT_MAX );
+		$nonce = isset( $_POST['_vwv_wpforms_submit'] ) && is_string( $_POST['_vwv_wpforms_submit'] ) ? sanitize_text_field( wp_unslash( $_POST['_vwv_wpforms_submit'] ) ) : '';
+		if ( null === $form || null === $file || ! wp_verify_nonce( $nonce, 'vwv_wpforms_submit:' . $form . ':' . $file ) || ! function_exists( 'wpforms_display' ) ) {
+			self::vwv_page( self::vwv_error( 'entry' ) );
+			exit;
+		}
+		$post   = get_post( $form );
+		$data   = $post instanceof WP_Post && 'wpforms' === $post->post_type && 'publish' === $post->post_status ? json_decode( $post->post_content, true ) : null;
+		$scope  = self::vwv_host_scope( 'wpforms', $form, $file );
+		$field  = is_wp_error( $scope ) ? '' : ( $scope['token_field'] ?? '' );
+		$native = isset( $_POST['wpforms']['id'] ) && is_string( $_POST['wpforms']['id'] ) ? sanitize_text_field( wp_unslash( $_POST['wpforms']['id'] ) ) : '';
+		$secret = isset( $_POST['wpforms']['fields'][ $field ] ) && is_string( $_POST['wpforms']['fields'][ $field ] ) ? filter_var( wp_unslash( $_POST['wpforms']['fields'][ $field ] ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/^[a-f0-9]{64}$/D' ) ) ) : false;
+		if ( ! is_array( $data ) || ! empty( $data['settings']['ajax_submit'] ) || (string) $form !== $native || ! is_string( $secret ) || ! VWV_Forms::vwv_wpforms_submission_current( $form, $file, $secret ) ) {
+			self::vwv_page( self::vwv_error( 'entry' ) );
+			exit;
+		}
+
+		// Native WPForms handles this request on wp and retains its own validation or confirmation.
+		add_action(
+			'template_redirect',
+			static function () use ( $form, $file, $field, $secret ) {
+				self::vwv_wpforms_response( $form, $file, $field, $secret );
+			},
+			0
+		);
+	}
+
+	/**
+	 * Prints the provider's actual result with the separate protected status action.
+	 *
+	 * @since 1.0.0
+	 * @param int    $form Native form ID.
+	 * @param int    $file Requested file or zero.
+	 * @param string $field Configured continuation field.
+	 * @param string $secret Already verified live continuation submitted to the provider.
+	 * @return never
+	 */
+	private static function vwv_wpforms_response( int $form, int $file, string $field, string $secret ): never {
+		$head = self::vwv_prepare_form( 'wpforms', $form );
+		if ( is_wp_error( $head ) ) {
+			self::vwv_page( $head );
+			exit;
+		}
+		self::$vwv_render = array(
+			'adapter' => 'wpforms',
+			'form'    => $form,
+			'field'   => $field,
+			'token'   => $secret,
+		);
+		add_filter( 'wpforms_field_properties', array( __CLASS__, 'vwv_wpforms_value' ), 30, 3 );
+		ob_start();
+		try {
+			self::vwv_wpforms_display( $form, $file );
+			$html = ob_get_contents();
+		} finally {
+			ob_end_clean();
+			remove_filter( 'wpforms_field_properties', array( __CLASS__, 'vwv_wpforms_value' ), 30 );
+			self::$vwv_render = array();
+		}
+		self::vwv_page( $html . self::vwv_entry_form( 'wpforms', $form, $file ), true );
+		exit;
+	}
+
+	/**
 	 * Builds initial POST entry and a separate nonce-protected result lookup.
 	 *
 	 * @since 1.0.0
@@ -1005,6 +1252,23 @@ final class VWV_Forms_UI {
 	}
 
 	/**
+	 * Prevents caching on the private native form response.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	private static function vwv_host_headers() {
+		nocache_headers();
+		header( 'Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0' );
+		header( 'Referrer-Policy: no-referrer' );
+		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
+		self::$vwv_private = true;
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
+	}
+
+	/**
 	 * Handles the actual native private host before any provider head output.
 	 *
 	 * @since 1.0.0
@@ -1041,14 +1305,7 @@ final class VWV_Forms_UI {
 		if ( headers_sent() ) {
 			return;
 		}
-		nocache_headers();
-		header( 'Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0' );
-		header( 'Referrer-Policy: no-referrer' );
-		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
-		self::$vwv_private = true;
-		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
-			define( 'DONOTCACHEPAGE', true );
-		}
+		self::vwv_host_headers();
 		$operation = isset( $_POST['operation'] ) && is_string( $_POST['operation'] ) ? filter_var( wp_unslash( $_POST['operation'] ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*\z/uD' ) ) ) : '';
 		if ( isset( $_POST['operation'] ) && ( ! is_string( $operation ) || strlen( $operation ) > 16 ) ) {
 			self::vwv_page( self::vwv_error( 'operation' ) );
@@ -1091,7 +1348,10 @@ final class VWV_Forms_UI {
 				self::vwv_page( $head );
 				return;
 			}
-			self::vwv_page( self::vwv_render_form( $adapter, $form, $file, $values['grant'] ) . self::vwv_entry_form( $adapter, $form, $file ), true );
+			self::vwv_page(
+				self::vwv_render_form( $adapter, $form, $file, $values['grant'] ) . self::vwv_entry_form( $adapter, $form, $file ),
+				'ninja_forms' !== $adapter
+			);
 			return;
 		}
 		if ( '' !== $operation ) {

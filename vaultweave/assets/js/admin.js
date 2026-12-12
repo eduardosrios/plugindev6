@@ -26,6 +26,163 @@
         });
     });
 
+    function attachLinkCopy() {
+        var button = root.querySelector('[data-vwv-copy-link]');
+        var field = root.querySelector('#vwv-issued-url');
+        var status = root.querySelector('[data-vwv-copy-status]');
+
+        if (!button || !field || !status) {
+            return;
+        }
+
+        function selectLink() {
+            field.focus();
+            field.select();
+            status.textContent = button.getAttribute('data-selected');
+        }
+
+        button.addEventListener('click', function () {
+            var clipboard = window.navigator.clipboard;
+            if (!clipboard || typeof clipboard.writeText !== 'function') {
+                selectLink();
+                return;
+            }
+            clipboard.writeText(field.value).then(function () {
+                status.textContent = button.getAttribute('data-copied');
+            }, selectLink);
+        });
+    }
+
+    attachLinkCopy();
+
+    function attachPasswordGenerator() {
+        var tools = root.querySelector('[data-vwv-password-tools]');
+        var crypto = window.crypto;
+        var form;
+        var field;
+        var generate;
+        var reveal;
+        var status;
+        var showLabel;
+        var generated = false;
+
+        if (!tools || !crypto || typeof crypto.getRandomValues !== 'function') {
+            return;
+        }
+        form = tools.closest('form');
+        if (!form || !form.querySelector('input[name="vwv_operation"][value="save_policy"]')) { return; }
+        field = form.querySelector('input[name="vwv_password"]');
+        generate = tools.querySelector('[data-vwv-password-generate]');
+        reveal = tools.querySelector('[data-vwv-password-reveal]');
+        status = tools.querySelector('[data-vwv-password-status]');
+        if (!field || field.type !== 'password' || !generate || !reveal || !status ||
+            generate.getAttribute('aria-controls') !== field.id || reveal.getAttribute('aria-controls') !== field.id) {
+            return;
+        }
+        showLabel = reveal.textContent;
+
+        function showPassword(show) {
+            field.type = show ? 'text' : 'password';
+            reveal.textContent = show ? reveal.getAttribute('data-hide-label') : showLabel;
+        }
+
+        function updateReveal() {
+            reveal.disabled = field.value === '';
+            if (reveal.disabled) { showPassword(false); }
+        }
+
+        generate.addEventListener('click', function () {
+            var bytes;
+            var password = '';
+            var index;
+            if (field.value !== '') {
+                status.textContent = status.getAttribute('data-filled');
+                return;
+            }
+            try {
+                bytes = crypto.getRandomValues(new Uint8Array(18));
+            } catch (error) {
+                status.textContent = status.getAttribute('data-failed');
+                return;
+            }
+            for (index = 0; index < bytes.length; index += 1) {
+                password += ('0' + bytes[index].toString(16)).slice(-2);
+            }
+            field.value = password;
+            generated = true;
+            showPassword(false);
+            updateReveal();
+            status.textContent = status.getAttribute('data-generated');
+        });
+        reveal.addEventListener('click', function () {
+            if (field.value !== '') { showPassword(field.type === 'password'); }
+        });
+        field.addEventListener('input', function () {
+            updateReveal();
+            status.textContent = '';
+        });
+        window.addEventListener('pagehide', function () {
+            if (generated) { field.value = ''; }
+            generated = false;
+            showPassword(false);
+            updateReveal();
+            status.textContent = '';
+        });
+        updateReveal();
+        tools.hidden = false;
+    }
+
+    attachPasswordGenerator();
+
+    function attachBulkLinks() {
+        var add = root.querySelector('[data-vwv-bulk-add]');
+        if (!add) {
+            return;
+        }
+        var form = add.closest('form');
+        var rows = form.querySelector('[data-vwv-bulk-rows]');
+        var template = form.querySelector('[data-vwv-bulk-template]');
+        var nextIndex = 1;
+
+        function syncButtons() {
+            add.hidden = rows.children.length >= 10;
+            Array.prototype.forEach.call(rows.querySelectorAll('[data-vwv-bulk-remove]'), function (button) {
+                button.hidden = rows.children.length === 1;
+            });
+        }
+
+        add.addEventListener('click', function () {
+            if (rows.children.length >= 10) {
+                return;
+            }
+            var row = template.content.firstElementChild.cloneNode(true);
+            Array.prototype.forEach.call(row.querySelectorAll('[name], [id], [for], [aria-describedby]'), function (element) {
+                ['name', 'id', 'for', 'aria-describedby'].forEach(function (attribute) {
+                    if (element.hasAttribute(attribute)) {
+                        var value = element.getAttribute(attribute);
+                        element.setAttribute(attribute, value.replace(/__index__/g, String(nextIndex)));
+                    }
+                });
+            });
+            nextIndex += 1;
+            rows.appendChild(row);
+            syncButtons();
+            row.querySelector('select').focus();
+        });
+
+        rows.addEventListener('click', function (event) {
+            var button = event.target.closest('[data-vwv-bulk-remove]');
+            if (button && rows.children.length > 1) {
+                button.closest('[data-vwv-bulk-row]').remove();
+                syncButtons();
+                add.focus();
+            }
+        });
+        syncButtons();
+    }
+
+    attachBulkLinks();
+
     function finishClose() {
         if (!modal || !modal.hasAttribute('data-vwv-closing')) {
             return;
@@ -59,7 +216,8 @@
     function openModal(form, button) {
         var action = form.querySelector('[name="action"]');
         var operation = form.querySelector('[name="vwv_operation"]');
-        var demoRemove = action && operation && action.value === 'vwv_demos' && operation.value === 'remove';
+        var isRevoke = action && operation && action.value === 'vwv_action' && operation.value === 'revoke_link';
+        var label = button.textContent.trim();
         if (!modal || !dialog) {
             return false;
         }
@@ -72,8 +230,8 @@
             priorFocus = document.activeElement;
             priorOverflow = document.body.style.overflow;
         }
-        modal.querySelector('#vwv-modal-title').textContent = demoRemove ? button.textContent : modalLabels.title;
-        modal.querySelector('[data-vwv-modal-confirm]').textContent = demoRemove ? button.textContent : modalLabels.confirm;
+        modal.querySelector('#vwv-modal-title').textContent = isRevoke ? modalLabels.title : label;
+        modal.querySelector('[data-vwv-modal-confirm]').textContent = isRevoke ? modalLabels.confirm : label;
         modal.querySelector('[data-vwv-modal-message]').textContent = button.getAttribute('data-vwv-confirm');
         modal.querySelector('[data-vwv-modal-result]').hidden = true;
         modal.hidden = false;

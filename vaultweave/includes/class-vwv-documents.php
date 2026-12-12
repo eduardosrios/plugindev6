@@ -32,6 +32,38 @@ final class VWV_Documents {
 	const VWV_MAX_TEXT = 2097152;
 
 	/**
+	 * File extensions handled by the Office and OpenDocument reader.
+	 *
+	 * @since 1.0.0
+	 * @var string[]
+	 */
+	private const VWV_OFFICE_EXTENSIONS = array( 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp' );
+
+	/**
+	 * File extensions handled by the plain UTF-8 text reader.
+	 *
+	 * @since 1.0.0
+	 * @var string[]
+	 */
+	private const VWV_TEXT_EXTENSIONS = array( 'txt', 'csv', 'md' );
+
+	/**
+	 * Canonical job type for one current local document index.
+	 *
+	 * @since 1.0.0
+	 * @var string
+	 */
+	private const VWV_INDEX_JOB = 'document_index';
+
+	/**
+	 * Current manager-initiated execution, bound to this request only.
+	 *
+	 * @since 1.0.0
+	 * @var array|null
+	 */
+	private static ?array $vwv_index_request = null;
+
+	/**
 	 * Authorizes the actual actor to manage a file.
 	 *
 	 * @since 1.0.0
@@ -159,6 +191,166 @@ final class VWV_Documents {
 	}
 
 	/**
+	 * Checks the shared scope of the native document field editor.
+	 *
+	 * @since 1.0.0
+	 * @param int   $file Actual native file ID.
+	 * @param array $record Current internal record.
+	 * @return bool Whether the current manager may edit one document field.
+	 */
+	public static function vwv_document_field_editable( int $file, array $record ): bool {
+		return $file > 0 && ( $record['id'] ?? null ) === $file && 'private' === get_post_status( $file ) && 'protected' === ( $record['status'] ?? null ) && ! isset( $record['integration']['package'] ) && empty( $record['integration']['import_pending'] ) && get_current_user_id() > 0 && current_user_can( 'manage_vwv' );
+	}
+
+	/**
+	 * Binds public display approval to one exact canonical typed definition.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Actual native file ID.
+	 * @param string $key Canonical document field key.
+	 * @param mixed  $definition Current private field definition.
+	 * @return string Versioned digest, or empty on an invalid definition.
+	 */
+	public static function vwv_library_field_approval( int $file, string $key, mixed $definition ): string {
+		$clean = self::vwv_validate_fields( array( $key => $definition ) );
+		if ( $file < 1 || is_wp_error( $clean ) || $definition !== $clean[ $key ] ) {
+			return '';
+		}
+		$encoded = wp_json_encode( array( $file, $key, self::vwv_exact_field_value( $definition ) ) );
+		return is_string( $encoded ) ? 'v1:' . hash( 'sha256', $encoded ) : '';
+	}
+
+	/**
+	 * Formats a finite decimal without losing its stored numeric value.
+	 *
+	 * @since 1.0.0
+	 * @param float $value Stored numeric value.
+	 * @return string Locale-independent display text, or empty on invalid input.
+	 */
+	public static function vwv_library_number_text( float $value ): string {
+		if ( ! is_finite( $value ) ) {
+			return '';
+		}
+		$decimal = wp_json_encode( $value, JSON_PRESERVE_ZERO_FRACTION );
+		if ( is_string( $decimal ) && pack( 'E', (float) $decimal ) === pack( 'E', $value ) ) {
+			return $decimal;
+		}
+		for ( $digits = 1; $digits <= 17; ++$digits ) {
+			$decimal = sprintf( '%.*h', $digits, $value );
+			if ( pack( 'E', (float) $decimal ) === pack( 'E', $value ) ) {
+				return strpbrk( $decimal, '.eE' ) ? $decimal : $decimal . '.0';
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Binds the form to the current value and its exact visibility approval.
+	 *
+	 * @since 1.0.0
+	 * @param array  $record Current internal record.
+	 * @param string $key Canonical field key.
+	 * @return string Expected state of the field the manager selected.
+	 */
+	public static function vwv_document_field_expected( array $record, string $key ): string {
+		$fields   = $record['fields'] ?? array();
+		$approval = $record['library_fields'] ?? array();
+		if ( ! is_array( $fields ) || ! array_key_exists( $key, $fields ) ) {
+			return 'new';
+		}
+		return hash( 'sha256', maybe_serialize( array( $record['id'], $key, self::vwv_exact_field_value( $fields[ $key ] ), is_array( $approval ) ? ( $approval[ $key ] ?? null ) : null ) ) );
+	}
+
+	/**
+	 * Saves a typed field and its explicit library approval in one record change.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Actual native file ID.
+	 * @param string $key Canonical field key.
+	 * @param array  $definition One typed document field.
+	 * @param bool   $visible Explicit manager choice.
+	 * @param string $expected Expected state from the actual editor.
+	 * @return array|WP_Error Saved internal record or an input/authority error.
+	 */
+	public static function vwv_save_document_field( int $file, string $key, array $definition, bool $visible, string $expected ): array|WP_Error {
+		$actor  = get_current_user_id();
+		$record = self::vwv_authorize( $file, $actor );
+		$denied = new WP_Error( 'vwv_document_field_permission', __( 'Only a manager can edit fields for this protected file.', 'vaultweave' ) );
+		if ( is_wp_error( $record ) || ! self::vwv_document_field_editable( $file, $record ) ) {
+			return $denied;
+		}
+		$clean = self::vwv_validate_fields( array( $key => $definition ) );
+		if ( is_wp_error( $clean ) ) {
+			return $clean;
+		}
+		return VWV_Store::vwv_notice_record(
+			$file,
+			static function ( $candidate ) use ( $actor, $file, $key, $clean, $visible, $expected, $denied ) {
+				if ( get_current_user_id() !== $actor || ! self::vwv_document_field_editable( $file, $candidate ) ) {
+					return $denied;
+				}
+				$fields = $candidate['fields'] ?? array();
+				if ( ! is_array( $fields ) || ! hash_equals( self::vwv_document_field_expected( $candidate, $key ), $expected ) ) {
+					return new WP_Error( 'vwv_document_field_changed', __( 'This field changed. Reload it before saving again.', 'vaultweave' ) );
+				}
+				$field          = self::vwv_preserve_text_newlines( $clean[ $key ], $fields[ $key ] ?? null );
+				$fields[ $key ] = $field;
+				if ( count( $fields ) > 40 ) {
+					return new WP_Error( 'vwv_field_limit', __( 'Use no more than 40 document fields.', 'vaultweave' ) );
+				}
+				$approvals = $candidate['library_fields'] ?? array();
+				$approvals = is_array( $approvals ) ? array_intersect_key( $approvals, $fields ) : array();
+				unset( $approvals[ $key ] );
+				if ( $visible ) {
+					$digest = self::vwv_library_field_approval( $file, $key, $field );
+					if ( '' === $digest ) {
+						return new WP_Error( 'vwv_document_field_approval', __( 'This field could not be approved for display.', 'vaultweave' ) );
+					}
+					$approvals[ $key ] = $digest;
+				}
+				return array(
+					'fields'         => $fields,
+					'library_fields' => $approvals,
+				);
+			},
+			array(
+				'kind'      => 'edit',
+				'operation' => 'fields:' . wp_generate_uuid4(),
+				'first'     => false,
+			)
+		);
+	}
+
+	/**
+	 * Encodes finite floats by bits for exact hashes at any PHP display precision.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $field Current field definition.
+	 * @return mixed Definition with an exact float encoding when needed.
+	 */
+	private static function vwv_exact_field_value( mixed $field ): mixed {
+		if ( is_float( $field['value'] ?? null ) ) {
+			$field['value'] = array( bin2hex( pack( 'E', $field['value'] ) ) );
+		}
+		return $field;
+	}
+
+	/**
+	 * Preserves stored line endings when the browser submitted the same text.
+	 *
+	 * @since 1.0.0
+	 * @param array $field Validated submitted definition.
+	 * @param mixed $previous Previously stored definition.
+	 * @return array Text-preserving submitted definition.
+	 */
+	private static function vwv_preserve_text_newlines( array $field, mixed $previous ): array {
+		if ( 'text' === $field['type'] && 'text' === ( $previous['type'] ?? null ) && is_string( $previous['value'] ?? null ) && str_replace( array( "\r\n", "\r" ), "\n", $previous['value'] ) === $field['value'] ) {
+			$field['value'] = $previous['value'];
+		}
+		return $field;
+	}
+
+	/**
 	 * Checks an exact Gregorian date without coercing malformed values.
 	 *
 	 * @since 1.0.0
@@ -218,9 +410,25 @@ final class VWV_Documents {
 	 * @return array|WP_Error Format and one-based pages, or explicit failure.
 	 */
 	public static function vwv_extract( $id, $actor = 0 ) {
+		return self::vwv_extract_source( $id, $actor );
+	}
+
+	/**
+	 * Uses the existing authorized reader with an optional exact current binding.
+	 *
+	 * @since 1.0.0
+	 * @param int        $id     Current managed file.
+	 * @param int        $actor  Actual current actor or zero.
+	 * @param array|null $source Expected primary document for a queued job.
+	 * @return array|WP_Error Extraction result or explicit failure.
+	 */
+	private static function vwv_extract_source( $id, $actor, ?array $source = null ) {
 		$record = self::vwv_authorize( $id, $actor );
 		if ( is_wp_error( $record ) ) {
 			return $record;
+		}
+		if ( null !== $source && self::vwv_index_source( $record ) !== $source ) {
+			return self::vwv_index_changed();
 		}
 		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array( $id ) ) : new WP_Error( 'vwv_purchase_unavailable', __( 'Current paid access preparation is unavailable.', 'vaultweave' ) );
 		if ( is_wp_error( $prepared ) ) {
@@ -228,8 +436,8 @@ final class VWV_Documents {
 		}
 		return VWV_File_Runtime::vwv_with_plaintext(
 			$id,
-			'',
-			'',
+			$source['version'] ?? '',
+			$source['member_id'] ?? '',
 			'extract',
 			array(),
 			static function ( $bytes, $identity ) {
@@ -456,6 +664,20 @@ final class VWV_Documents {
 	 * @return array|WP_Error Saved index state or an extraction/transition error.
 	 */
 	public static function vwv_index( $id, $actor = 0 ) {
+		return self::vwv_build_index( $id, $actor );
+	}
+
+	/**
+	 * Builds the immediate or exact queued index through the same byte workflow.
+	 *
+	 * @since 1.0.0
+	 * @param int           $id       Current managed file.
+	 * @param int           $actor    Actual current actor or zero.
+	 * @param array|null    $expected Optional queued immutable primary member.
+	 * @param callable|null $live     Optional check of the actual worker claim.
+	 * @return array|WP_Error Saved index state or explicit failure.
+	 */
+	private static function vwv_build_index( $id, $actor, ?array $expected = null, ?callable $live = null ) {
 		$record = self::vwv_authorize( $id, $actor );
 		if ( is_wp_error( $record ) ) {
 			return $record;
@@ -464,8 +686,11 @@ final class VWV_Documents {
 		$source        = self::vwv_index_source( $record );
 		$had_index     = array_key_exists( 'index', $record );
 		$old_index     = $record['index'] ?? null;
-		$result        = self::vwv_extract( $id, $actor );
-		$failed        = is_wp_error( $result );
+		if ( null !== $expected && $expected !== $source ) {
+			return self::vwv_index_changed();
+		}
+		$result = self::vwv_extract_source( $id, $actor, $expected );
+		$failed = is_wp_error( $result );
 		if ( $failed && is_wp_error( $source ) ) {
 			return $result;
 		}
@@ -501,16 +726,20 @@ final class VWV_Documents {
 		if ( is_wp_error( $authorized ) ) {
 			return $authorized;
 		}
-		$manager = user_can( $current_actor, 'manage_vwv' );
-		$own     = user_can( $current_actor, 'manage_own_vwv' );
-		$saved   = VWV_Store::vwv_mutate_record(
+		if ( null !== $expected && ( $source !== $expected || ! $live() || true !== VWV_Policy::vwv_check( $id, $current_actor ) ) ) {
+			return self::vwv_index_changed();
+		}
+		$manager       = user_can( $current_actor, 'manage_vwv' );
+		$own           = user_can( $current_actor, 'manage_own_vwv' );
+		$compare_index = $failed || null !== $expected;
+		$saved         = VWV_Store::vwv_mutate_record(
 			$id,
-			static function ( $candidate ) use ( $id, $source, $index, $current_actor, $manager, $own, $failed, $had_index, $old_index ) {
+			static function ( $candidate ) use ( $id, $source, $index, $current_actor, $manager, $own, $compare_index, $had_index, $old_index ) {
 				if ( ( $candidate['id'] ?? null ) !== $id || ( ! $manager && ( ! $own || ( $candidate['owner'] ?? null ) !== $current_actor ) ) ) {
 					return new WP_Error( 'vwv_document_permission', __( 'You cannot manage this file.', 'vaultweave' ) );
 				}
 				$identity = self::vwv_index_source( $candidate );
-				if ( is_wp_error( $identity ) || $identity !== $source || ( $failed && ( array_key_exists( 'index', $candidate ) !== $had_index || ( $candidate['index'] ?? null ) !== $old_index ) ) ) {
+				if ( is_wp_error( $identity ) || $identity !== $source || ( $compare_index && ( array_key_exists( 'index', $candidate ) !== $had_index || ( $candidate['index'] ?? null ) !== $old_index ) ) ) {
 					return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
 				}
 				return array( 'index' => $index );
@@ -530,6 +759,294 @@ final class VWV_Documents {
 	}
 
 	/**
+	 * Registers the authenticated one-file indexing worker.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_register_index_jobs(): void {
+		VWV_Jobs::vwv_register_handler(
+			self::VWV_INDEX_JOB,
+			self::vwv_prepare_index_job( ... ),
+			self::vwv_execute_index_job( ... ),
+			true,
+			self::vwv_index_job_dispatchable( ... )
+		);
+	}
+
+	/**
+	 * Persists or reopens the canonical job for one exact current document.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Selected managed file.
+	 * @return array|WP_Error Current manager-safe index and queue state.
+	 */
+	public static function vwv_queue_index( int $file ) {
+		$scope = self::vwv_index_job_scope( $file );
+		if ( is_wp_error( $scope ) ) {
+			return $scope;
+		}
+		$status = self::vwv_index_job_status( $scope );
+		if ( is_wp_error( $status ) || $status['job'] || in_array( $status['status'], array( 'indexed', 'unsupported' ), true ) ) {
+			return $status;
+		}
+
+		$payload = $scope['payload'];
+		$job     = VWV_Store::vwv_job( self::VWV_INDEX_JOB, $payload, self::vwv_index_job_key( $payload ) );
+		if ( is_wp_error( $job ) ) {
+			return $job;
+		}
+		$status = self::vwv_index_status( $file );
+		if ( is_wp_error( $status ) ) {
+			return $status;
+		}
+		return $status['job'] === $job ? $status : self::vwv_index_changed();
+	}
+
+	/**
+	 * Reads the actual current index and exact requester-owned job without effects.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Selected managed file.
+	 * @return array|WP_Error Current manager-safe index and queue state.
+	 */
+	public static function vwv_index_status( int $file ) {
+		$scope = self::vwv_index_job_scope( $file );
+		return is_wp_error( $scope ) ? $scope : self::vwv_index_job_status( $scope );
+	}
+
+	/**
+	 * Runs only the current requester-owned job from an authenticated action.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Selected managed file.
+	 * @param int $job  Exact canonical job.
+	 * @return array|WP_Error Current manager-safe index and queue state.
+	 */
+	public static function vwv_run_index( int $file, int $job ) {
+		$scope = self::vwv_index_job_scope( $file );
+		if ( is_wp_error( $scope ) ) {
+			return $scope;
+		}
+		$status = self::vwv_index_job_status( $scope );
+		if ( is_wp_error( $status ) ) {
+			return $status;
+		}
+		if ( $job < 1 || $status['job'] !== $job || null !== self::$vwv_index_request ) {
+			return self::vwv_index_changed();
+		}
+		if ( ! $status['can_run'] ) {
+			return $status;
+		}
+
+		self::$vwv_index_request = array(
+			'job'     => $job,
+			'payload' => $scope['payload'],
+			'session' => $scope['session'],
+		);
+		try {
+			$result = VWV_Jobs::vwv_run( $job );
+		} finally {
+			self::$vwv_index_request = null;
+		}
+		return is_wp_error( $result ) ? $result : self::vwv_index_status( $file );
+	}
+
+	/**
+	 * Reads an authenticated manager's current protected primary document.
+	 *
+	 * @since 1.0.0
+	 * @param int $file Selected managed file.
+	 * @return array|WP_Error Request-local identity, current record and session.
+	 */
+	private static function vwv_index_job_scope( int $file ) {
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		if ( $actor < 1 || '' === $session || wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) || ! current_user_can( 'manage_vwv' ) ) {
+			return new WP_Error( 'vwv_index_job_authority', __( 'Sign in as a VaultWeave manager to use the indexing queue.', 'vaultweave' ) );
+		}
+		$record = self::vwv_authorize( $file, $actor );
+		if ( is_wp_error( $record ) ) {
+			return $record;
+		}
+		$source = self::vwv_index_source( $record );
+		if ( is_wp_error( $source ) || 'private' !== get_post_status( $file ) ) {
+			return self::vwv_index_changed();
+		}
+		return array(
+			'payload' => array(
+				'actor' => $actor,
+				'file'  => $file,
+			) + $source,
+			'record'  => $record,
+			'session' => $session,
+		);
+	}
+
+	/**
+	 * Derives the existing registry's logical key for this typed document job.
+	 *
+	 * @since 1.0.0
+	 * @param array $payload Actual requester and immutable source identity.
+	 * @return string Deterministic job key.
+	 */
+	private static function vwv_index_job_key( array $payload ): string {
+		return implode( ':', $payload );
+	}
+
+	/**
+	 * Resolves the protected manager view from the actual current record and registry.
+	 *
+	 * @since 1.0.0
+	 * @param array $scope Current requester and protected document.
+	 * @return array|WP_Error Manager-safe view without payload or text.
+	 */
+	private static function vwv_index_job_status( array $scope ) {
+		$payload = $scope['payload'];
+		$state   = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$key = hash( 'sha256', self::VWV_INDEX_JOB . ':' . self::vwv_index_job_key( $payload ) );
+		$job = $state['jobs'][ $key ] ?? 0;
+		if ( ! is_array( $state['jobs'] ?? array() ) || ! is_int( $job ) || $job < 0 ) {
+			return self::vwv_index_changed();
+		}
+		$operation = $job ? VWV_Jobs::vwv_status( $job, self::VWV_INDEX_JOB, $payload, true ) : array();
+		if ( is_wp_error( $operation ) ) {
+			return $operation;
+		}
+		$job_status = $operation['status'] ?? '';
+		$status     = self::vwv_index_result( $scope['record'], $payload );
+		if ( ! in_array( $status, array( 'indexed', 'unsupported' ), true ) ) {
+			$status = match ( $job_status ) {
+				'pending', 'blocked' => 'queued',
+				'running' => 'indexing',
+				'uncertain' => 'uncertain',
+				'error', 'complete' => 'failed',
+				default => $status,
+			};
+		}
+		return array(
+			'file'       => $payload['file'],
+			'job'        => $job,
+			'status'     => $status,
+			'job_status' => $job_status,
+			'can_run'    => true === ( $operation['due_now'] ?? false ),
+		);
+	}
+
+	/**
+	 * Identifies only recorded extraction outcomes for this exact current source.
+	 *
+	 * @since 1.0.0
+	 * @param array $record  Current managed record.
+	 * @param array $payload Exact queued or projected identity.
+	 * @return string Current persisted index state.
+	 */
+	private static function vwv_index_result( array $record, array $payload ): string {
+		$index = $record['index'] ?? null;
+		if ( ! is_array( $index ) || ( $index['version'] ?? null ) !== $payload['version'] || ( $index['member_id'] ?? null ) !== $payload['member_id'] || ( $index['sha256'] ?? null ) !== $payload['sha256'] ) {
+			return 'not_indexed';
+		}
+		if ( 'ready' === ( $index['status'] ?? null ) && is_array( $index['pages'] ?? null ) && $index['pages'] ) {
+			return 'indexed';
+		}
+		return in_array( $index['error'] ?? null, array( 'vwv_extract_unsupported', 'vwv_extract_no_text', 'vwv_pdf_unsupported', 'vwv_pdf_encrypted', 'vwv_pdf_no_text' ), true ) && 'failed' === ( $index['status'] ?? null ) ? 'unsupported' : 'failed';
+	}
+
+	/**
+	 * Checks the exact request-local dispatch without acquiring or changing a claim.
+	 *
+	 * @since 1.0.0
+	 * @param array $payload Exact durable input.
+	 * @param int   $job     Canonical job ID.
+	 * @return bool Whether the authorized action selected this exact job.
+	 */
+	private static function vwv_index_job_dispatchable( array $payload, int $job ): bool {
+		$request = self::$vwv_index_request;
+		return null !== $request && $request['job'] === $job && $request['payload'] === $payload;
+	}
+
+	/**
+	 * Validates the request, current source and the prepared native claim.
+	 *
+	 * @since 1.0.0
+	 * @param array $payload Exact durable input.
+	 * @param int   $job     Canonical job ID.
+	 * @return array|WP_Error Validated input or closed prerequisite failure.
+	 */
+	private static function vwv_prepare_index_job( array $payload, int $job ) {
+		if ( ! self::vwv_index_job_dispatchable( $payload, $job ) ) {
+			return self::vwv_index_changed();
+		}
+		$scope = self::vwv_index_job_scope( $payload['file'] );
+		if ( is_wp_error( $scope ) || $scope['payload'] !== $payload || self::$vwv_index_request['session'] !== $scope['session'] ) {
+			return self::vwv_index_changed();
+		}
+		$size = $scope['record']['versions'][ $payload['version'] ]['members'][0]['size'] ?? null;
+		if ( ! is_int( $size ) || $size < 1 || $size > self::VWV_MAX_INPUT ) {
+			return new WP_Error( 'vwv_extract_size', __( 'Local extraction accepts nonempty files up to 16 MiB.', 'vaultweave' ) );
+		}
+		$status = VWV_Jobs::vwv_status( $job, self::VWV_INDEX_JOB, $payload );
+		return ! is_wp_error( $status ) && 'running' === $status['status'] ? $payload : self::vwv_index_changed();
+	}
+
+	/**
+	 * Builds or confirms one exact index while its authenticated claim is live.
+	 *
+	 * @since 1.0.0
+	 * @param array $prepared Exact typed input confirmed at preparation.
+	 * @param array $payload  Exact durable input.
+	 * @param int   $job      Canonical job ID.
+	 * @return bool Whether the current document reached a verified terminal result.
+	 */
+	private static function vwv_execute_index_job( array $prepared, array $payload, int $job ): bool {
+		$live = static function () use ( $payload, $job ): bool {
+			return self::vwv_index_job_dispatchable( $payload, $job ) && wp_get_session_token() === self::$vwv_index_request['session'] && get_current_user_id() === $payload['actor'] && current_user_can( 'manage_vwv' ) && VWV_Jobs::vwv_is_executing_identity( self::VWV_INDEX_JOB, $job, $payload );
+		};
+		if ( $prepared !== $payload || ! $live() || is_wp_error( self::vwv_prepare_index_job( $payload, $job ) ) ) {
+			return false;
+		}
+
+		$file    = $payload['file'];
+		$actor   = $payload['actor'];
+		$current = self::vwv_index_job_scope( $file );
+		if ( is_wp_error( $current ) || $current['payload'] !== $payload || ! $live() ) {
+			return false;
+		}
+		if ( ! in_array( self::vwv_index_result( $current['record'], $payload ), array( 'indexed', 'unsupported' ), true ) ) {
+			$source = array_intersect_key(
+				$payload,
+				array(
+					'version'   => true,
+					'member_id' => true,
+					'sha256'    => true,
+				)
+			);
+			self::vwv_build_index( $file, $actor, $source, $live );
+		} else {
+			$prepared_access = VWV_Commerce_Runtime::vwv_prepare_consumer( array( $file ) );
+			$identity        = VWV_File_Runtime::vwv_identity( $file );
+			if ( is_wp_error( $prepared_access ) || is_wp_error( $identity ) || $identity['version'] !== $payload['version'] || $identity['id'] !== $payload['member_id'] || $identity['sha256'] !== $payload['sha256'] ) {
+				return false;
+			}
+		}
+		$current = self::vwv_index_job_scope( $file );
+		return ! is_wp_error( $current ) && $current['payload'] === $payload && $live() && true === VWV_Policy::vwv_check( $file, $actor ) && in_array( self::vwv_index_result( $current['record'], $payload ), array( 'indexed', 'unsupported' ), true );
+	}
+
+	/**
+	 * Reports unavailable or changed scope without exposing the immutable input.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Changed index or operation scope.
+	 */
+	private static function vwv_index_changed(): WP_Error {
+		return new WP_Error( 'vwv_index_changed', __( 'The document changed during indexing. Rebuild its index.', 'vaultweave' ) );
+	}
+
+	/**
 	 * Returns authorized current-version literal search hits and PDF pages.
 	 *
 	 * @since 1.0.0
@@ -540,6 +1057,40 @@ final class VWV_Documents {
 	 * @return array|WP_Error Safe ID/title/page/snippet hits or an input error.
 	 */
 	public static function vwv_search( $query, array $ids = array(), $user_id = 0, $page = 1 ) {
+		$coverage_incomplete = null;
+		return self::vwv_search_index( $query, $ids, $user_id, $page, $coverage_incomplete );
+	}
+
+	/**
+	 * Searches one admitted candidate and reports whether its content was unavailable.
+	 *
+	 * @since 1.0.0
+	 * @param string $query UTF-8 literal query of 2 to 160 bytes.
+	 * @param int    $id Exact candidate file ID from the filtered component scope.
+	 * @param int    $user_id Optional. Actual current user ID. Default zero.
+	 * @return array|WP_Error Safe hits and a generic coverage flag.
+	 */
+	public static function vwv_search_with_coverage( $query, int $id, $user_id = 0 ) {
+		$coverage_incomplete = false;
+		$hits                = self::vwv_search_index( $query, array( $id ), $user_id, 1, $coverage_incomplete );
+		return is_wp_error( $hits ) ? $hits : array(
+			'hits'                => $hits,
+			'coverage_incomplete' => $coverage_incomplete,
+		);
+	}
+
+	/**
+	 * Searches exact current content and optionally records candidate index coverage.
+	 *
+	 * @since 1.0.0
+	 * @param string    $query UTF-8 literal query.
+	 * @param int[]     $ids Exact file scope, or the existing default when empty.
+	 * @param int       $user_id Actual user ID, or zero to use the current user.
+	 * @param int       $page One-based scope page.
+	 * @param bool|null $coverage_incomplete Coverage output, or null to skip it.
+	 * @return array|WP_Error Safe hits or the existing input error.
+	 */
+	private static function vwv_search_index( $query, array $ids, $user_id, $page, ?bool &$coverage_incomplete ) {
 		$current = get_current_user_id();
 		if ( ! is_string( $query ) || strlen( trim( $query ) ) < 2 || strlen( $query ) > 160 || 1 !== preg_match( '//u', $query ) || ! is_int( $user_id ) || ( $user_id && $user_id !== $current ) || count( $ids ) > 500 || ! is_int( $page ) || $page < 1 ) {
 			return new WP_Error( 'vwv_search_query', __( 'Enter a valid search query and authorized search scope.', 'vaultweave' ) );
@@ -579,7 +1130,23 @@ final class VWV_Documents {
 			}
 			$index    = $record['index'] ?? array();
 			$manifest = VWV_File_Runtime::vwv_identity( $id );
-			if ( ! is_array( $index ) || 'ready' !== ( $index['status'] ?? '' ) || is_wp_error( $manifest ) || ( $index['version'] ?? '' ) !== ( $manifest['version'] ?? null ) || ( $index['member_id'] ?? '' ) !== $manifest['id'] || ( $index['sha256'] ?? '' ) !== $manifest['sha256'] || ! is_array( $index['pages'] ?? null ) ) {
+			if ( is_wp_error( $manifest ) ) {
+				continue;
+			}
+			$status = self::vwv_index_result(
+				$record,
+				array(
+					'version'   => $manifest['version'],
+					'member_id' => $manifest['id'],
+					'sha256'    => $manifest['sha256'],
+				)
+			);
+			if ( 'indexed' !== $status ) {
+				if ( false === $coverage_incomplete && 'unsupported' !== $status && $manifest['size'] > 0 && $manifest['size'] <= self::VWV_MAX_INPUT ) {
+					$extension           = strtolower( pathinfo( $manifest['name'], PATHINFO_EXTENSION ) );
+					$bounded_text        = $manifest['size'] <= self::VWV_MAX_TEXT && in_array( $extension, self::VWV_TEXT_EXTENSIONS, true );
+					$coverage_incomplete = 'pdf' === $extension || in_array( $extension, self::VWV_OFFICE_EXTENSIONS, true ) || $bounded_text;
+				}
 				continue;
 			}
 			foreach ( $index['pages'] as $page => $text ) {
@@ -863,7 +1430,7 @@ final class VWV_Documents {
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
-		$verified = VWV_File_Services::vwv_verify_member( $id );
+		$verified = VWV_File_Services::vwv_verify_member( $id, '', '', array(), true );
 		$result   = array(
 			'status'   => 'unavailable',
 			'checked'  => time(),
@@ -917,9 +1484,10 @@ final class VWV_Documents {
 	 * @since 1.0.0
 	 * @param array $ids Explicit bounded file IDs, at most 100.
 	 * @param int   $actor Optional. Current actor ID. Default zero.
+	 * @param bool  $check_boundary Whether to observe the separate HTTP boundary.
 	 * @return array|WP_Error Per-file safe findings or an input error.
 	 */
-	public static function vwv_health( array $ids, $actor = 0 ) {
+	public static function vwv_health( array $ids, $actor = 0, bool $check_boundary = true ) {
 		if ( count( $ids ) > 100 ) {
 			return new WP_Error( 'vwv_health_scope', __( 'Check no more than 100 files at once.', 'vaultweave' ) );
 		}
@@ -939,39 +1507,43 @@ final class VWV_Documents {
 				);
 				continue;
 			}
-			$record   = VWV_Store::vwv_record( $id );
+			$record = self::vwv_authorize( $id, $actor );
+			if ( is_wp_error( $record ) || 'vwv_file_services_permission' === ( $integrity['reason'] ?? '' ) ) {
+				$results[ $id ] = array( 'status' => 'unavailable' );
+				continue;
+			}
 			$findings = array();
-			if ( null === $boundary ) {
+			if ( $check_boundary && null === $boundary ) {
 				$boundary = self::vwv_boundary_finding();
 			}
-			if ( '' !== $boundary ) {
+			if ( null !== $boundary && '' !== $boundary ) {
 				$findings[] = $boundary;
 			}
-			if ( ! is_wp_error( $record ) ) {
-				$members = $record['versions'][ $record['current'] ?? '' ]['members'] ?? array();
-				foreach ( $members as $member ) {
-					if ( isset( $member['original'] ) && is_string( $member['original'] ) && is_file( $member['original'] ) ) {
-						$findings[] = 'source_copy_present';
-						break;
-					}
+			$members = $record['versions'][ $record['current'] ?? '' ]['members'] ?? array();
+			foreach ( $members as $member ) {
+				if ( isset( $member['original'] ) && is_string( $member['original'] ) && is_file( $member['original'] ) ) {
+					$findings[] = 'source_copy_present';
+					break;
 				}
 			}
-			if ( 'verified' !== $integrity['status'] ) {
-				$findings[] = $integrity['status'];
+			$verified = 'verified' === $integrity['status'] && ( $record['current'] ?? '' ) === $integrity['version'];
+			if ( ! $verified ) {
+				$findings[] = $integrity['reason'] ?? 'unavailable';
 			}
-			if ( ! is_wp_error( $record ) && 'protected' !== ( $record['status'] ?? '' ) ) {
+			if ( 'protected' !== ( $record['status'] ?? '' ) ) {
 				$findings[] = 'protection_not_verified';
 			}
-			if ( ! class_exists( 'ZipArchive' ) || ! class_exists( 'XMLReader' ) ) {
+			$primary = $members[0]['name'] ?? '';
+			if ( is_string( $primary ) && in_array( strtolower( pathinfo( $primary, PATHINFO_EXTENSION ) ), self::VWV_OFFICE_EXTENSIONS, true ) && ( ! class_exists( 'ZipArchive' ) || ! class_exists( 'XMLReader' ) ) ) {
 				$findings[] = 'office_extraction_dependency';
 			}
-			if ( ! is_wp_error( $record ) && 'failed' === ( $record['index']['status'] ?? '' ) ) {
+			if ( 'failed' === ( $record['index']['status'] ?? '' ) ) {
 				$findings[] = 'index_failed';
 			}
 			$results[ $id ] = array(
 				'status'    => $findings ? 'attention' : 'verified',
 				'findings'  => $findings,
-				'integrity' => $integrity['status'],
+				'integrity' => $verified ? 'verified' : 'unavailable',
 			);
 		}
 		return $results;
@@ -985,7 +1557,7 @@ final class VWV_Documents {
 	 */
 	private static function vwv_extract_manifest( array $manifest ) {
 		$extension = strtolower( pathinfo( $manifest['name'], PATHINFO_EXTENSION ) );
-		if ( in_array( $extension, array( 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp' ), true ) ) {
+		if ( in_array( $extension, self::VWV_OFFICE_EXTENSIONS, true ) ) {
 			$verified = self::vwv_read( $manifest );
 			if ( is_wp_error( $verified ) ) {
 				return $verified;
@@ -1002,7 +1574,7 @@ final class VWV_Documents {
 			}
 			if ( 'pdf' === $extension ) {
 				$result = self::vwv_pdf( $bytes );
-			} elseif ( in_array( $extension, array( 'txt', 'csv', 'md' ), true ) && 1 === preg_match( '//u', $bytes ) && false === strpos( $bytes, "\0" ) ) {
+			} elseif ( in_array( $extension, self::VWV_TEXT_EXTENSIONS, true ) && 1 === preg_match( '//u', $bytes ) && false === strpos( $bytes, "\0" ) ) {
 				$result = array(
 					'format' => $extension,
 					'pages'  => array( 1 => $bytes ),

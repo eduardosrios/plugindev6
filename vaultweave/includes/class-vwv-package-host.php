@@ -810,8 +810,9 @@ final class VWV_Package_Host {
 		$rows = array();
 		$all  = true;
 		foreach ( $definition['members'] as $member ) {
-			$child = VWV_Policy::vwv_public_record( $member['file'], $actor );
-			if ( is_wp_error( $child ) ) {
+			$child    = VWV_Policy::vwv_public_record( $member['file'], $actor );
+			$settings = is_wp_error( $child ) ? $child : VWV_File_Services::vwv_settings( $member['file'] );
+			if ( is_wp_error( $settings ) || $settings['view_only'] ) {
 				$all = false;
 				continue;
 			}
@@ -825,11 +826,15 @@ final class VWV_Package_Host {
 		if ( get_current_user_id() !== $actor || wp_get_session_token() !== $session || ( $actor && '' === $session ) || VWV_Store::vwv_record( $package ) !== $record || true !== VWV_Policy::vwv_visible( $package, $actor ) ) {
 			return self::vwv_error( 'display_changed' );
 		}
-		foreach ( $rows as $row ) {
-			$current = VWV_Policy::vwv_public_record( $row['file'], $actor );
-			if ( is_wp_error( $current ) || $current['title'] !== $row['title'] || get_current_user_id() !== $actor || wp_get_session_token() !== $session ) {
+		$titles = array_column( $definition['members'], 'title', 'id' );
+		foreach ( $rows as $index => $row ) {
+			$current  = VWV_Policy::vwv_public_record( $row['file'], $actor );
+			$settings = VWV_File_Services::vwv_settings( $row['file'] );
+			if ( is_wp_error( $current ) || is_wp_error( $settings ) || $settings['view_only'] || $current['title'] !== $row['title'] || get_current_user_id() !== $actor || wp_get_session_token() !== $session ) {
 				return self::vwv_error( 'display_changed' );
 			}
+			$title                   = $titles[ $row['entry'] ];
+			$rows[ $index ]['title'] = preg_match( '/\P{Z}/u', $title ) ? $title : $row['title'];
 		}
 		$manifest = array(
 			'schema'   => 1,
@@ -841,7 +846,11 @@ final class VWV_Package_Host {
 			'url'      => wp_make_link_relative( VWV_Delivery::vwv_url( $package ) ),
 			'access'   => wp_make_link_relative( admin_url( 'admin-post.php' ) ),
 		);
-		$json     = wp_json_encode( $manifest );
+		$hint     = self::vwv_download_verification_hint( $manifest, $actor, $session );
+		if ( null !== $hint ) {
+			$manifest['downloadVerification'] = $hint;
+		}
+		$json = wp_json_encode( $manifest );
 		return ! is_string( $json ) || strlen( $json ) > 131072 ? self::vwv_error( 'display_size' ) : $manifest;
 	}
 
@@ -879,19 +888,22 @@ final class VWV_Package_Host {
 			'vwv-packages',
 			'vwvPackages',
 			array(
-				'ready'       => __( 'Choose files, complete each access check and save your download.', 'vaultweave' ),
-				'failed'      => __( 'The download or access check could not complete. Refresh current access before retrying.', 'vaultweave' ),
-				'unsupported' => __( 'This browser can save at most 64 MiB without native file streaming. Choose a smaller authorized selection or use a browser with native file saving.', 'vaultweave' ),
-				'working'     => __( 'Working. Canceling a save does not guarantee that transmitted download usage is refunded.', 'vaultweave' ),
-				'saved'       => __( 'Download saved.', 'vaultweave' ),
-				'buffered'    => __( 'Download received. Use Save downloaded file to save it; disk storage is not yet confirmed.', 'vaultweave' ),
-				'canceled'    => __( 'Canceled. Server-observed download usage may still apply.', 'vaultweave' ),
-				'link'        => __( 'Private link ID (optional)', 'vaultweave' ),
-				'token'       => __( 'Private token (optional)', 'vaultweave' ),
-				'password'    => __( 'Password for', 'vaultweave' ),
-				'checks'      => __( 'Open or refresh access checks', 'vaultweave' ),
-				'parent'      => __( 'Parent package access', 'vaultweave' ),
-				'file'        => __( 'File access', 'vaultweave' ),
+				'ready'               => __( 'Choose files, complete each access check and save your download.', 'vaultweave' ),
+				'failed'              => __( 'The download or access check could not complete. Refresh current access before retrying.', 'vaultweave' ),
+				'unsupported'         => __( 'This browser can save at most 64 MiB without native file streaming. Choose a smaller authorized selection or use a browser with native file saving.', 'vaultweave' ),
+				'working'             => __( 'Working. Canceling a save does not guarantee that transmitted download usage is refunded.', 'vaultweave' ),
+				'saved'               => __( 'Download saved.', 'vaultweave' ),
+				'buffered'            => __( 'Download received. Use Save downloaded file to save it; disk storage is not yet confirmed.', 'vaultweave' ),
+				'canceled'            => __( 'Canceled. Server-observed download usage may still apply.', 'vaultweave' ),
+				'link'                => __( 'Private link ID (optional)', 'vaultweave' ),
+				'token'               => __( 'Private token (optional)', 'vaultweave' ),
+				'password'            => __( 'Password for', 'vaultweave' ),
+				'checks'              => __( 'Open or refresh access checks', 'vaultweave' ),
+				'parent'              => __( 'Parent package access', 'vaultweave' ),
+				'file'                => __( 'File access', 'vaultweave' ),
+				'downloadVerify'      => __( 'Verify this download', 'vaultweave' ),
+				'downloadVerified'    => __( 'Verification complete. Select the same download button to save the file.', 'vaultweave' ),
+				'downloadUnsupported' => __( 'Verified ZIP downloads require a browser that supports native file saving.', 'vaultweave' ),
 			)
 		);
 	}
@@ -905,7 +917,7 @@ final class VWV_Package_Host {
 	 */
 	public static function vwv_render_downloads( $package ) {
 		$manifest = self::vwv_download_manifest( $package );
-		if ( is_wp_error( $manifest ) ) {
+		if ( is_wp_error( $manifest ) || ! $manifest['members'] ) {
 			return '<p class="vwv-package-ui">' . esc_html__( 'This package is unavailable. Refresh its current access requirements.', 'vaultweave' ) . '</p>';
 		}
 		$actor    = get_current_user_id();
@@ -1223,5 +1235,55 @@ final class VWV_Package_Host {
 			return self::vwv_bot_error( 'changed' );
 		}
 		return $row['dto'];
+	}
+
+	/**
+	 * Exposes only the current ZIP verification presentation for visible entries.
+	 *
+	 * The download controller independently revalidates the exact request.
+	 *
+	 * @since 1.0.0
+	 * @param array  $manifest Visible native package manifest.
+	 * @param int    $actor Current native reader.
+	 * @param string $session Current native session token.
+	 * @return array|false|null Hint, unavailable, or the default picker.
+	 */
+	private static function vwv_download_verification_hint( array $manifest, int $actor, string $session ): array|false|null {
+		$state = VWV_Admission::vwv_read();
+		$files = array_values( array_unique( array_column( $manifest['members'], 'file' ), SORT_REGULAR ) );
+		$scope = is_wp_error( $state ) ? $state : VWV_Gate_Configuration::vwv_selection( $state, $manifest['id'], $files );
+		if ( 'none' === $scope ) {
+			return null;
+		}
+		if ( is_wp_error( $scope ) || ! is_callable( array( 'VWV_Gate_Runtime', 'vwv_native_ready' ) ) || ! VWV_Gate_Runtime::vwv_native_ready( 'download' ) || ! is_ssl() || 1 > $actor || '' === $session || get_current_user_id() !== $actor || wp_get_session_token() !== $session ) {
+			return false;
+		}
+
+		$parent = VWV_Gate_Configuration::vwv_selection( $state, $manifest['id'] );
+		if ( is_wp_error( $parent ) ) {
+			return false;
+		}
+		$entries = array();
+		if ( 'none' === $parent ) {
+			$picked = array();
+			foreach ( $files as $file ) {
+				$member = VWV_Gate_Configuration::vwv_selection( $state, $file );
+				if ( is_wp_error( $member ) ) {
+					return false;
+				}
+				$picked[ $file ] = 'none' !== $member;
+			}
+			foreach ( $manifest['members'] as $row ) {
+				if ( $picked[ $row['file'] ] ) {
+					$entries[] = $row['entry'];
+				}
+			}
+		}
+		return array(
+			'post'    => admin_url( 'admin-post.php', 'https' ),
+			'nonce'   => wp_create_nonce( 'vwv_download_package_intent:' . $manifest['id'] . ':' . $manifest['revision'] ),
+			'parent'  => 'none' !== $parent,
+			'entries' => $entries,
+		);
 	}
 }

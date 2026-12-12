@@ -30,7 +30,14 @@ final class VWV_Store {
 			'query_var'    => false,
 			'supports'     => array( 'title', 'editor', 'author' ),
 		);
-		register_post_type( 'vwv_file', $args );
+		// VaultWeave handles file ownership and management in its own controllers.
+		register_post_type(
+			'vwv_file',
+			$args + array(
+				'capability_type' => array( 'vwv_file', 'vwv_files' ),
+				'map_meta_cap'    => false,
+			)
+		);
 		register_post_type( 'vwv_link', $args );
 		register_post_type( 'vwv_event', $args );
 		register_post_type( 'vwv_job', $args );
@@ -171,7 +178,7 @@ final class VWV_Store {
 	 * @return array|WP_Error Updated internal record or a failed transition.
 	 */
 	public static function vwv_mutate_record( $id, callable $callback ) {
-		$allowed = array( 'status', 'versions', 'current', 'attachment_id', 'source', 'fields', 'checkout', 'review', 'index', 'integrity', 'integration', 'members', 'template', 'view_only', 'stamp' );
+		$allowed = array( 'status', 'versions', 'current', 'attachment_id', 'source', 'fields', 'library_fields', 'checkout', 'review', 'index', 'integrity', 'integration', 'members', 'template', 'view_only', 'stamp' );
 		for ( $attempt = 0; $attempt < 8; ++$attempt ) {
 			wp_cache_delete( $id, 'post_meta' );
 			$rows = get_post_meta( $id, '_vwv_record', false );
@@ -200,12 +207,39 @@ final class VWV_Store {
 			if ( ! is_array( $patch ) || array_diff( array_keys( $patch ), $allowed ) ) {
 				return new WP_Error( 'vwv_record_field', __( 'The file field cannot be changed here.', 'vaultweave' ) );
 			}
+			if ( array_key_exists( 'fields', $patch ) && ! array_key_exists( 'library_fields', $patch ) && is_array( $previous['library_fields'] ?? null ) ) {
+				$patch['library_fields'] = self::vwv_retained_library_fields( $previous, $patch['fields'] );
+			}
 			$next = array_merge( $previous, $patch );
 			if ( $previous === $next || self::vwv_compare_metadata( $id, '_vwv_record', $next, $previous ) ) {
 				return self::vwv_record( $id );
 			}
 		}
 		return new WP_Error( 'vwv_busy', __( 'The file changed concurrently. Please try again.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Retains only approvals whose exact field survives an ordinary record write.
+	 *
+	 * @since 1.0.0
+	 * @param array $previous Previous internal record.
+	 * @param mixed $fields Replacement private fields.
+	 * @return array Retained approvals.
+	 */
+	private static function vwv_retained_library_fields( array $previous, mixed $fields ): array {
+		$before = $previous['fields'] ?? array();
+		if ( ! is_array( $before ) || ! is_array( $fields ) ) {
+			return array();
+		}
+		$retained = array_intersect_key( $previous['library_fields'], $before, $fields );
+		foreach ( array_keys( $retained ) as $key ) {
+			$old = $before[ $key ];
+			$new = $fields[ $key ];
+			if ( $old !== $new || ( is_float( $old['value'] ?? null ) && pack( 'E', $old['value'] ) !== pack( 'E', $new['value'] ) ) ) {
+				unset( $retained[ $key ] );
+			}
+		}
+		return $retained;
 	}
 
 	/**
@@ -572,5 +606,367 @@ final class VWV_Store {
 			}
 		}
 		return $settings;
+	}
+
+	/**
+	 * Observes every native publication and raw record without granting authority.
+	 *
+	 * The caller owns the live Source fence. Query bounds are refusal limits;
+	 * neither a missing effect nor this observational array authorizes a retry.
+	 *
+	 * @since 1.0.0
+	 * @param array $request Exact validated fourteen-field Runtime Imports request.
+	 * @param float $deadline Original absolute microtime deadline, never renewed.
+	 * @return array|WP_Error Complete typed inventory or an incomplete-state error.
+	 */
+	public static function vwv_import_publication_inventory( array $request, $deadline ) {
+		set_error_handler(
+			static function () {
+				throw new RuntimeException( 'Incomplete publication observation.' );
+			}
+		);
+		try {
+			$keys = array( 'batch', 'index', 'operation', 'claim', 'fresh', 'actor', 'root', 'revision', 'row', 'review', 'source_metadata', 'sources', 'references', 'context' );
+			if ( array_diff( array_keys( $request ), $keys ) || array_diff( $keys, array_keys( $request ) ) || ! is_string( $request['operation'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $request['operation'] ) || ! is_array( $request['context'] ) || ! is_array( $request['row'] ) || ! is_array( $request['review'] ) || ! self::vwv_import_inventory_time( $deadline ) ) {
+				return self::vwv_import_inventory_error();
+			}
+			$before = self::vwv_import_inventory_snapshot( $request['operation'], $deadline );
+			if ( is_wp_error( $before ) ) {
+				return $before;
+			}
+			$posts = array();
+			foreach ( $before['posts'] as $post ) {
+				$id     = self::vwv_import_inventory_integer( $post['ID'], 1 );
+				$author = self::vwv_import_inventory_integer( $post['post_author'], 0 );
+				if ( false === $id || false === $author || isset( $posts[ $id ] ) || 'vwv_file' !== $post['post_type'] ) {
+					return self::vwv_import_inventory_error();
+				}
+				foreach ( array( 'post_status', 'post_name', 'post_title', 'post_content' ) as $field ) {
+					if ( ! is_string( $post[ $field ] ) ) {
+						return self::vwv_import_inventory_error();
+					}
+				}
+				$posts[ $id ] = array(
+					'id'      => $id,
+					'type'    => 'vwv_file',
+					'status'  => $post['post_status'],
+					'name'    => $post['post_name'],
+					'author'  => $author,
+					'title'   => $post['post_title'],
+					'content' => $post['post_content'],
+				);
+			}
+			$raw = array();
+			foreach ( $before['metadata'] as $meta ) {
+				$id = self::vwv_import_inventory_integer( $meta['post_id'], 1 );
+				if ( false === $id || false === self::vwv_import_inventory_integer( $meta['meta_id'], 1 ) || '_vwv_record' !== $meta['meta_key'] || ! isset( $posts[ $id ] ) || isset( $raw[ $id ] ) || ! is_string( $meta['meta_value'] ) ) {
+					return self::vwv_import_inventory_error();
+				}
+				$record = self::vwv_import_inventory_decode( $meta['meta_value'], $deadline );
+				if ( is_wp_error( $record ) ) {
+					return $record;
+				}
+				$raw[ $id ] = $record;
+			}
+			$inventory = array(
+				'schema'    => 1,
+				'operation' => $request['operation'],
+				'records'   => array(),
+				'selected'  => array(),
+				'append'    => null,
+			);
+			$slug      = 'vwv-import-' . $request['operation'];
+			foreach ( $posts as $id => $post ) {
+				if ( ! isset( $raw[ $id ] ) || ! self::vwv_import_inventory_time( $deadline ) ) {
+					return self::vwv_import_inventory_error();
+				}
+				$entry                  = array(
+					'post'   => $post,
+					'record' => $raw[ $id ],
+				);
+				$inventory['records'][] = $entry;
+				$integration            = $raw[ $id ]['integration'] ?? array();
+				if ( $post['name'] === $slug || str_starts_with( $post['name'], $slug . '-' ) || ( $integration['import']['operation'] ?? null ) === $request['operation'] || ( $integration['import_pending']['operation'] ?? null ) === $request['operation'] ) {
+					$inventory['selected'][] = $id;
+				}
+				if ( ( array_key_exists( 'target', $request['context'] ) && array() !== $request['context']['target'] ) && ( $request['context']['target']['id'] ?? null ) === $id ) {
+					$inventory['append'] = array(
+						'target' => $request['context']['target'],
+						'entry'  => $entry,
+					);
+				}
+			}
+			if ( ( array_key_exists( 'target', $request['context'] ) && array() !== $request['context']['target'] ) && ! self::vwv_import_inventory_append( $inventory['append'], $request, $deadline ) ) {
+				return self::vwv_import_inventory_error();
+			}
+			$after = self::vwv_import_inventory_snapshot( $request['operation'], $deadline );
+			return ! is_wp_error( $after ) && $before === $after && self::vwv_import_inventory_time( $deadline ) ? $inventory : self::vwv_import_inventory_error();
+		} catch ( Throwable $error ) {
+			return self::vwv_import_inventory_error();
+		} finally {
+			restore_error_handler();
+		}
+	}
+
+	/**
+	 * Reads complete ordered SQL pages, including orphan and duplicate metadata.
+	 *
+	 * @since 1.0.0
+	 * @param string $operation Validated operation digest.
+	 * @param float  $deadline Original absolute deadline.
+	 * @return array|WP_Error Exact raw rows, capped by refusal rather than truncation.
+	 */
+	private static function vwv_import_inventory_snapshot( $operation, $deadline ) {
+		global $wpdb;
+		$result = array(
+			'posts'    => array(),
+			'metadata' => array(),
+		);
+		$bytes  = 0;
+		$slug   = 'vwv-import-' . $operation;
+		foreach ( array( 'posts', 'metadata' ) as $kind ) {
+			for ( $offset = 0; $offset <= 5000; $offset += 16 ) {
+				if ( ! self::vwv_import_inventory_time( $deadline ) ) {
+					return self::vwv_import_inventory_error();
+				}
+				if ( 'posts' === $kind ) {
+					$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type, post_status, post_name, post_author, CASE WHEN OCTET_LENGTH(post_title) <= 2097152 THEN post_title ELSE NULL END AS post_title, CASE WHEN OCTET_LENGTH(post_content) <= 2097152 THEN post_content ELSE NULL END AS post_content FROM {$wpdb->posts} WHERE post_type = %s OR post_name = %s OR post_name LIKE %s ORDER BY ID ASC LIMIT %d OFFSET %d", 'vwv_file', $slug, $wpdb->esc_like( $slug . '-' ) . '%', 16, $offset ), ARRAY_A );
+				} else {
+					$rows = $wpdb->get_results( $wpdb->prepare( "SELECT meta_id, post_id, meta_key, CASE WHEN OCTET_LENGTH(meta_value) <= 2097152 THEN meta_value ELSE NULL END AS meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s ORDER BY meta_id ASC LIMIT %d OFFSET %d", '_vwv_record', 16, $offset ), ARRAY_A );
+				}
+				if ( '' !== $wpdb->last_error || ! is_array( $rows ) || ! array_is_list( $rows ) || count( $rows ) > 16 || ! self::vwv_import_inventory_time( $deadline ) ) {
+					return self::vwv_import_inventory_error();
+				}
+				foreach ( $rows as $row ) {
+					if ( ! is_array( $row ) || count( $result[ $kind ] ) >= 5000 ) {
+						return self::vwv_import_inventory_error();
+					}
+					foreach ( $row as $value ) {
+						if ( ! is_string( $value ) && ! is_int( $value ) ) {
+							return self::vwv_import_inventory_error();
+						}
+						$bytes += strlen( (string) $value );
+					}
+					if ( $bytes > 16777216 ) {
+						return self::vwv_import_inventory_error();
+					}
+					$result[ $kind ][] = $row;
+				}
+				if ( count( $rows ) < 16 ) {
+					break;
+				}
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Decodes canonical native metadata with classes disabled and bounded trees.
+	 *
+	 * The sole caller runs inside the public inventory warning guard. Its catch
+	 * returns the fixed failure; its finally restores the original caller handler.
+	 *
+	 * @since 1.0.0
+	 * @param string $bytes Complete original serialized metadata.
+	 * @param float  $deadline Original absolute deadline.
+	 * @return array|WP_Error Full original record, without derived post fields.
+	 */
+	private static function vwv_import_inventory_decode( $bytes, $deadline ) {
+		if ( strlen( $bytes ) > 2097152 || ! is_serialized( $bytes ) || ! self::vwv_import_inventory_time( $deadline ) ) {
+			return self::vwv_import_inventory_error();
+		}
+		$value = unserialize(
+			$bytes,
+			array(
+				'allowed_classes' => false,
+				'max_depth'       => 64,
+			)
+		);
+		$nodes = 0;
+		return is_array( $value ) && self::vwv_import_inventory_tree( $value, $nodes, 0, $deadline ) && maybe_serialize( $value ) === $bytes && self::vwv_import_inventory_record( $value, 0 ) ? $value : self::vwv_import_inventory_error();
+	}
+
+	/**
+	 * Rejects objects, recursive data, excessive depth and expired traversal.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Native metadata subtree.
+	 * @param int   $nodes Shared visited-node count.
+	 * @param int   $depth Current array depth.
+	 * @param float $deadline Original absolute deadline.
+	 * @return bool Whether every leaf has a supported immutable PHP type.
+	 */
+	private static function vwv_import_inventory_tree( $value, &$nodes, $depth, $deadline ) {
+		++$nodes;
+		if ( $nodes > 100000 || $depth > 64 || ! self::vwv_import_inventory_time( $deadline ) ) {
+			return false;
+		}
+		if ( is_array( $value ) ) {
+			foreach ( $value as $child ) {
+				if ( ! self::vwv_import_inventory_tree( $child, $nodes, $depth + 1, $deadline ) ) {
+					return false;
+				}
+			}
+			return true;
+		}
+		return null === $value || is_string( $value ) || is_int( $value ) || is_bool( $value ) || ( is_float( $value ) && is_finite( $value ) );
+	}
+
+	/**
+	 * Validates native member identities and Source publication marker shapes.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $record Full raw native record or pending manifest.
+	 * @param int   $depth Pending-manifest nesting depth; only one is supported.
+	 * @return bool Whether all physical-reference fields are structurally sound.
+	 */
+	private static function vwv_import_inventory_record( $record, $depth ) {
+		if ( ! is_array( $record ) || 1 !== ( $record['schema'] ?? null ) || ! is_string( $record['status'] ?? null ) || '' === $record['status'] || ! is_array( $record['versions'] ?? null ) || count( $record['versions'] ) > 2000 || ! is_string( $record['current'] ?? null ) || ( '' !== $record['current'] && ! isset( $record['versions'][ $record['current'] ] ) ) || ( array_key_exists( 'integration', $record ) && ! is_array( $record['integration'] ) ) ) {
+			return false;
+		}
+		$empty_parent = array() === $record['versions'] && '' === $record['current'];
+		if ( ( array_key_exists( 'attachment_id', $record ) ? ( ! is_int( $record['attachment_id'] ) || $record['attachment_id'] < 0 ) : ! $empty_parent ) || ( array_key_exists( 'fields', $record ) ? ! is_array( $record['fields'] ) : ! $empty_parent ) ) {
+			return false;
+		}
+		foreach ( $record['versions'] as $id => $version ) {
+			if ( ! is_string( $id ) || ! preg_match( '/^[a-f0-9]{24}$/D', $id ) || ! is_array( $version ) || ( $version['id'] ?? null ) !== $id || ! is_int( $version['created'] ?? null ) || $version['created'] < 0 || ! is_string( $version['notes'] ?? null ) || ! is_array( $version['members'] ?? null ) || ! array_is_list( $version['members'] ) || ! $version['members'] || count( $version['members'] ) > 2000 ) {
+				return false;
+			}
+			$ids = array();
+			foreach ( $version['members'] as $member ) {
+				if ( ! VWV_Vault::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $id . '/' ) || isset( $ids[ $member['id'] ] ) ) {
+					return false;
+				}
+				$ids[ $member['id'] ] = true;
+			}
+		}
+		$integration = $record['integration'] ?? array();
+		if ( array_key_exists( 'import', $integration ) ) {
+			$receipt = $integration['import'];
+			if ( ! is_array( $receipt ) || ! is_string( $receipt['operation'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $receipt['operation'] ) || ! is_string( $receipt['revision'] ?? null ) || ! preg_match( '/^[a-f0-9]{32}$/D', $receipt['revision'] ) || ! is_array( $receipt['review'] ?? null ) || ! is_array( $receipt['source_metadata'] ?? null ) || ! is_array( $receipt['versions'] ?? null ) || ! is_array( $receipt['members'] ?? null ) || ! is_bool( $receipt['complete'] ?? null ) ) {
+				return false;
+			}
+			foreach ( $receipt['versions'] as $source => $native ) {
+				if ( ! is_string( $source ) || ! is_string( $native ) || ! isset( $record['versions'][ $native ] ) || ! is_array( $receipt['members'][ $source ] ?? null ) ) {
+					return false;
+				}
+				foreach ( $receipt['members'][ $source ] as $source_member => $native_member ) {
+					if ( ! is_string( $source_member ) || ! is_string( $native_member ) || ! preg_match( '/^[a-f0-9]{24}$/D', $native_member ) ) {
+						return false;
+					}
+				}
+				$members = array_column( $record['versions'][ $native ]['members'], 'id' );
+				if ( count( $receipt['members'][ $source ] ) !== count( $members ) || array_diff( $receipt['members'][ $source ], $members ) || count( array_unique( $receipt['members'][ $source ], SORT_REGULAR ) ) !== count( $members ) ) {
+					return false;
+				}
+			}
+			if ( array_diff_key( $receipt['members'], $receipt['versions'] ) || count( array_unique( $receipt['versions'], SORT_REGULAR ) ) !== count( $receipt['versions'] ) ) {
+				return false;
+			}
+		}
+		if ( array_key_exists( 'import_pending', $integration ) ) {
+			$pending = $integration['import_pending'];
+			if ( $depth > 0 || ! is_array( $pending ) || array_keys( $pending ) !== array( 'operation', 'claim', 'manifest' ) || ! is_string( $pending['operation'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $pending['operation'] ) || ! is_string( $pending['claim'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $pending['claim'] ) || ! self::vwv_import_inventory_record( $pending['manifest'], $depth + 1 ) || ( $pending['manifest']['integration']['import']['operation'] ?? null ) !== $pending['operation'] ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Applies the original append target, policy and complete history predicates.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $append Explicit captured target entry, never a guessed target.
+	 * @param array $request Original Runtime Imports request.
+	 * @param float $deadline Original absolute deadline.
+	 * @return bool Whether the complete existing append history still matches.
+	 */
+	private static function vwv_import_inventory_append( $append, array $request, $deadline ) {
+		if ( ! is_array( $append ) || ! is_array( $append['target'] ) || ! is_array( $append['entry'] ) || ! self::vwv_import_inventory_time( $deadline ) ) {
+			return false;
+		}
+		$target                = $append['target'];
+		$post                  = $append['entry']['post'];
+		$record                = $append['entry']['record'];
+		$native                = $record;
+		$native['id']          = $post['id'];
+		$native['owner']       = $post['author'];
+		$native['title']       = $post['title'];
+		$native['description'] = $post['content'];
+		$state                 = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) || $target !== $request['context']['target'] || ( $target['id'] ?? null ) !== $post['id'] || ( $target['operation'] ?? null ) !== $request['operation'] || 'private' !== $post['status'] || 'protected' !== $record['status'] || $request['review'] || ( $target['expected_current'] ?? null ) !== $record['current'] || ( $target['expected_manifest_sha256'] ?? null ) !== VWV_Source_Runtime::vwv_digest( $native ) || ( $request['row']['owner'] ?? null ) !== $post['author'] || ( $request['row']['title'] ?? null ) !== $post['title'] || ( $request['row']['description'] ?? null ) !== $post['content'] || ( $request['row']['fields'] ?? null ) !== $record['fields'] || ( $state['policies'][ $post['id'] ] ?? null ) !== ( $request['row']['policy']['file'] ?? null ) || 'document' !== ( $request['row']['kind'] ?? null ) || ! empty( $record['checkout'] ) || ! empty( $record['integration']['import_pending'] ) || ! is_array( $target['versions'] ?? null ) || ! is_array( $target['members'] ?? null ) || ! is_array( $request['row']['versions'] ?? null ) ) {
+			return false;
+		}
+		$history = array();
+		$new     = 0;
+		foreach ( $request['row']['versions'] as $version ) {
+			$key = $version['key'] ?? null;
+			if ( ! is_string( $key ) || ! is_array( $version['members'] ?? null ) || ! self::vwv_import_inventory_time( $deadline ) ) {
+				return false;
+			}
+			if ( ! array_key_exists( $key, $target['versions'] ) ) {
+				++$new;
+				if ( ( $target['source_generation'] ?? null ) !== $key || $request['row']['current'] !== $key ) {
+					return false;
+				}
+				continue;
+			}
+			$id = $target['versions'][ $key ];
+			if ( ! is_string( $id ) || isset( $history[ $id ] ) || ! isset( $record['versions'][ $id ] ) || ! is_array( $target['members'][ $key ] ?? null ) ) {
+				return false;
+			}
+			$stored = $record['versions'][ $id ];
+			if ( ( $version['created'] ?? null ) !== $stored['created'] || ( $version['notes'] ?? null ) !== $stored['notes'] || count( $version['members'] ) !== count( $stored['members'] ) || count( $target['members'][ $key ] ) !== count( $stored['members'] ) ) {
+				return false;
+			}
+			foreach ( $version['members'] as $index => $member ) {
+				$prior = $stored['members'][ $index ];
+				if ( ! is_string( $member['key'] ?? null ) || ( $target['members'][ $key ][ $member['key'] ] ?? null ) !== $prior['id'] || array( $member['name'] ?? null, $member['mime'] ?? null, $member['size'] ?? null, $member['sha256'] ?? null ) !== array( $prior['name'], $prior['mime'], $prior['size'], $prior['sha256'] ) ) {
+					return false;
+				}
+			}
+			$history[ $id ] = true;
+		}
+		return 1 === $new && count( $history ) === count( $record['versions'] ) && count( $target['versions'] ) === count( $history ) && ! array_diff_key( $target['members'], $target['versions'] ) && self::vwv_import_inventory_time( $deadline );
+	}
+
+	/**
+	 * Converts only canonical database decimal integers within the host range.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $value Native SQL integer representation.
+	 * @param int   $minimum Inclusive lower bound.
+	 * @return int|false Exact integer or unsupported representation.
+	 */
+	private static function vwv_import_inventory_integer( $value, $minimum ) {
+		if ( is_int( $value ) ) {
+			return $value >= $minimum ? $value : false;
+		}
+		if ( ! is_string( $value ) || ! preg_match( '/^(?:0|[1-9][0-9]*)$/D', $value ) ) {
+			return false;
+		}
+		return filter_var( $value, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => $minimum ) ) );
+	}
+
+	/**
+	 * Checks the caller's unchanged finite absolute time boundary.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $deadline Original absolute microtime value.
+	 * @return bool Whether bounded observation may continue.
+	 */
+	private static function vwv_import_inventory_time( $deadline ) {
+		return ( is_float( $deadline ) || is_int( $deadline ) ) && is_finite( (float) $deadline ) && microtime( true ) < $deadline;
+	}
+
+	/**
+	 * Creates a fixed error without exporting private records or SQL diagnostics.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Native publication state could not be completely observed.
+	 */
+	private static function vwv_import_inventory_error() {
+		return new WP_Error( 'vwv_import_inventory_unknown', __( 'The complete publication history could not be verified. Existing files and recovery history were retained.', 'vaultweave' ) );
 	}
 }

@@ -77,9 +77,9 @@
 			rows = data.citations || [];
 		} else {
 			rows = Array.isArray(data) ? data : [];
-		}
-		if (!rows.length && !data.answer) {
-			container.appendChild(node('p', settings.empty));
+			if (!rows.length) {
+				container.appendChild(node('p', settings.empty));
+			}
 		}
 		rows.forEach(function (hit) {
 			var card = node('div'), link;

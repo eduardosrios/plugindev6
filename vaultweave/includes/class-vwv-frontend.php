@@ -23,6 +23,13 @@ final class VWV_Frontend {
 	private static $vwv_sequence = 0;
 
 	/**
+	 * The published portal page that received private response headers.
+	 *
+	 * @var int
+	 */
+	private static $vwv_portal_page = 0;
+
+	/**
 	 * Request-owned denied staging directory.
 	 *
 	 * @var string
@@ -43,6 +50,14 @@ final class VWV_Frontend {
 	 * @var callable|null
 	 */
 	private static $vwv_search_bridge = null;
+
+	/**
+	 * Highest one-based page accepted by the local PDF extractor.
+	 *
+	 * @since 1.0.0
+	 * @var int
+	 */
+	private const VWV_PDF_PAGE_LIMIT = 500;
 
 	/**
 	 * Supplies bounded server-only synonym/correction queries without changing authority.
@@ -67,16 +82,180 @@ final class VWV_Frontend {
 	 */
 	public static function vwv_register() {
 		self::vwv_register_assets();
-		foreach ( array( 'library', 'portal', 'file', 'upload', 'my_files' ) as $view ) {
+		foreach ( array( 'library', 'search', 'portal', 'file', 'upload', 'my_files' ) as $view ) {
 			add_shortcode( 'vaultweave_' . $view, array( __CLASS__, 'vwv_shortcode' ) );
 		}
 		add_action( 'admin_post_vwv_frontend', array( __CLASS__, 'vwv_handle' ) );
 		add_action( 'admin_post_nopriv_vwv_frontend', array( __CLASS__, 'vwv_handle' ) );
+		add_action( 'template_redirect', array( __CLASS__, 'vwv_search_private_headers' ), 1 );
+		add_action( 'template_redirect', array( __CLASS__, 'vwv_viewer_private_headers' ), 1 );
+		add_action( 'template_redirect', array( __CLASS__, 'vwv_portal_private_headers' ), 2 );
 	}
 
+	/**
+	 * Sends private headers before a singular native search mount reaches the theme.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_search_private_headers(): void {
+		if ( ! is_singular() || headers_sent() ) {
+			return;
+		}
+		$mount = get_queried_object();
+		if ( ! $mount instanceof WP_Post ) {
+			return;
+		}
+		if ( self::vwv_has_native_mount( $mount, 'search' ) ) {
+			nocache_headers();
+		}
+	}
 
 	/**
-	 * Maps the five exact shortcode names to the shared renderer.
+	 * Finds a registered block or shortcode in post content and synced patterns.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Post $mount Current singular post.
+	 * @param string  $view Fixed private frontend view.
+	 * @return bool Whether the response must remain private.
+	 */
+	private static function vwv_has_native_mount( WP_Post $mount, string $view ): bool {
+		$registry  = WP_Block_Type_Registry::get_instance();
+		$name      = 'vaultweave/' . $view;
+		$tag       = 'vaultweave_' . $view;
+		$has_block = $registry->is_registered( $name );
+		$shortcode = shortcode_exists( $tag );
+		if ( ! $has_block && ! $shortcode ) {
+			return false;
+		}
+
+		$posts = array( $mount );
+		$seen  = array( $mount->ID => true );
+		$bytes = 2097152;
+		$nodes = 2048;
+		while ( $posts ) {
+			$post    = array_pop( $posts );
+			$content = $post->post_content;
+			if ( ( $has_block && has_block( $name, $post ) ) || ( $shortcode && self::vwv_has_native_shortcode( $content, $tag ) ) ) {
+				return true;
+			}
+			if ( ! $registry->is_registered( 'core/block' ) || ! has_block( 'core/block', $post ) ) {
+				continue;
+			}
+
+			$bytes -= strlen( $content );
+			if ( $bytes < 0 ) {
+				return true;
+			}
+			$blocks = parse_blocks( $content );
+			while ( $blocks ) {
+				if ( --$nodes < 0 ) {
+					return true;
+				}
+				$block = array_pop( $blocks );
+				$ref   = $block['attrs']['ref'] ?? 0;
+				if ( 'core/block' === $block['blockName'] && is_int( $ref ) && $ref > 0 && ! isset( $seen[ $ref ] ) ) {
+					if ( count( $seen ) >= 64 ) {
+						return true;
+					}
+					$seen[ $ref ] = true;
+					$pattern      = get_post( $ref );
+					if ( $pattern instanceof WP_Post && 'wp_block' === $pattern->post_type && 'publish' === $pattern->post_status && '' === $pattern->post_password ) {
+						$posts[] = $pattern;
+					}
+				}
+				foreach ( $block['innerBlocks'] as $inner ) {
+					$blocks[] = $inner;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Identifies a native shortcode while respecting escaped shortcode text.
+	 *
+	 * @since 1.0.0
+	 * @param string $content Post or synced pattern content.
+	 * @param string $tag     Exact registered shortcode.
+	 * @return bool Whether the shortcode is active.
+	 */
+	private static function vwv_has_native_shortcode( string $content, string $tag ): bool {
+		if ( ! str_contains( $content, '[' . $tag ) ) {
+			return false;
+		}
+		$pattern = '/' . get_shortcode_regex( array( $tag ) ) . '/';
+		if ( preg_match_all( $pattern, $content, $matches, PREG_SET_ORDER ) ) {
+			foreach ( $matches as $match ) {
+				if ( '[' !== $match[1] || ']' !== ( $match[6] ?? '' ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Marks a saved protected viewer response private before template output.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_viewer_private_headers(): void {
+		if ( ! is_singular() || headers_sent() ) {
+			return;
+		}
+		$mount = get_queried_object();
+		if ( $mount instanceof WP_Post && self::vwv_has_native_mount( $mount, 'viewer' ) ) {
+			nocache_headers();
+		}
+	}
+
+	/**
+	 * Checks whether PHP has recorded private, nonstorable response headers.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether both cache directives are present.
+	 */
+	public static function vwv_response_private(): bool {
+		$directives = array();
+		foreach ( headers_list() as $header ) {
+			if ( 0 === stripos( $header, 'Cache-Control:' ) ) {
+				foreach ( explode( ',', strtolower( substr( $header, 14 ) ) ) as $directive ) {
+					$directives[ trim( $directive ) ] = true;
+				}
+			}
+		}
+		return isset( $directives['no-store'], $directives['private'] ) && ! isset( $directives['public'] );
+	}
+
+	/**
+	 * Marks a published native portal response private before the theme renders.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_portal_private_headers(): void {
+		self::$vwv_portal_page = 0;
+		if ( ! is_singular() || headers_sent() ) {
+			return;
+		}
+		$mount = get_queried_object();
+		if ( ! $mount instanceof WP_Post || 'publish' !== $mount->post_status ) {
+			return;
+		}
+		if ( ! self::vwv_has_native_mount( $mount, 'portal' )
+			&& ( ! is_callable( array( 'VWV_Builders', 'vwv_elementor_portal_mount' ) ) || ! VWV_Builders::vwv_elementor_portal_mount( $mount ) ) ) {
+			return;
+		}
+		nocache_headers();
+		header( 'Cache-Control: private, no-store, max-age=0', true );
+		header( 'Referrer-Policy: no-referrer', true );
+		self::$vwv_portal_page = $mount->ID;
+	}
+
+	/**
+	 * Maps the exact shortcode names to the shared renderer.
 	 *
 	 * @since 1.0.0
 	 * @param array|string $attributes Shortcode attributes.
@@ -87,12 +266,13 @@ final class VWV_Frontend {
 	public static function vwv_shortcode( $attributes = array(), $content = null, $tag = '' ) {
 		$views = array(
 			'vaultweave_library'  => 'library',
+			'vaultweave_search'   => 'search',
 			'vaultweave_portal'   => 'portal',
 			'vaultweave_file'     => 'file',
 			'vaultweave_upload'   => 'upload',
 			'vaultweave_my_files' => 'my_files',
 		);
-		return isset( $views[ $tag ] ) ? self::vwv_render( $views[ $tag ], is_array( $attributes ) ? $attributes : array() ) : '';
+		return isset( $views[ $tag ] ) ? self::vwv_render( $views[ $tag ], is_array( $attributes ) ? $attributes : array(), 'vaultweave_file' === $tag ) : '';
 	}
 
 	/**
@@ -202,14 +382,18 @@ final class VWV_Frontend {
 	 * Renders a selected component for the actual current request subject.
 	 *
 	 * @since 1.0.0
-	 * @param string $view library, portal, file, upload or my_files.
-	 * @param array  $attributes Only id, title, per_page and presentation.
+	 * @param string $view Library, search, portal, file, upload or my_files.
+	 * @param array  $attributes Display options and optional library/search category scope.
+	 * @param bool   $fixed_file_shortcode Whether this came from the native fixed file shortcode.
 	 * @return string Safe HTML without private paths or mutation side effects.
 	 */
-	public static function vwv_render( $view, array $attributes = array() ) {
+	public static function vwv_render( $view, array $attributes = array(), bool $fixed_file_shortcode = false ) {
 		$attributes = self::vwv_attributes( $view, $attributes );
 		if ( is_wp_error( $attributes ) ) {
 			return self::vwv_notice( __( 'This file component is unavailable. Check its display settings.', 'vaultweave' ) );
+		}
+		if ( 'search' === $view && headers_sent() && ! self::vwv_response_private() ) {
+			return self::vwv_notice( __( 'Search is unavailable on this page.', 'vaultweave' ) );
 		}
 		self::vwv_assets();
 		if ( ! headers_sent() ) {
@@ -220,6 +404,7 @@ final class VWV_Frontend {
 		if ( '' === $title ) {
 			$titles = array(
 				'library'  => __( 'Private library', 'vaultweave' ),
+				'search'   => __( 'Search files', 'vaultweave' ),
 				'portal'   => __( 'Client portal', 'vaultweave' ),
 				'file'     => __( 'File details', 'vaultweave' ),
 				'upload'   => __( 'Upload a file', 'vaultweave' ),
@@ -233,17 +418,48 @@ final class VWV_Frontend {
 		} elseif ( 'upload' === $view ) {
 			$html .= self::vwv_upload_form( $instance );
 		} elseif ( 'file' === $view ) {
-			$html .= self::vwv_detail( $attributes['id'], $instance );
+			$html .= self::vwv_detail( $attributes['id'], $instance, $fixed_file_shortcode );
 		} else {
 			$html .= self::vwv_listing( $view, $attributes, $instance );
 			if ( 'portal' === $view ) {
 				if ( null === filter_input( INPUT_GET, $instance . '_file', FILTER_UNSAFE_RAW ) ) {
+					$html .= self::vwv_portal_intake( $instance, min( 20, $attributes['per_page'] ) );
 					$html .= is_callable( array( 'VWV_Reader', 'vwv_render' ) ) && is_callable( array( 'VWV_Reader', 'vwv_allowed_html' ) ) ? VWV_Reader::vwv_render( 'portal', array( 'per_page' => min( 50, $attributes['per_page'] ) ) ) : self::vwv_notice( __( 'Reader preferences are currently unavailable.', 'vaultweave' ) );
 				}
 				$html .= '<details class="vwv-public-panel"><summary>' . esc_html__( 'Upload a file', 'vaultweave' ) . '</summary>' . self::vwv_upload_form( $instance . '_upload' ) . '</details>';
 			}
 		}
 		return $html . '</div></section>';
+	}
+
+	/**
+	 * Renders current assigned requests only on the protected native portal overview.
+	 *
+	 * @since 1.0.0
+	 * @param string $instance Current portal instance.
+	 * @param int    $size Bounded panel page size.
+	 * @return string Safe request panel or an empty string outside its native mount.
+	 */
+	private static function vwv_portal_intake( string $instance, int $size ): string {
+		if ( ! self::$vwv_portal_page || get_the_ID() !== self::$vwv_portal_page || ! self::vwv_response_private() || ! is_callable( array( 'VWV_Access_UI', 'vwv_render_assigned_intake' ) ) ) {
+			return '';
+		}
+		$key   = $instance . '_requests_page';
+		$base  = self::vwv_listing_permalink();
+		$state = self::vwv_listing_queries();
+		$input = filter_input_array( INPUT_GET, FILTER_UNSAFE_RAW );
+		foreach ( is_array( $input ) ? $input : array() as $param => $value ) {
+			if ( is_string( $param ) && preg_match( '/^vwv_public_[1-9][0-9]{0,3}_requests_page$/D', $param ) ) {
+				$page = self::vwv_integer( $value, 1, 10000 );
+				if ( ! is_wp_error( $page ) ) {
+					$state[ $param ] = $page;
+				}
+			}
+		}
+		$url = static function ( int $page ) use ( $base, $key, $state ): string {
+			return add_query_arg( array( $key => $page ) + $state, $base );
+		};
+		return VWV_Access_UI::vwv_render_assigned_intake( $state[ $key ] ?? 1, $size, $instance, $url );
 	}
 
 	/**
@@ -255,14 +471,19 @@ final class VWV_Frontend {
 	 * @return array|WP_Error Typed display values.
 	 */
 	private static function vwv_attributes( $view, array $input ) {
-		if ( ! in_array( $view, array( 'library', 'portal', 'file', 'upload', 'my_files' ), true ) || array_diff( array_keys( $input ), array( 'id', 'title', 'per_page', 'presentation' ) ) ) {
+		$keys = array( 'id', 'title', 'per_page', 'presentation' );
+		if ( in_array( $view, array( 'library', 'search' ), true ) ) {
+			$keys[] = 'category';
+		}
+		if ( ! in_array( $view, array( 'library', 'search', 'portal', 'file', 'upload', 'my_files' ), true ) || array_diff( array_keys( $input ), $keys ) ) {
 			return self::vwv_error( 'attributes' );
 		}
-		$id    = self::vwv_integer( $input['id'] ?? 0, 0, PHP_INT_MAX );
-		$size  = self::vwv_integer( $input['per_page'] ?? 20, 1, 100 );
-		$title = $input['title'] ?? '';
-		$mode  = $input['presentation'] ?? 'list';
-		if ( is_wp_error( $id ) || is_wp_error( $size ) || ( 'file' === $view && ! $id ) || ! is_string( $title ) || strlen( $title ) > 160 || sanitize_text_field( $title ) !== $title || ! in_array( $mode, array( 'list', 'grid', 'tree', 'table' ), true ) ) {
+		$id       = self::vwv_integer( $input['id'] ?? 0, 0, PHP_INT_MAX );
+		$size     = self::vwv_integer( $input['per_page'] ?? 20, 1, 100 );
+		$title    = $input['title'] ?? '';
+		$mode     = $input['presentation'] ?? 'list';
+		$category = self::vwv_integer( $input['category'] ?? 0, 0, PHP_INT_MAX );
+		if ( is_wp_error( $id ) || is_wp_error( $category ) || is_wp_error( $size ) || ( 'file' === $view && ! $id ) || ! is_string( $title ) || strlen( $title ) > 160 || sanitize_text_field( $title ) !== $title || ! in_array( $mode, array( 'list', 'grid', 'tree', 'table' ), true ) ) {
 			return self::vwv_error( 'attributes' );
 		}
 		return array(
@@ -270,6 +491,7 @@ final class VWV_Frontend {
 			'title'        => $title,
 			'per_page'     => $size,
 			'presentation' => $mode,
+			'category'     => $category,
 		);
 	}
 
@@ -347,9 +569,11 @@ final class VWV_Frontend {
 	 *
 	 * @since 1.0.0
 	 * @param bool $own Whether to restrict the native query to the actual owner's files.
+	 * @param int  $category Fixed display scope, or zero for all authorized categories.
+	 * @param bool $include_file_details Whether the Library table needs file type and size.
 	 * @return array|WP_Error Safe display rows; no denied title, facet or count is returned.
 	 */
-	private static function vwv_catalog( $own ) {
+	private static function vwv_catalog( $own, int $category, bool $include_file_details = false ) {
 		$actor    = get_current_user_id();
 		$rows     = array();
 		$deadline = microtime( true ) + 10;
@@ -368,20 +592,23 @@ final class VWV_Frontend {
 			if ( $own ) {
 				$args['author'] = $actor;
 			}
-			$ids = get_posts( $args );
-			if ( ! $own && is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_access' ) ) ) {
-				$prepared = VWV_Commerce_Runtime::vwv_prepare_access( array_map( 'intval', $ids ) );
+			$ids    = get_posts( $args );
+			$scoped = self::vwv_catalog_scope( array_map( 'intval', $ids ), $category );
+			if ( is_wp_error( $scoped ) ) {
+				return $scoped;
+			}
+			if ( $scoped && ! $own && is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_access' ) ) ) {
+				$prepared = VWV_Commerce_Runtime::vwv_prepare_access( $scoped );
 				if ( is_wp_error( $prepared ) ) {
 					return $prepared;
 				}
 			}
-			foreach ( $ids as $id ) {
-				$id = (int) $id;
+			foreach ( $scoped as $id ) {
 				if ( microtime( true ) > $deadline || count( $rows ) >= 500 ) {
 					return self::vwv_error( 'catalog_limit' );
 				}
-				$row = $own ? self::vwv_owner_row( $id ) : VWV_Policy::vwv_public_record( $id, $actor );
-				if ( is_wp_error( $row ) ) {
+				$row = $own ? self::vwv_owner_row( $id ) : VWV_Policy::vwv_public_record( $id, $actor, true, $include_file_details );
+				if ( is_wp_error( $row ) || ! self::vwv_in_library_scope( $row, $category ) ) {
 					continue;
 				}
 				$row['date'] = get_post_time( 'Y-m-d', false, $id );
@@ -403,6 +630,52 @@ final class VWV_Frontend {
 	}
 
 	/**
+	 * Narrows a bounded batch by exact category membership before commerce preparation.
+	 *
+	 * @since 1.0.0
+	 * @param int[] $ids Native file IDs selected for this page.
+	 * @param int   $category Fixed category, or zero for all authorized categories.
+	 * @return int[]|WP_Error Scoped IDs or an unavailable native category query.
+	 */
+	private static function vwv_catalog_scope( array $ids, int $category ): array|WP_Error {
+		if ( 0 === $category || ! $ids ) {
+			return $ids;
+		}
+		$terms = wp_get_object_terms(
+			$ids,
+			'vwv_category',
+			array(
+				'fields'                 => 'all_with_object_id',
+				'include'                => array( $category ),
+				'update_term_meta_cache' => false,
+			)
+		);
+		if ( is_wp_error( $terms ) ) {
+			return $terms;
+		}
+
+		$included = array();
+		foreach ( $terms as $term ) {
+			if ( $category === (int) $term->term_id ) {
+				$included[] = (int) $term->object_id;
+			}
+		}
+		return array_values( array_intersect( $ids, $included ) );
+	}
+
+	/**
+	 * Applies a configured category to an already authorized display record.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Authorized display record.
+	 * @param int   $category Fixed category, or zero for all authorized categories.
+	 * @return bool Whether the record is in the configured scope.
+	 */
+	private static function vwv_in_library_scope( array $row, int $category ): bool {
+		return 0 === $category || in_array( $category, array_column( $row['categories'], 'id' ), true );
+	}
+
+	/**
 	 * Returns only actual-current-owner management metadata, including pending state.
 	 *
 	 * @since 1.0.0
@@ -414,7 +687,7 @@ final class VWV_Frontend {
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
-		$row = VWV_Policy::vwv_public_record( $id, get_current_user_id() );
+		$row = VWV_Policy::vwv_public_record( $id, get_current_user_id(), true );
 		if ( ! is_wp_error( $row ) ) {
 			return $row;
 		}
@@ -436,24 +709,31 @@ final class VWV_Frontend {
 	 * Filters already-authorized rows; full-text snippets retain native byte admission.
 	 *
 	 * @since 1.0.0
-	 * @param array $rows Current safe rows.
-	 * @param array $query Typed filter values.
-	 * @param float $deadline Cooperative whole-search deadline.
+	 * @param array $rows                Current safe rows.
+	 * @param array $query               Typed filter values.
+	 * @param float $deadline            Cooperative whole-search deadline.
+	 * @param array $hits                First permitted indexed hit per file for this term.
+	 * @param bool  $coverage_incomplete Whether admitted content could not be searched.
 	 * @return array|WP_Error Matching safe rows or explicit bounded-search failure.
 	 */
-	private static function vwv_filter( array $rows, array $query, $deadline ) {
-		$hits = array();
-		if ( strlen( $query['q'] ) >= 2 && $rows && is_callable( array( 'VWV_Documents', 'vwv_search' ) ) ) {
-			foreach ( array_chunk( array_keys( $rows ), 1 ) as $ids ) {
+	private static function vwv_filter( array $rows, array $query, $deadline, array &$hits, bool &$coverage_incomplete ) {
+		if ( strlen( $query['q'] ) >= 2 && $rows && is_callable( array( 'VWV_Documents', 'vwv_search_with_coverage' ) ) ) {
+			foreach ( array_keys( $rows ) as $id ) {
 				if ( microtime( true ) > $deadline ) {
 					return self::vwv_error( 'search_limit' );
 				}
-				$search = VWV_Documents::vwv_search( $query['q'], $ids, get_current_user_id() );
+				$search = VWV_Documents::vwv_search_with_coverage( $query['q'], $id, get_current_user_id() );
 				if ( is_wp_error( $search ) ) {
 					return $search;
 				}
-				foreach ( $search as $hit ) {
-					$hits[ $hit['id'] ] = true;
+				$coverage_incomplete = $coverage_incomplete || $search['coverage_incomplete'];
+				if ( $search['hits'] ) {
+					$hit                = $search['hits'][0];
+					$hits[ $hit['id'] ] = array(
+						'snippet' => $hit['snippet'],
+						'term'    => $query['q'],
+						'page'    => 'pdf_page' === $hit['location_kind'] && $hit['page'] > 0 && $hit['page'] <= self::VWV_PDF_PAGE_LIMIT ? $hit['page'] : 0,
+					);
 				}
 			}
 		}
@@ -467,9 +747,60 @@ final class VWV_Frontend {
 					$row['metadata']
 				);
 				$corpus   = $row['title'] . ' ' . wp_strip_all_tags( $row['description'] ) . ' ' . implode( ' ', $metadata );
-				return ( '' === $query['q'] || isset( $hits[ $row['id'] ] ) || false !== mb_stripos( $corpus, $query['q'], 0, 'UTF-8' ) ) && ( ! $query['category'] || in_array( $query['category'], array_column( $row['categories'], 'id' ), true ) ) && ( ! $query['tag'] || in_array( $query['tag'], array_column( $row['tags'], 'id' ), true ) ) && ( '' === $query['year'] || substr( $row['date'], 0, 4 ) === $query['year'] ) && ( '' === $query['from'] || $row['date'] >= $query['from'] ) && ( '' === $query['to'] || $row['date'] <= $query['to'] ) && ( '' === $query['field'] || ( isset( $metadata[ $query['field'] ] ) && false !== mb_stripos( $metadata[ $query['field'] ], $query['value'], 0, 'UTF-8' ) ) );
+				return ( '' === $query['q'] || isset( $hits[ $row['id'] ] ) || false !== mb_stripos( $corpus, $query['q'], 0, 'UTF-8' ) ) && ( ! $query['category'] || in_array( $query['category'], array_column( $row['categories'], 'id' ), true ) ) && ( ! $query['tag'] || in_array( $query['tag'], array_column( $row['tags'], 'id' ), true ) ) && ( '' === $query['year'] || substr( $row['date'], 0, 4 ) === $query['year'] ) && ( '' === $query['from'] || $row['date'] >= $query['from'] ) && ( '' === $query['to'] || $row['date'] <= $query['to'] ) && self::vwv_matches_field( $row['facets'] ?? array(), $metadata, $query['field'], $query['value'] );
 			}
 		);
+	}
+
+	/**
+	 * Matches a complete custom filter against its approved field type.
+	 *
+	 * @since 1.0.0
+	 * @param array  $facets Approved field labels, types and values.
+	 * @param array  $metadata Approved scalars formatted for search.
+	 * @param string $field Requested field key, or empty.
+	 * @param string $value Requested value, or empty.
+	 * @return bool Whether the row matches or the filter is incomplete.
+	 */
+	private static function vwv_matches_field( array $facets, array $metadata, string $field, string $value ): bool {
+		if ( '' === $field || '' === $value ) {
+			return true;
+		}
+		if ( ! isset( $facets[ $field ], $metadata[ $field ] ) ) {
+			return false;
+		}
+		$display = $metadata[ $field ];
+		$type    = $facets[ $field ]['type'];
+		if ( 'number' === $type ) {
+			$decimal = self::vwv_decimal_key( $value );
+			return '' !== $decimal && self::vwv_decimal_key( $display ) === $decimal;
+		}
+		return match ( $type ) {
+			'text' => false !== mb_stripos( $display, $value, 0, 'UTF-8' ),
+			'boolean', 'date', 'choice' => $display === $value,
+			default => false,
+		};
+	}
+
+	/**
+	 * Normalizes a decimal for exact comparison without float conversion.
+	 *
+	 * @since 1.0.0
+	 * @param string $number Bounded decimal input or projected number.
+	 * @return string Canonical signed coefficient and power, or empty for invalid input.
+	 */
+	private static function vwv_decimal_key( string $number ): string {
+		if ( ! preg_match( '/^([+-]?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]{1,3}))?$/D', $number, $parts ) ) {
+			return '';
+		}
+		$fraction = $parts[3] ?? '';
+		$digits   = ltrim( $parts[2] . $fraction, '0' );
+		if ( '' === $digits ) {
+			return '0';
+		}
+		$coefficient = rtrim( $digits, '0' );
+		$power       = (int) ( $parts[4] ?? 0 ) - strlen( $fraction ) + strlen( $digits ) - strlen( $coefficient );
+		return ( '-' === $parts[1] ? '-' : '' ) . $coefficient . 'e' . $power;
 	}
 
 	/**
@@ -478,27 +809,39 @@ final class VWV_Frontend {
 	 * @since 1.0.0
 	 * @param array $rows Safe authorized metadata scope.
 	 * @param array $query Typed native filters.
-	 * @return array|WP_Error Actual rows and disclosed correction terms.
+	 * @return array|WP_Error Actual rows, permitted hits, disclosed correction terms and index coverage.
 	 */
 	private static function vwv_search_rows( array $rows, array $query ) {
-		$deadline = microtime( true ) + 20;
-		$matches  = self::vwv_filter( $rows, $query, $deadline );
+		$deadline            = microtime( true ) + 20;
+		$scope               = array_replace( $query, array( 'q' => '' ) );
+		$hits                = array();
+		$coverage_incomplete = false;
+		$candidates          = self::vwv_filter( $rows, $scope, $deadline, $hits, $coverage_incomplete );
+		if ( is_wp_error( $candidates ) ) {
+			return $candidates;
+		}
+
+		$corrected = array();
+		if ( '' === $query['q'] || ! $candidates ) {
+			return array(
+				'rows'                => $candidates,
+				'hits'                => $hits,
+				'correction'          => $corrected,
+				'coverage_incomplete' => false,
+			);
+		}
+
+		$matches = self::vwv_filter( $candidates, $query, $deadline, $hits, $coverage_incomplete );
 		if ( is_wp_error( $matches ) ) {
 			return $matches;
 		}
-		$corrected = array();
-		if ( '' === $query['q'] || ! is_callable( self::$vwv_search_bridge ) ) {
-			return array(
-				'rows'       => $matches,
-				'correction' => $corrected,
-			);
-		}
+		$bridge = self::$vwv_search_bridge ?? array( __CLASS__, 'vwv_local_search_terms' );
 		foreach ( array( 'expand', 'correct' ) as $phase ) {
 			if ( 'correct' === $phase && $matches ) {
 				break;
 			}
 			try {
-				$terms = call_user_func( self::$vwv_search_bridge, $phase, $query['q'], $rows );
+				$terms = call_user_func( $bridge, $phase, $query['q'], $candidates );
 			} catch ( Throwable $exception ) {
 				return self::vwv_error( 'search_plan' );
 			}
@@ -506,25 +849,140 @@ final class VWV_Frontend {
 				return self::vwv_error( 'search_plan' );
 			}
 			foreach ( $terms as $term ) {
-				if ( ! is_string( $term ) || strlen( $term ) < 2 || strlen( $term ) > 160 || sanitize_text_field( $term ) !== $term || ! mb_check_encoding( $term, 'UTF-8' ) ) {
+				if ( ! self::vwv_valid_search_term( $term ) ) {
 					return self::vwv_error( 'search_plan' );
 				}
 				$expanded      = $query;
 				$expanded['q'] = $term;
-				$found         = self::vwv_filter( $rows, $expanded, $deadline );
+				$expanded_hits = array();
+				$found         = self::vwv_filter( $candidates, $expanded, $deadline, $expanded_hits, $coverage_incomplete );
 				if ( is_wp_error( $found ) ) {
 					return $found;
 				}
 				$matches += $found;
+				$hits    += $expanded_hits;
 				if ( 'correct' === $phase && $found ) {
 					$corrected[] = $term;
 				}
 			}
 		}
 		return array(
-			'rows'       => $matches,
-			'correction' => $corrected,
+			'rows'                => $matches,
+			'hits'                => $hits,
+			'correction'          => $corrected,
+			'coverage_incomplete' => $coverage_incomplete,
 		);
+	}
+
+	/**
+	 * Checks one local or override search term without changing its literal value.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $term Proposed search term.
+	 * @return bool Whether the existing query engine can safely use it.
+	 */
+	private static function vwv_valid_search_term( $term ): bool {
+		return is_string( $term ) && strlen( $term ) >= 2 && strlen( $term ) <= 160 && mb_check_encoding( $term, 'UTF-8' ) && sanitize_text_field( $term ) === $term;
+	}
+
+	/**
+	 * Plans alternate local queries without reading outside the admitted candidates.
+	 *
+	 * @since 1.0.0
+	 * @param string $phase Expand configured synonyms or correct after zero results.
+	 * @param string $query Original literal query.
+	 * @param array  $rows Currently admitted rows after active display filters.
+	 * @return string[] At most eight alternative terms.
+	 */
+	private static function vwv_local_search_terms( string $phase, string $query, array $rows ): array {
+		if ( ! $rows || ! self::vwv_valid_search_term( $query ) ) {
+			return array();
+		}
+
+		$query = mb_strtolower( $query, 'UTF-8' );
+		if ( 'expand' === $phase ) {
+			/**
+			 * Filters local library search synonyms for a complete lowercase query.
+			 *
+			 * Provide up to 100 query keys with lists of up to eight 2–160 byte UTF-8
+			 * search strings. Only the named current query's alternatives are used.
+			 *
+			 * @since 1.0.0
+			 * @param array<string,string[]> $synonyms Local search aliases.
+			 */
+			$synonyms = apply_filters( 'vwv_search_synonyms', array() );
+			$entries  = is_array( $synonyms ) && count( $synonyms ) <= 100 ? ( $synonyms[ $query ] ?? array() ) : array();
+			if ( ! is_array( $entries ) || ! array_is_list( $entries ) || count( $entries ) > 8 ) {
+				return array();
+			}
+
+			$terms = array();
+			foreach ( $entries as $term ) {
+				if ( self::vwv_valid_search_term( $term ) && mb_strtolower( $term, 'UTF-8' ) !== $query ) {
+					$terms[] = $term;
+				}
+			}
+			return array_values( array_unique( $terms ) );
+		}
+
+		if ( ! preg_match( '/^\p{L}{4,32}$/uD', $query ) ) {
+			return array();
+		}
+
+		$characters  = mb_str_split( $query, 1, 'UTF-8' );
+		$corrections = array();
+		foreach ( $rows as $row ) {
+			if ( strlen( $row['title'] ) > 640 ) {
+				continue;
+			}
+			$title = mb_strtolower( $row['title'], 'UTF-8' );
+			if ( ! preg_match_all( '/(?<!\p{L})\p{L}{4,32}(?!\p{L})/u', $title, $words ) ) {
+				continue;
+			}
+			foreach ( $words[0] as $word ) {
+				if ( self::vwv_one_search_edit( $characters, mb_str_split( $word, 1, 'UTF-8' ) ) ) {
+					$corrections[ $word ] = true;
+				}
+			}
+		}
+		ksort( $corrections, SORT_STRING );
+		return array_slice( array_keys( $corrections ), 0, 8 );
+	}
+
+	/**
+	 * Accepts one letter insertion, deletion, substitution or adjacent swap.
+	 *
+	 * @since 1.0.0
+	 * @param string[] $first Original query characters.
+	 * @param string[] $second Candidate title-word characters.
+	 * @return bool Whether exactly one supported edit is needed.
+	 */
+	private static function vwv_one_search_edit( array $first, array $second ): bool {
+		if ( count( $first ) > count( $second ) ) {
+			return self::vwv_one_search_edit( $second, $first );
+		}
+
+		$length     = count( $first );
+		$difference = count( $second ) - $length;
+		if ( $difference > 1 ) {
+			return false;
+		}
+
+		$index = 0;
+		while ( $index < $length && $first[ $index ] === $second[ $index ] ) {
+			++$index;
+		}
+		if ( 1 === $difference ) {
+			return array_slice( $first, $index ) === array_slice( $second, $index + 1 );
+		}
+		if ( $index >= $length ) {
+			return false;
+		}
+		if ( array_slice( $first, $index + 1 ) === array_slice( $second, $index + 1 ) ) {
+			return true;
+		}
+
+		return $index + 1 < $length && $first[ $index ] === $second[ $index + 1 ] && $first[ $index + 1 ] === $second[ $index ] && array_slice( $first, $index + 2 ) === array_slice( $second, $index + 2 );
 	}
 
 	/**
@@ -537,23 +995,49 @@ final class VWV_Frontend {
 	 * @return string Safe listing HTML.
 	 */
 	private static function vwv_listing( $view, array $attributes, $instance ) {
-		$selected = filter_input( INPUT_GET, $instance . '_file', FILTER_UNSAFE_RAW );
+		$native_route = in_array( $view, array( 'library', 'search' ), true );
+		$permalink    = get_permalink();
+		$action       = $native_route ? self::vwv_listing_permalink() : self::vwv_return_url( $permalink ? $permalink : home_url( '/' ) );
+		$navigation   = $native_route ? add_query_arg( urlencode_deep( self::vwv_listing_queries() ), $action ) : self::vwv_return_url();
+		$selected     = filter_input( INPUT_GET, $instance . '_file', FILTER_UNSAFE_RAW );
 		if ( null !== $selected ) {
 			$selected = self::vwv_integer( $selected, 1, PHP_INT_MAX );
-			return is_wp_error( $selected ) ? self::vwv_notice( __( 'This file is unavailable.', 'vaultweave' ) ) : self::vwv_detail( $selected, $instance );
+			return is_wp_error( $selected ) ? self::vwv_notice( __( 'This file is unavailable.', 'vaultweave' ) ) : self::vwv_detail( $selected, $instance, false, $attributes['category'], $native_route ? $navigation : null );
 		}
 		$input = filter_input( INPUT_GET, $instance, FILTER_UNSAFE_RAW, FILTER_REQUIRE_ARRAY );
-		$query = self::vwv_query( is_array( $input ) ? $input : array() );
-		$rows  = self::vwv_catalog( 'my_files' === $view );
-		if ( is_wp_error( $query ) || is_wp_error( $rows ) ) {
+		$input = is_array( $input ) ? $input : array();
+		if ( 'search' === $view ) {
+			$input = array_intersect_key(
+				$input,
+				array(
+					'q'    => true,
+					'page' => true,
+				)
+			);
+		}
+		$query = self::vwv_query( $input );
+		if ( is_wp_error( $query ) ) {
 			return self::vwv_notice( __( 'This library cannot be displayed with the current filters or scope. Adjust the filters or contact the file owner.', 'vaultweave' ) );
 		}
-		$html   = self::vwv_filters( $rows, $query, $instance );
-		$search = self::vwv_search_rows( $rows, $query );
+		if ( 'search' === $view && '' === $query['q'] ) {
+			return self::vwv_filters( array(), $query, $instance, true, $action );
+		}
+		$mode             = $attributes['presentation'];
+		$document_columns = 'library' === $view && 'table' === $mode;
+		$rows             = self::vwv_catalog( 'my_files' === $view, $attributes['category'], $document_columns );
+		if ( is_wp_error( $rows ) ) {
+			return self::vwv_notice( __( 'This library cannot be displayed with the current filters or scope. Adjust the filters or contact the file owner.', 'vaultweave' ) );
+		}
+		$field_labels = 'search' === $view ? array() : self::vwv_field_labels( $rows );
+		$html         = self::vwv_filters( $rows, $query, $instance, 'search' === $view, $action, $field_labels );
+		$search       = self::vwv_search_rows( $rows, $query );
 		if ( is_wp_error( $search ) ) {
 			return self::vwv_notice( __( 'The configured search expansion is unavailable. Try another search or contact the file owner.', 'vaultweave' ) );
 		}
 		$rows = $search['rows'];
+		if ( $native_route && $search['coverage_incomplete'] ) {
+			$html .= '<p class="vwv-public-help">' . esc_html__( 'Some available files could not be searched by content.', 'vaultweave' ) . '</p>';
+		}
 		if ( $search['correction'] ) {
 			/* translators: %s: actual server-supplied correction query used after no results. */
 			$html .= '<p class="vwv-public-help">' . esc_html( sprintf( __( 'No results matched the original search. Showing results for: %s', 'vaultweave' ), implode( ', ', $search['correction'] ) ) ) . '</p>';
@@ -575,20 +1059,31 @@ final class VWV_Frontend {
 		if ( ! $rows ) {
 			return $html . '<p class="vwv-public-empty">' . esc_html__( 'No files match your access and filters. Try another search or ask the file owner for access.', 'vaultweave' ) . '</p>';
 		}
-		$mode  = $attributes['presentation'];
+		if ( $native_route && $search['hits'] ) {
+			foreach ( $rows as $key => $row ) {
+				if ( isset( $search['hits'][ $row['id'] ] ) ) {
+					$rows[ $key ]['index_hit'] = $search['hits'][ $row['id'] ];
+				}
+			}
+		}
 		$html .= '<div class="vwv-public-results vwv-public-' . esc_attr( $mode ) . '">';
 		if ( 'table' === $mode ) {
-			$html .= '<table><caption>' . esc_html__( 'Available files', 'vaultweave' ) . '</caption><thead><tr><th scope="col">' . esc_html__( 'File', 'vaultweave' ) . '</th><th scope="col">' . esc_html__( 'Date', 'vaultweave' ) . '</th><th scope="col">' . esc_html__( 'Access', 'vaultweave' ) . '</th></tr></thead><tbody>';
+			$html .= '<table><caption>' . esc_html__( 'Available files', 'vaultweave' ) . '</caption><thead><tr><th scope="col">' . esc_html__( 'File', 'vaultweave' ) . '</th>';
+			if ( $document_columns ) {
+				$html .= '<th scope="col">' . esc_html__( 'File type', 'vaultweave' ) . '</th><th scope="col">' . esc_html__( 'Size', 'vaultweave' ) . '</th><th scope="col">' . esc_html__( 'Document fields', 'vaultweave' ) . '</th>';
+			}
+			$html .= '<th scope="col">' . esc_html__( 'Date', 'vaultweave' ) . '</th><th scope="col">' . esc_html__( 'Access', 'vaultweave' ) . '</th></tr></thead><tbody>';
 		}
 		if ( 'tree' === $mode ) {
-			$html .= self::vwv_tree( $rows, $instance, 'my_files' === $view );
+			$html .= self::vwv_tree( $rows, $instance, 'my_files' === $view, $navigation );
 		} else {
 			foreach ( $rows as $row ) {
-				$item = self::vwv_card( $row, $instance );
+				$item = 'my_files' === $view ? self::vwv_owner_card( $row, $instance, $navigation ) : self::vwv_card( $row, $instance, $navigation, ! $document_columns );
 				if ( 'my_files' === $view ) {
 					$item .= self::vwv_management( $row['id'], $instance . '_' . $row['id'] );
 				}
-				$html .= 'table' === $mode ? '<tr><td>' . $item . '</td><td>' . esc_html( $row['date'] ) . '</td><td>' . esc_html( self::vwv_status_label( $row['status'] ) ) . '</td></tr>' : '<div class="vwv-public-card">' . $item . '</div>';
+				$cells = $document_columns ? self::vwv_library_cells( $row, $field_labels ) : '';
+				$html .= 'table' === $mode ? '<tr><td>' . $item . '</td>' . $cells . '<td>' . esc_html( $row['date'] ) . '</td><td>' . esc_html( self::vwv_status_label( $row['status'] ) ) . '</td></tr>' : '<div class="vwv-public-card">' . $item . '</div>';
 			}
 		}
 		$html .= ( 'table' === $mode ? '</tbody></table>' : '' ) . '</div><nav class="vwv-public-pagination" aria-label="' . esc_attr__( 'Library pages', 'vaultweave' ) . '">';
@@ -599,7 +1094,7 @@ final class VWV_Frontend {
 			if ( $target > 0 && $target <= $pages ) {
 				$next         = $query;
 				$next['page'] = $target;
-				$html        .= '<a class="vwv-public-button vwv-public-secondary" href="' . esc_url( add_query_arg( $instance, $next, self::vwv_return_url() ) . '#' . $instance ) . '">' . esc_html( $label ) . '</a>';
+				$html        .= '<a class="vwv-public-button vwv-public-secondary" href="' . esc_url( add_query_arg( $instance, $native_route ? urlencode_deep( $next ) : $next, $navigation ) . '#' . $instance ) . '">' . esc_html( $label ) . '</a>';
 			}
 		}
 		/* translators: 1: current page, 2: authorized result pages. */
@@ -615,23 +1110,46 @@ final class VWV_Frontend {
 	 * @param array  $rows Authorized page rows.
 	 * @param string $instance Component identifier.
 	 * @param bool   $own Whether actual owner management is shown.
+	 * @param string $navigation Validated listing route and sibling filters.
 	 * @return string Safe category tree or explicit depth failure.
 	 */
-	private static function vwv_tree( array $rows, $instance, $own ) {
+	private static function vwv_tree( array $rows, $instance, $own, string $navigation ) {
 		$nodes = array();
 		foreach ( $rows as $row ) {
 			foreach ( $row['categories'] as $term ) {
 				$nodes[ $term['id'] ] = array(
-					'name'   => $term['name'],
-					'parent' => 0,
-					'rows'   => array(),
+					'name'    => $term['name'],
+					'parent'  => 0,
+					'rows'    => array(),
+					'aliases' => array(),
 				);
 			}
 		}
+		$resolved = array();
+		foreach ( array_keys( $nodes ) as $id ) {
+			for ( $depth = 0; $id && ! isset( $resolved[ $id ] ); ++$depth ) {
+				if ( 16 <= $depth ) {
+					return self::vwv_notice( __( 'This category tree is too deep to display. Use a list or table view.', 'vaultweave' ) );
+				}
+				$term = get_term( $id, 'vwv_category' );
+				if ( ! $term instanceof WP_Term ) {
+					break;
+				}
+				$nodes[ $id ]           = $nodes[ $id ] ?? array(
+					'name'    => $term->name,
+					'parent'  => 0,
+					'rows'    => array(),
+					'aliases' => array(),
+				);
+				$nodes[ $id ]['parent'] = $term->parent;
+				$resolved[ $id ]        = true;
+				$id                     = $term->parent;
+			}
+		}
 		foreach ( $nodes as $id => $node ) {
-			$term                   = get_term( $id, 'vwv_category' );
-			$parent                 = ! is_wp_error( $term ) && is_object( $term ) ? (int) $term->parent : 0;
-			$nodes[ $id ]['parent'] = $parent !== $id && isset( $nodes[ $parent ] ) ? $parent : 0;
+			if ( ! isset( $nodes[ $node['parent'] ] ) ) {
+				$nodes[ $id ]['parent'] = 0;
+			}
 		}
 		foreach ( $nodes as $id => $node ) {
 			$trail  = array( $id );
@@ -652,14 +1170,21 @@ final class VWV_Frontend {
 			$id = $row['categories'][0]['id'] ?? 0;
 			if ( ! isset( $nodes[ $id ] ) ) {
 				$nodes[0] = $nodes[0] ?? array(
-					'name'   => __( 'Files without a category', 'vaultweave' ),
-					'parent' => -1,
-					'rows'   => array(),
+					'name'    => __( 'Files without a category', 'vaultweave' ),
+					'parent'  => -1,
+					'rows'    => array(),
+					'aliases' => array(),
 				);
 			}
 			$nodes[ $id ]['rows'][] = $row;
+			foreach ( array_slice( $row['categories'], 1 ) as $category ) {
+				$nodes[ $category['id'] ]['aliases'][] = array(
+					'id'    => $row['id'],
+					'title' => $row['title'],
+				);
+			}
 		}
-		return self::vwv_tree_branch( $nodes, 0, $instance, $own );
+		return self::vwv_tree_branch( $nodes, 0, $instance, $own, $navigation );
 	}
 
 	/**
@@ -670,9 +1195,10 @@ final class VWV_Frontend {
 	 * @param int    $parent_id Current parent, zero at the root.
 	 * @param string $instance Component identifier.
 	 * @param bool   $own Whether actual owner forms are included.
+	 * @param string $navigation Validated listing route and sibling filters.
 	 * @return string Safe tree branch.
 	 */
-	private static function vwv_tree_branch( array $nodes, $parent_id, $instance, $own ) {
+	private static function vwv_tree_branch( array $nodes, $parent_id, $instance, $own, string $navigation ) {
 		$html = '<ul class="vwv-public-tree-items">';
 		foreach ( $nodes as $id => $node ) {
 			if ( ( 0 === $id && 0 !== $parent_id ) || ( 0 !== $id && $node['parent'] !== $parent_id ) ) {
@@ -680,10 +1206,15 @@ final class VWV_Frontend {
 			}
 			$html .= '<li><details class="vwv-public-panel" open><summary>' . esc_html( $node['name'] ) . '</summary>';
 			foreach ( $node['rows'] as $row ) {
-				$html .= '<div class="vwv-public-card">' . self::vwv_card( $row, $instance ) . ( $own ? self::vwv_management( $row['id'], $instance . '_' . $row['id'] ) : '' ) . '</div>';
+				$item  = $own ? self::vwv_owner_card( $row, $instance, $navigation ) : self::vwv_card( $row, $instance, $navigation );
+				$html .= '<div class="vwv-public-card">' . $item . ( $own ? self::vwv_management( $row['id'], $instance . '_' . $row['id'] ) : '' ) . '</div>';
+			}
+			foreach ( $node['aliases'] as $alias ) {
+				$route = add_query_arg( $instance . '_file', $alias['id'], $navigation );
+				$html .= '<p><a href="' . esc_url( $route . '#' . $instance ) . '">' . esc_html( $alias['title'] ) . '</a></p>';
 			}
 			if ( 0 !== $id ) {
-				$html .= self::vwv_tree_branch( $nodes, $id, $instance, $own );
+				$html .= self::vwv_tree_branch( $nodes, $id, $instance, $own, $navigation );
 			}
 			$html .= '</details></li>';
 		}
@@ -691,27 +1222,79 @@ final class VWV_Frontend {
 	}
 
 	/**
+	 * Derives shared labels for field filters and Library table cells.
+	 *
+	 * @since 1.0.0
+	 * @param array $rows Already authorized and scoped display rows.
+	 * @return array Field labels indexed by key in filter order.
+	 */
+	private static function vwv_field_labels( array $rows ): array {
+		$labels = array();
+		foreach ( $rows as $row ) {
+			foreach ( $row['facets'] ?? array() as $key => $facet ) {
+				$label          = '' === $facet['label'] ? $key : $facet['label'];
+				$labels[ $key ] = ( $labels[ $key ] ?? $label ) === $label ? $label : $key;
+			}
+		}
+		ksort( $labels, SORT_STRING );
+		return $labels;
+	}
+
+	/**
+	 * Renders the file facts and approved fields for a Library table row.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Current authorized display row.
+	 * @param array $field_labels Labels shared with the Library filter.
+	 * @return string Escaped table cells.
+	 */
+	private static function vwv_library_cells( array $row, array $field_labels ): string {
+		$file   = $row['file_details'];
+		$type   = $file['type'] ?? '';
+		$size   = isset( $file['size'] ) ? size_format( $file['size'] ) : '';
+		$fields = '';
+		foreach ( array_intersect_key( $row['metadata'], $row['facets'] ) as $key => $value ) {
+			$display = is_bool( $value ) ? ( $value ? 'true' : 'false' ) : $value;
+			$fields .= '<dt>' . esc_html( $field_labels[ $key ] ) . '</dt><dd>' . esc_html( $display ) . '</dd>';
+		}
+		return '<td>' . esc_html( $type ) . '</td><td>' . esc_html( $size ) . '</td><td>' . ( '' === $fields ? '' : '<dl class="vwv-public-metadata">' . $fields . '</dl>' ) . '</td>';
+	}
+
+	/**
 	 * Renders only facets derived from admitted display rows.
 	 *
 	 * @since 1.0.0
-	 * @param array  $rows Safe scoped rows.
-	 * @param array  $query Current typed filter state.
-	 * @param string $instance Unique component identifier.
+	 * @param array      $rows Safe scoped rows.
+	 * @param array      $query Current typed filter state.
+	 * @param string     $instance Unique component identifier.
+	 * @param bool       $standalone Whether to render only the search field.
+	 * @param string     $action Validated canonical form route.
+	 * @param array|null $field_labels Shared field labels, if already derived by the listing.
 	 * @return string Search and filter form.
 	 */
-	private static function vwv_filters( array $rows, array $query, $instance ) {
-		$html  = '<form class="vwv-public-filters" method="get" action="' . esc_url( self::vwv_return_url() ) . '#' . esc_attr( $instance ) . '">';
-		$html .= self::vwv_other_queries( $instance );
+	private static function vwv_filters( array $rows, array $query, $instance, bool $standalone, string $action, ?array $field_labels = null ) {
+		$html  = '<form class="vwv-public-filters" method="get" action="' . esc_url( $action ) . '#' . esc_attr( $instance ) . '">';
+		$route = array();
+		parse_str( (string) wp_parse_url( $action, PHP_URL_QUERY ), $route );
+		foreach ( $route as $name => $value ) {
+			if ( is_string( $value ) ) {
+				$html .= '<input type="hidden" name="' . esc_attr( $name ) . '" value="' . esc_attr( $value ) . '">';
+			}
+		}
+		$html  .= self::vwv_other_queries( $instance );
+		$html  .= self::vwv_field( $instance . '_q', $instance . '[q]', __( 'Search files', 'vaultweave' ), $query['q'], 'search' );
+		$submit = '<button class="vwv-public-button" type="submit">' . esc_html__( 'Search files', 'vaultweave' ) . '</button></form>';
+		if ( $standalone ) {
+			return $html . $submit;
+		}
 		foreach ( array(
-			'q'     => __( 'Search files', 'vaultweave' ),
-			'from'  => __( 'From date', 'vaultweave' ),
-			'to'    => __( 'To date', 'vaultweave' ),
-			'field' => __( 'Metadata field', 'vaultweave' ),
-			'value' => __( 'Metadata value', 'vaultweave' ),
+			'from' => __( 'From date', 'vaultweave' ),
+			'to'   => __( 'To date', 'vaultweave' ),
 		) as $key => $label ) {
-			$html .= self::vwv_field( $instance . '_' . $key, $instance . '[' . $key . ']', $label, $query[ $key ], in_array( $key, array( 'from', 'to' ), true ) ? 'date' : ( 'q' === $key ? 'search' : 'text' ) );
+			$html .= self::vwv_field( $instance . '_' . $key, $instance . '[' . $key . ']', $label, $query[ $key ], 'date' );
 		}
 		$facets = array(
+			'field'    => array( '' => __( 'All metadata fields', 'vaultweave' ) ) + ( $field_labels ?? self::vwv_field_labels( $rows ) ),
 			'category' => array( '0' => __( 'All categories', 'vaultweave' ) ),
 			'tag'      => array( '0' => __( 'All tags', 'vaultweave' ) ),
 			'year'     => array( '' => __( 'All years', 'vaultweave' ) ),
@@ -732,7 +1315,9 @@ final class VWV_Frontend {
 			}
 			$facets['year'][ substr( $row['date'], 0, 4 ) ] = substr( $row['date'], 0, 4 );
 		}
+
 		$labels = array(
+			'field'    => __( 'Metadata field', 'vaultweave' ),
 			'category' => __( 'Category', 'vaultweave' ),
 			'tag'      => __( 'Tag', 'vaultweave' ),
 			'year'     => __( 'Year', 'vaultweave' ),
@@ -744,8 +1329,113 @@ final class VWV_Frontend {
 				$html .= '<option value="' . esc_attr( $value ) . '"' . selected( (string) $query[ $key ], (string) $value, false ) . '>' . esc_html( $label ) . '</option>';
 			}
 			$html .= '</select></div>';
+			if ( 'field' === $key ) {
+				$html .= self::vwv_field( $instance . '_value', $instance . '[value]', __( 'Metadata value', 'vaultweave' ), $query['value'], 'text' );
+			}
 		}
-		return $html . '<button class="vwv-public-button" type="submit">' . esc_html__( 'Search files', 'vaultweave' ) . '</button></form>';
+		return $html . $submit;
+	}
+
+	/**
+	 * Resolves the public singular mount's own native URL.
+	 *
+	 * @since 1.0.0
+	 * @return string Valid local destination without raw request parameters.
+	 */
+	private static function vwv_listing_permalink(): string {
+		$mount = get_queried_object();
+		if ( ! is_singular() || ! $mount instanceof WP_Post || 'publish' !== $mount->post_status || ! is_post_publicly_viewable( $mount ) ) {
+			$permalink = get_permalink();
+			return self::vwv_return_url( $permalink ? $permalink : home_url( '/' ) );
+		}
+
+		$home      = home_url( '/' );
+		$site      = wp_parse_url( $home );
+		$permalink = get_permalink( $mount );
+		$parts     = is_string( $permalink ) ? wp_parse_url( $permalink ) : false;
+		if ( ! is_array( $site ) || ! is_array( $parts ) || empty( $site['host'] ) || empty( $parts['host'] )
+			|| ! in_array( $site['scheme'] ?? '', array( 'http', 'https' ), true ) || ( $parts['scheme'] ?? '' ) !== $site['scheme']
+			|| strtolower( $parts['host'] ) !== strtolower( $site['host'] ) || isset( $parts['user'] ) || isset( $parts['pass'] )
+			|| preg_match( '/[\x00-\x20]/', $permalink ) ) {
+			return $home;
+		}
+
+		$default_port = 'https' === $site['scheme'] ? 443 : 80;
+		$path         = $parts['path'] ?? '/';
+		$decoded      = rawurldecode( $path );
+		if ( ( $parts['port'] ?? $default_port ) !== ( $site['port'] ?? $default_port )
+			|| str_contains( $decoded, '..' ) || str_contains( $decoded, '\\' ) || preg_match( '/[\x00-\x20]/', $decoded )
+			|| preg_match( '#/(?:wp-admin|wp-login\.php)(?:/|$)#i', $decoded ) ) {
+			return $home;
+		}
+
+		$base  = $site['scheme'] . '://' . $site['host'] . ( isset( $site['port'] ) ? ':' . $site['port'] : '' ) . $path;
+		$query = array();
+		parse_str( $parts['query'] ?? '', $query );
+		$route = self::vwv_listing_route_query( $mount, $query );
+		if ( $route ) {
+			return $base . '?' . http_build_query( $route, '', '&', PHP_QUERY_RFC3986 );
+		}
+
+		return ( $base === $home || url_to_postid( $base ) === $mount->ID ) ? $base : $home;
+	}
+
+	/**
+	 * Accepts only native routing fields explained by the current canonical mount.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Post $mount Current public singular post, page, or custom post.
+	 * @param array   $query Decoded canonical permalink fields.
+	 * @return array Trusted scalar route fields.
+	 */
+	private static function vwv_listing_route_query( WP_Post $mount, array $query ): array {
+		$id_key = match ( $mount->post_type ) {
+			'page'       => 'page_id',
+			'attachment' => 'attachment_id',
+			default      => 'p',
+		};
+		if ( ( $query[ $id_key ] ?? null ) === (string) $mount->ID ) {
+			if ( 'p' !== $id_key || 'post' === $mount->post_type ) {
+				return array( $id_key => $mount->ID );
+			}
+			if ( ( $query['post_type'] ?? null ) === $mount->post_type ) {
+				return array(
+					'post_type' => $mount->post_type,
+					'p'         => $mount->ID,
+				);
+			}
+		}
+
+		$type = get_post_type_object( $mount->post_type );
+		if ( ! $type || ! is_string( $type->query_var ) || ! preg_match( '/^[a-z0-9_-]+$/D', $type->query_var ) || str_starts_with( $type->query_var, 'vwv_public_' ) ) {
+			return array();
+		}
+		$slug = $type->hierarchical ? get_page_uri( $mount ) : $mount->post_name;
+		if ( ! is_string( $slug ) || '' === $slug || ( $query[ $type->query_var ] ?? null ) !== rawurldecode( $slug ) ) {
+			return array();
+		}
+		return array( $type->query_var => rawurldecode( $slug ) );
+	}
+
+	/**
+	 * Reads only independently validated component state from the current request.
+	 *
+	 * @since 1.0.0
+	 * @return array Typed display filters by component.
+	 */
+	private static function vwv_listing_queries(): array {
+		$input   = filter_input_array( INPUT_GET, FILTER_UNSAFE_RAW );
+		$queries = array();
+		foreach ( is_array( $input ) ? $input : array() as $key => $values ) {
+			if ( ! is_string( $key ) || ! preg_match( '/^vwv_public_[1-9][0-9]{0,3}$/D', $key ) || ! is_array( $values ) ) {
+				continue;
+			}
+			$query = self::vwv_query( $values );
+			if ( ! is_wp_error( $query ) ) {
+				$queries[ $key ] = $query;
+			}
+		}
+		return $queries;
 	}
 
 	/**
@@ -756,14 +1446,9 @@ final class VWV_Frontend {
 	 * @return string Escaped hidden display filters; no authority or secret fields.
 	 */
 	private static function vwv_other_queries( $instance ) {
-		$input = filter_input_array( INPUT_GET, FILTER_UNSAFE_RAW );
-		$html  = '';
-		foreach ( is_array( $input ) ? $input : array() as $key => $values ) {
-			if ( $key === $instance || ! is_string( $key ) || ! preg_match( '/^vwv_public_[1-9][0-9]{0,3}$/D', $key ) || ! is_array( $values ) ) {
-				continue;
-			}
-			$query = self::vwv_query( $values );
-			if ( is_wp_error( $query ) ) {
+		$html = '';
+		foreach ( self::vwv_listing_queries() as $key => $query ) {
+			if ( $key === $instance ) {
 				continue;
 			}
 			foreach ( $query as $name => $value ) {
@@ -780,12 +1465,15 @@ final class VWV_Frontend {
 	 * context, recipient identity or package-parent byte route is manufactured.
 	 *
 	 * @since 1.0.0
-	 * @param array  $row Existing Policy-safe current file view model.
-	 * @param string $instance Unique component identifier.
-	 * @param string $kind Fixed link or page kind selected only by this class.
+	 * @param array       $row Existing Policy-safe current file view model.
+	 * @param string      $instance Unique component identifier.
+	 * @param string      $kind Fixed link or page kind selected only by this class.
+	 * @param string|null $navigation Validated listing route, if this comes from a listing.
+	 * @param bool        $include_metadata Whether to include the legacy field summary.
+	 * @param array       $context Current server-derived account checks for regular file detail.
 	 * @return string|WP_Error Safe summary or an unavailable selected presentation.
 	 */
-	private static function vwv_template_summary( array $row, $instance, $kind ) {
+	private static function vwv_template_summary( array $row, $instance, $kind, ?string $navigation = null, bool $include_metadata = true, array $context = array() ) {
 		if ( ! in_array( $kind, array( 'link', 'page' ), true ) || ! is_int( $row['id'] ?? null ) || $row['id'] < 1 || ! is_callable( array( 'VWV_Template_Runtime', 'vwv_render' ) ) || ! is_callable( array( 'VWV_Templates', 'vwv_allowed_html' ) ) ) {
 			return self::vwv_error( 'template_unavailable' );
 		}
@@ -793,19 +1481,21 @@ final class VWV_Frontend {
 		if ( is_wp_error( $record ) ) {
 			return $record;
 		}
-		$user     = get_current_user_id();
-		$package  = isset( $record['integration']['package'] );
-		$download = ! $package && true === ( $row['actions']['download'] ?? false ) && true === VWV_Policy::vwv_check( $row['id'], $user );
-		$rendered = VWV_Template_Runtime::vwv_render(
+		$user      = get_current_user_id();
+		$package   = isset( $record['integration']['package'] );
+		$settings  = $package ? null : VWV_File_Services::vwv_settings( $row['id'] );
+		$can_offer = $context || true === ( $row['actions']['download'] ?? false );
+		$download  = ! $package && ! is_wp_error( $settings ) && ! $settings['view_only'] && $can_offer && true === VWV_Policy::vwv_check( $row['id'], $user, $context );
+		$rendered  = VWV_Template_Runtime::vwv_render(
 			$kind,
 			$row['id'],
 			$user,
-			static function ( $file, $viewer, $surface ) use ( $row, $user, $kind, $download ) {
+			static function ( $file, $viewer, $surface ) use ( $row, $user, $kind, $download, $context ) {
 				if ( $file !== $row['id'] || $viewer !== $user || $surface !== $kind ) {
 					return self::vwv_error( 'template_subject' );
 				}
 				return array(
-					'context' => array(),
+					'context' => $context,
 					'url'     => $download ? VWV_Delivery::vwv_url( $file ) : '',
 				);
 			}
@@ -814,18 +1504,23 @@ final class VWV_Frontend {
 			return $rendered;
 		}
 		wp_enqueue_style( 'vwv-templates', VWV_URL . 'assets/css/templates.css', array(), VWV_VERSION );
-		$url  = add_query_arg( $instance . '_file', $row['id'], self::vwv_return_url() );
+		$url  = add_query_arg( $instance . '_file', $row['id'], $navigation ?? self::vwv_return_url() );
 		$html = wp_kses( $rendered, VWV_Templates::vwv_allowed_html() ) . '<p class="vwv-public-status">' . esc_html( self::vwv_status_label( $row['status'] ) ) . '</p>';
 		if ( 'link' === $kind ) {
 			$html .= '<div class="vwv-public-description">' . wp_kses_post( $row['description'] ) . '</div>';
 		}
-		$html .= '<dl class="vwv-public-metadata">';
-		foreach ( $row['metadata'] as $name => $value ) {
-			$html .= '<dt>' . esc_html( $name ) . '</dt><dd>' . esc_html( is_bool( $value ) ? ( $value ? __( 'Yes', 'vaultweave' ) : __( 'No', 'vaultweave' ) ) : $value ) . '</dd>';
+		if ( $include_metadata ) {
+			$html .= '<dl class="vwv-public-metadata">';
+			foreach ( $row['metadata'] as $name => $value ) {
+				$html .= '<dt>' . esc_html( $name ) . '</dt><dd>' . esc_html( is_bool( $value ) ? ( $value ? __( 'Yes', 'vaultweave' ) : __( 'No', 'vaultweave' ) ) : $value ) . '</dd>';
+			}
+			$html .= '</dl>';
 		}
-		$html .= '</dl><a class="vwv-public-detail" href="' . esc_url( $url . '#' . $instance ) . '">' . esc_html__( 'File details', 'vaultweave' ) . '</a>';
+		$html .= '<a class="vwv-public-detail" href="' . esc_url( $url . '#' . $instance ) . '">' . esc_html__( 'File details', 'vaultweave' ) . '</a>';
 		if ( $package ) {
 			$html .= '<p class="vwv-public-help">' . esc_html__( 'Open file details to choose package files and complete their individual access checks.', 'vaultweave' ) . '</p>';
+		} elseif ( is_array( $settings ) && $settings['view_only'] ) {
+			$html .= '<p class="vwv-public-help">' . esc_html__( 'Downloads are disabled for this file.', 'vaultweave' ) . '</p>';
 		} elseif ( ! $download ) {
 			$html .= '<p class="vwv-public-help">' . esc_html__( 'Downloading requires the current access rules. Contact the file owner if you need access.', 'vaultweave' ) . '</p>';
 		}
@@ -838,30 +1533,92 @@ final class VWV_Frontend {
 	 * @since 1.0.0
 	 * @param array  $row Current safe DTO.
 	 * @param string $instance Unique component identifier.
+	 * @param string $navigation Validated listing route and sibling filters.
+	 * @param bool   $include_metadata Whether to include the legacy field summary.
 	 * @return string Safe summary.
 	 */
-	private static function vwv_card( array $row, $instance ) {
-		$summary = self::vwv_template_summary( $row, $instance, 'link' );
-		return is_wp_error( $summary ) ? self::vwv_notice( __( 'The file presentation is unavailable. Reload this page or contact the file owner.', 'vaultweave' ) ) : $summary;
+	private static function vwv_card( array $row, $instance, string $navigation, bool $include_metadata = true ) {
+		$summary = self::vwv_template_summary( $row, $instance, 'link', $navigation, $include_metadata );
+		if ( is_wp_error( $summary ) ) {
+			return self::vwv_notice( __( 'The file presentation is unavailable. Reload this page or contact the file owner.', 'vaultweave' ) );
+		}
+		if ( ! isset( $row['index_hit'] ) ) {
+			return $summary;
+		}
+
+		$hit      = $row['index_hit'];
+		$summary .= '<p class="vwv-public-snippet">' . esc_html( $hit['snippet'] ) . '</p>';
+		if ( $hit['page'] > 0 ) {
+			$record = VWV_Store::vwv_record( $row['id'] );
+			if ( ! is_wp_error( $record ) && ! isset( $record['integration']['package'] ) ) {
+				$target = add_query_arg(
+					array(
+						$instance . '_file'     => $row['id'],
+						$instance . '_pdf_page' => $hit['page'],
+						$instance . '_pdf_term' => rawurlencode( $hit['term'] ),
+					),
+					$navigation
+				);
+				/* translators: %d: one-based matching PDF page number. */
+				$summary .= '<p><a href="' . esc_url( $target . '#' . $instance ) . '">' . esc_html( sprintf( __( 'Matching PDF page %d', 'vaultweave' ), $hit['page'] ) ) . '</a></p>';
+			}
+		}
+		return $summary;
+	}
+
+	/**
+	 * Renders a private pending summary for the current owner in My files.
+	 *
+	 * @since 1.0.0
+	 * @param array  $row Current owner-scoped display row.
+	 * @param string $instance Unique component identifier.
+	 * @param string $navigation Same-origin canonical destination for ordinary protected items.
+	 * @return string Safe owner summary.
+	 */
+	private static function vwv_owner_card( array $row, $instance, string $navigation ) {
+		if ( 'pending_review' !== $row['status'] ) {
+			return self::vwv_card( $row, $instance, $navigation );
+		}
+		$record = self::vwv_owned( $row['id'] );
+		if ( is_wp_error( $record ) || 'pending_review' !== $record['status'] ) {
+			return '';
+		}
+		return '<h3>' . esc_html( $record['title'] ) . '</h3><p class="vwv-public-status">' . esc_html( self::vwv_status_label( $record['status'] ) ) . '</p>';
 	}
 
 	/**
 	 * Renders actual file detail and access-aware retained version metadata.
 	 *
 	 * @since 1.0.0
-	 * @param int    $id Selected native file.
-	 * @param string $instance Unique component identifier.
+	 * @param int         $id Selected native file.
+	 * @param string      $instance Unique component identifier.
+	 * @param bool        $fixed_file_shortcode Whether this came from the native fixed file shortcode.
+	 * @param int         $category Configured category scope for a listing's detail.
+	 * @param string|null $navigation Validated Library or Search route, if applicable.
 	 * @return string Safe detail or nondisclosing unavailable state.
 	 */
-	private static function vwv_detail( $id, $instance ) {
+	private static function vwv_detail( $id, $instance, bool $fixed_file_shortcode = false, int $category = 0, ?string $navigation = null ) {
+		$unavailable = __( 'This file is unavailable.', 'vaultweave' );
+		if ( $category && true !== is_object_in_term( $id, 'vwv_category', $category ) ) {
+			return self::vwv_notice( $unavailable );
+		}
 		if ( is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_access' ) ) && is_wp_error( VWV_Commerce_Runtime::vwv_prepare_access( array( $id ) ) ) ) {
-			return self::vwv_notice( __( 'Current purchase access could not be checked. Try again or contact the file owner.', 'vaultweave' ) );
+			return self::vwv_notice( null === $navigation ? __( 'Current purchase access could not be checked. Try again or contact the file owner.', 'vaultweave' ) : $unavailable );
 		}
 		$row = VWV_Policy::vwv_public_record( $id, get_current_user_id() );
-		if ( is_wp_error( $row ) ) {
-			return self::vwv_notice( __( 'This file is unavailable.', 'vaultweave' ) );
+		if ( is_wp_error( $row ) || ! self::vwv_in_library_scope( $row, $category ) ) {
+			$notice = self::vwv_notice( $unavailable );
+			return $fixed_file_shortcode && ! get_current_user_id() ? $notice . self::vwv_detail_login_link() : $notice;
 		}
-		$html = self::vwv_template_summary( $row, $instance, 'page' );
+		$record  = VWV_Store::vwv_record( $id );
+		$package = ! is_wp_error( $record ) && isset( $record['integration']['package'] );
+		$user    = get_current_user_id();
+		$access  = ! $package && ! is_wp_error( $record ) ? self::vwv_detail_access( $id, $user ) : array(
+			'context'     => array(),
+			'pending'     => false,
+			'show_checks' => false,
+		);
+		$html    = self::vwv_template_summary( $row, $instance, 'page', $navigation, true, $access['context'] );
 		if ( is_wp_error( $html ) ) {
 			return self::vwv_notice( __( 'The file presentation is unavailable. Reload this page or contact the file owner.', 'vaultweave' ) );
 		}
@@ -872,20 +1629,38 @@ final class VWV_Frontend {
 				$html   .= is_wp_error( $consent ) ? self::vwv_notice( __( 'Email consent is currently unavailable. Reload this page or contact the file owner.', 'vaultweave' ) ) : $consent;
 			}
 		}
-		$record  = VWV_Store::vwv_record( $id );
-		$package = ! is_wp_error( $record ) && isset( $record['integration']['package'] );
+		$password_form = '';
 		if ( $package ) {
 			$html .= is_callable( array( 'VWV_Package_Host', 'vwv_render_downloads' ) ) ? VWV_Package_Host::vwv_render_downloads( $id ) : self::vwv_notice( __( 'Package downloads are currently unavailable.', 'vaultweave' ) );
+		} elseif ( ! is_wp_error( $record ) ) {
+			if ( $access['show_checks'] ) {
+				$return = self::vwv_return_url( add_query_arg( $instance . '_file', $id, $navigation ?? self::vwv_return_url() ) );
+				$html  .= VWV_Access_UI::vwv_render_detail( $id, $access['pending'] ? $return : null, $return );
+			}
+			$password_form = self::vwv_password_form( $id, $instance );
+			$html         .= $password_form;
 		}
-		if ( ! $package && ! is_wp_error( $record ) && true === VWV_Policy::vwv_check( $id, get_current_user_id() ) ) {
+		$permission = ! $package && ! is_wp_error( $record ) ? VWV_Policy::vwv_check( $id, $user, $access['context'] ) : null;
+		if ( true === $permission ) {
+			$settings = VWV_File_Services::vwv_settings( $id );
+			$download = ! is_wp_error( $settings ) && ! $settings['view_only'];
+			if ( null !== $navigation && ! is_wp_error( $settings ) ) {
+				$html .= self::vwv_pdf_hit_action( $id, $instance );
+			}
 			$html .= '<details class="vwv-public-panel"><summary>' . esc_html__( 'Version history', 'vaultweave' ) . '</summary><ul>';
 			foreach ( array_reverse( $record['versions'] ?? array(), true ) as $version => $entry ) {
 				if ( ! is_string( $version ) || ! preg_match( '/^[a-f0-9]{24}$/D', $version ) || ! is_int( $entry['created'] ?? null ) || ! is_string( $entry['notes'] ?? null ) ) {
 					continue;
 				}
-				$html .= '<li><strong>' . esc_html( wp_date( 'Y-m-d H:i', $entry['created'] ) ) . '</strong><p>' . esc_html( $entry['notes'] ) . '</p><a rel="nofollow" href="' . esc_url( VWV_Delivery::vwv_url( $id, array( 'version' => $version ) ) ) . '">' . esc_html__( 'Download version', 'vaultweave' ) . '</a></li>';
+				$html .= '<li><strong>' . esc_html( wp_date( 'Y-m-d H:i', $entry['created'] ) ) . '</strong><p>' . esc_html( $entry['notes'] ) . '</p>';
+				if ( $download ) {
+					$html .= '<a rel="nofollow" href="' . esc_url( VWV_Delivery::vwv_url( $id, array( 'version' => $version ) ) ) . '">' . esc_html__( 'Download version', 'vaultweave' ) . '</a>';
+				}
+				$html .= '</li>';
 			}
 			$html .= '</ul></details>';
+		} elseif ( '' === $password_form && false === ( $row['actions']['download'] ?? null ) && is_wp_error( $permission ) ) {
+			$html .= self::vwv_denial_help( $permission, $instance );
 		}
 		if ( ! is_wp_error( self::vwv_owned( $id ) ) ) {
 			$html .= self::vwv_management( $id, $instance . '_manage' );
@@ -894,6 +1669,201 @@ final class VWV_Frontend {
 			$html .= is_callable( array( 'VWV_Reader', 'vwv_render' ) ) && is_callable( array( 'VWV_Reader', 'vwv_allowed_html' ) ) ? VWV_Reader::vwv_render( 'file', array( 'id' => $id ) ) : self::vwv_notice( __( 'Reader preferences are currently unavailable.', 'vaultweave' ) );
 		}
 		return $html;
+	}
+
+	/**
+	 * Resolves the current account gate claims for an ordinary file detail.
+	 *
+	 * @since 1.0.0
+	 * @param int $id Current file ID.
+	 * @param int $user Signed-in reader ID.
+	 * @return array Current verified gate context, outstanding terms and whether access checks can be shown.
+	 */
+	private static function vwv_detail_access( int $id, int $user ): array {
+		$empty = array(
+			'context'     => array(),
+			'pending'     => false,
+			'show_checks' => false,
+		);
+		if ( ! $user || ! is_ssl() || '' === wp_get_session_token() ) {
+			return $empty;
+		}
+		$permission = VWV_Policy::vwv_check( $id, $user );
+		if ( ! is_wp_error( $permission ) || ! in_array( $permission->get_error_code(), array( 'vwv_policy_terms', 'vwv_policy_password', 'vwv_policy_factor', 'vwv_policy_form' ), true ) ) {
+			return $empty;
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $empty;
+		}
+		$empty['show_checks'] = true;
+		$claims               = VWV_Access_UI::vwv_claims( $id, $user );
+		$context              = is_wp_error( $claims ) ? $claims : VWV_Policy::vwv_context( $id, $user, $claims );
+		if ( is_wp_error( $context ) ) {
+			return $empty;
+		}
+		$terms = VWV_Policy::vwv_requirements( $state, $id, 'terms' );
+		return array(
+			'context'     => $context,
+			'pending'     => is_array( $terms ) && (bool) array_diff_assoc( $terms, $claims['terms'] ),
+			'show_checks' => true,
+		);
+	}
+
+	/**
+	 * Offers the current matching PDF page within an authorized Library or Search detail.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id       Current authorized file.
+	 * @param string $instance Selected component's independent query key.
+	 * @return string Authorized native viewer action or an empty string.
+	 */
+	private static function vwv_pdf_hit_action( int $id, string $instance ): string {
+		$term = filter_input( INPUT_GET, $instance . '_pdf_term', FILTER_UNSAFE_RAW );
+		if ( ! self::vwv_valid_search_term( $term ) ) {
+			return '';
+		}
+		$page = self::vwv_integer( filter_input( INPUT_GET, $instance . '_pdf_page', FILTER_UNSAFE_RAW ), 1, self::VWV_PDF_PAGE_LIMIT );
+		if ( is_wp_error( $page ) ) {
+			return '';
+		}
+		$identity = VWV_File_Runtime::vwv_identity( $id );
+		if ( is_wp_error( $identity ) || 'application/pdf' !== $identity['mime'] ) {
+			return '';
+		}
+		$hits = VWV_Documents::vwv_search( $term, array( $id ), get_current_user_id() );
+		if ( is_wp_error( $hits ) ) {
+			return '';
+		}
+		foreach ( $hits as $hit ) {
+			if ( $id !== $hit['id'] || 'pdf_page' !== $hit['location_kind'] || $page !== $hit['page'] ) {
+				continue;
+			}
+			if ( VWV_File_Runtime::vwv_identity( $id ) !== $identity ) {
+				return '';
+			}
+			$target = VWV_File_Services::vwv_viewer_url( $id, $identity['version'], $identity['id'] ) . '#page=' . $page;
+			/* translators: %d: one-based matching PDF page number. */
+			return '<p><a href="' . esc_url( $target ) . '" rel="nofollow noreferrer">' . esc_html( sprintf( __( 'Open PDF at page %d', 'vaultweave' ), $page ) ) . '</a></p>';
+		}
+		return '';
+	}
+
+	/**
+	 * Offers access help after a visible file fails an audience rule.
+	 *
+	 * Checkout also enforces audience rules. Operational failures and other access
+	 * steps keep their existing presentation.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Error $permission Actual ordinary download permission result.
+	 * @param string   $instance   Unique file component ID.
+	 * @return string Generic access help or an empty string.
+	 */
+	private static function vwv_denial_help( WP_Error $permission, string $instance ): string {
+		if ( 'vwv_policy_audience' !== $permission->get_error_code() || ! is_singular( 'page' ) ) {
+			return '';
+		}
+
+		$page_id = VWV_Store::vwv_settings()['denial_page'];
+		if ( ! is_int( $page_id ) || $page_id < 1 || get_queried_object_id() === $page_id ) {
+			return '';
+		}
+		$page = get_post( $page_id );
+		if ( ! $page instanceof WP_Post || $page_id !== $page->ID || 'page' !== $page->post_type || 'publish' !== $page->post_status || '' !== $page->post_password ) {
+			return '';
+		}
+		$url = get_permalink( $page );
+		if ( ! is_string( $url ) || '' === $url || self::vwv_return_url( $url ) !== $url || url_to_postid( $url ) !== $page_id ) {
+			return '';
+		}
+		$query       = wp_parse_url( $url, PHP_URL_QUERY );
+		$plain_query = 'page_id=' . $page_id;
+		if ( null !== $query && $plain_query !== $query ) {
+			return '';
+		}
+
+		$title_id = esc_attr( $instance . '_denial_title' );
+		$body_id  = esc_attr( $instance . '_denial_body' );
+		$link     = esc_url( $url );
+		return '<a href="' . $link . '" rel="noreferrer" data-vwv-denial-help>' . esc_html__( 'Access help', 'vaultweave' ) . '</a>'
+			. '<dialog class="vwv-public-panel vwv-public-denial" aria-labelledby="' . $title_id . '" aria-describedby="' . $body_id . '" data-vwv-denial-dialog>'
+			. '<h3 id="' . $title_id . '">' . esc_html__( 'Download unavailable', 'vaultweave' ) . '</h3>'
+			. '<p id="' . $body_id . '">' . esc_html__( 'Contact the site owner if you need access.', 'vaultweave' ) . '</p>'
+			. '<p><a href="' . $link . '" rel="noreferrer">' . esc_html__( 'Open the access help page', 'vaultweave' ) . '</a></p>'
+			. '<button type="button" class="vwv-public-button" data-vwv-denial-close autofocus>' . esc_html__( 'Close', 'vaultweave' ) . '</button></dialog>';
+	}
+
+	/**
+	 * Links guests back to the exact published detail through native sign-in.
+	 *
+	 * @since 1.0.0
+	 * @return string Generic login link when the canonical return is available.
+	 */
+	private static function vwv_detail_login_link(): string {
+		$page = get_queried_object();
+		if ( ! is_singular( 'page' ) || ! $page instanceof WP_Post || 'page' !== $page->post_type || 'publish' !== $page->post_status || get_the_ID() !== $page->ID || ! has_shortcode( $page->post_content, 'vaultweave_file' ) ) {
+			return '';
+		}
+
+		$return = get_permalink( $page );
+		if ( ! is_string( $return ) || '' === $return || self::vwv_return_url( $return ) !== $return || url_to_postid( $return ) !== $page->ID ) {
+			return '';
+		}
+
+		$login = wp_login_url( $return );
+		if ( ! is_string( $login ) || remove_query_arg( 'redirect_to', $login ) !== site_url( 'wp-login.php', 'login' ) ) {
+			return '';
+		}
+		$query = wp_parse_url( $login, PHP_URL_QUERY );
+		parse_str( is_string( $query ) ? $query : '', $arguments );
+		if ( ( $arguments['redirect_to'] ?? null ) !== $return ) {
+			return '';
+		}
+
+		return '<p><a class="vwv-public-button" href="' . esc_url( $login ) . '">' . esc_html__( 'Sign in', 'vaultweave' ) . '</a></p>';
+	}
+
+	/**
+	 * Renders a native protected download form for a visible ordinary file.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id Exact protected file ID.
+	 * @param string $instance Unique file component ID.
+	 * @return string Empty when password entry is unavailable.
+	 */
+	private static function vwv_password_form( int $id, string $instance ): string {
+		if ( ! is_ssl() || ! get_current_user_id() || '' === wp_get_session_token() ) {
+			return '';
+		}
+		$scopes = VWV_Policy::vwv_password_scopes( $id );
+		if ( ! is_array( $scopes ) || ! $scopes ) {
+			return '';
+		}
+
+		$fields = array();
+		foreach ( $scopes as $scope ) {
+			if ( ! is_string( $scope ) || isset( $fields[ $scope ] ) ) {
+				return '';
+			}
+			if ( 'global' === $scope ) {
+				$label = __( 'Site access password', 'vaultweave' );
+			} elseif ( 'file:' . $id === $scope ) {
+				$label = __( 'File password', 'vaultweave' );
+			} elseif ( preg_match( '/^category:([1-9][0-9]*)$/D', $scope, $matches ) ) {
+				/* translators: %s: category ID. */
+				$label = sprintf( __( 'Password for category %s', 'vaultweave' ), $matches[1] );
+			} elseif ( preg_match( '/^folder:([1-9][0-9]*)$/D', $scope, $matches ) ) {
+				/* translators: %s: folder ID. */
+				$label = sprintf( __( 'Password for folder %s', 'vaultweave' ), $matches[1] );
+			} else {
+				return '';
+			}
+			$field            = $instance . '_password_' . ( count( $fields ) + 1 );
+			$fields[ $scope ] = '<div class="vwv-public-field"><label for="' . esc_attr( $field ) . '">' . esc_html( $label ) . '</label><input id="' . esc_attr( $field ) . '" type="password" name="vwv_passwords[' . esc_attr( $scope ) . ']" maxlength="4096" required autocomplete="off"></div>';
+		}
+
+		return '<section class="vwv-public-panel"><h3>' . esc_html__( 'Password-protected download', 'vaultweave' ) . '</h3><form class="vwv-public-form" method="post" action="' . esc_url( admin_url( 'admin-post.php', 'https' ) ) . '"><input type="hidden" name="action" value="vwv_file_password"><input type="hidden" name="vwv_file" value="' . esc_attr( $id ) . '"><input type="hidden" name="_wpnonce" value="' . esc_attr( wp_create_nonce( 'vwv_file_password_' . $id ) ) . '"><p class="vwv-public-help">' . esc_html__( 'Enter the access passwords provided by the file owner. Other access rules still apply.', 'vaultweave' ) . '</p>' . implode( '', $fields ) . '<button class="vwv-public-button" type="submit">' . esc_html__( 'Download file', 'vaultweave' ) . '</button></form></section>';
 	}
 
 	/**
@@ -924,7 +1894,7 @@ final class VWV_Frontend {
 	 * @return string Safe form opening and hidden fields.
 	 */
 	private static function vwv_form( $operation, $id, $upload = false ) {
-		return '<form class="vwv-public-form" method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-vwv-submit="true"' . ( $upload ? ' enctype="multipart/form-data"' : '' ) . '><input type="hidden" name="action" value="vwv_frontend"><input type="hidden" name="vwv_operation" value="' . esc_attr( $operation ) . '"><input type="hidden" name="vwv_id" value="' . esc_attr( $id ) . '"><input type="hidden" name="vwv_return" value="' . esc_attr( self::vwv_return_url() ) . '">' . wp_nonce_field( 'vwv_frontend_' . $operation . '_' . $id, '_vwv_nonce', false, false );
+		return '<form class="vwv-public-form" method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-vwv-submit="true"' . ( $upload ? ' enctype="multipart/form-data"' : '' ) . '><input type="hidden" name="action" value="vwv_frontend"><input type="hidden" name="vwv_operation" value="' . esc_attr( $operation ) . '"><input type="hidden" name="vwv_id" value="' . esc_attr( $id ) . '"><input type="hidden" name="vwv_return" value="' . esc_attr( self::vwv_return_url() ) . '"><input type="hidden" name="_vwv_nonce" value="' . esc_attr( wp_create_nonce( 'vwv_frontend_' . $operation . '_' . $id ) ) . '">';
 	}
 
 	/**
@@ -978,7 +1948,12 @@ final class VWV_Frontend {
 		$html = '<details class="vwv-public-panel"><summary>' . esc_html__( 'Manage file', 'vaultweave' ) . '</summary>' . self::vwv_form( 'edit', $id ) . self::vwv_field( $instance . '_title', 'vwv_title', __( 'File title', 'vaultweave' ), $record['title'] ) . '<div class="vwv-public-field"><label for="' . esc_attr( $instance . '_description' ) . '">' . esc_html__( 'Description', 'vaultweave' ) . '</label><textarea rows="4" maxlength="16000" name="vwv_description" id="' . esc_attr( $instance . '_description' ) . '">' . esc_textarea( $record['description'] ) . '</textarea></div><button class="vwv-public-button" type="submit">' . esc_html__( 'Save details', 'vaultweave' ) . '</button>' . self::vwv_progress() . '</form>';
 		if ( 'protected' === ( $record['status'] ?? '' ) ) {
 			if ( current_user_can( 'upload_vwv' ) || current_user_can( 'manage_vwv' ) ) {
-				$html .= self::vwv_form( 'replace', $id, true ) . '<h4>' . esc_html__( 'Replace file', 'vaultweave' ) . '</h4><input type="hidden" name="vwv_expected" value="' . esc_attr( $record['current'] ) . '"><div class="vwv-public-field"><label for="' . esc_attr( $instance . '_replacement' ) . '">' . esc_html__( 'Replacement file', 'vaultweave' ) . '</label><input id="' . esc_attr( $instance . '_replacement' ) . '" type="file" name="vwv_upload" required></div>' . self::vwv_field( $instance . '_notes', 'vwv_notes', __( 'Release notes', 'vaultweave' ) ) . '<button class="vwv-public-button" type="submit">' . esc_html__( 'Replace file', 'vaultweave' ) . '</button>' . self::vwv_upload_gate() . self::vwv_progress() . '</form>';
+				$replacement = VWV_Documents::vwv_can_replace_record( $record );
+				if ( is_wp_error( $replacement ) ) {
+					$html .= self::vwv_notice( $replacement->get_error_message() );
+				} else {
+					$html .= self::vwv_form( 'replace', $id, true ) . '<h4>' . esc_html__( 'Replace file', 'vaultweave' ) . '</h4><input type="hidden" name="vwv_expected" value="' . esc_attr( $record['current'] ) . '"><div class="vwv-public-field"><label for="' . esc_attr( $instance . '_replacement' ) . '">' . esc_html__( 'Replacement file', 'vaultweave' ) . '</label><input id="' . esc_attr( $instance . '_replacement' ) . '" type="file" name="vwv_upload" required></div>' . self::vwv_field( $instance . '_notes', 'vwv_notes', __( 'Release notes', 'vaultweave' ) ) . '<button class="vwv-public-button" type="submit">' . esc_html__( 'Replace file', 'vaultweave' ) . '</button>' . self::vwv_upload_gate() . self::vwv_progress() . '</form>';
+				}
 			}
 			$html .= self::vwv_form( 'share', $id ) . '<h4>' . esc_html__( 'Create recipient link', 'vaultweave' ) . '</h4><p class="vwv-public-help">' . esc_html__( 'The recipient must have an account. Current access rules still apply.', 'vaultweave' ) . '</p>' . self::vwv_field( $instance . '_recipient', 'vwv_recipient', __( 'Recipient email', 'vaultweave' ), '', 'email' ) . self::vwv_field( $instance . '_days', 'vwv_days', __( 'Expires after days', 'vaultweave' ), '1', 'number' ) . self::vwv_field( $instance . '_uses', 'vwv_uses', __( 'Maximum uses (0 means no link limit)', 'vaultweave' ), '0', 'number' ) . '<button class="vwv-public-button" type="submit">' . esc_html__( 'Create recipient link', 'vaultweave' ) . '</button>' . self::vwv_progress() . '</form>';
 		}
@@ -1352,6 +2327,11 @@ final class VWV_Frontend {
 				$typed = self::vwv_query( $values );
 				if ( ! is_wp_error( $typed ) ) {
 					$safe[ $key ] = $typed;
+				}
+			} elseif ( is_string( $key ) && preg_match( '/^vwv_public_[1-9][0-9]{0,3}_file$/D', $key ) ) {
+				$file = self::vwv_integer( $values, 1, PHP_INT_MAX );
+				if ( ! is_wp_error( $file ) ) {
+					$safe[ $key ] = $file;
 				}
 			}
 		}

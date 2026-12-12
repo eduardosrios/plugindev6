@@ -21,6 +21,18 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class VWV_AI_UI {
 
 	/**
+	 * Connector names shared by Integrations and dashboard setup notices.
+	 *
+	 * @since 1.0.0
+	 * @var array<int, string>
+	 */
+	private const VWV_PROVIDERS = array(
+		51 => 'OpenAI',
+		52 => 'Anthropic',
+		53 => 'Gemini',
+	);
+
+	/**
 	 * Independent trusted stopped-worker verification from main bootstrap.
 	 *
 	 * @since 1.0.0
@@ -921,12 +933,8 @@ final class VWV_AI_UI {
 			echo '<div class="notice notice-warning"><p>' . esc_html__( 'An interrupted suggestion needs administrator review of its actual target and stopped worker before another apply operation. Recovery does not repeat the suggestion or undo another edit.', 'vaultweave' ) . '</p></div>';
 		}
 		$status = VWV_AI::vwv_status();
-		echo '<section class="vwv-ai-ui"><h3>' . esc_html__( 'AI assistance and private discovery', 'vaultweave' ) . '</h3><p>' . esc_html__( 'All AI features are optional. Enabled actions send authorized excerpts, instructions or questions to the selected provider. Masking is best effort; it cannot guarantee removal of confidential information or provider non-retention. Vectors remain local.', 'vaultweave' ) . '</p><p><a href="' . esc_url( admin_url( 'options-connectors.php' ) ) . '">' . esc_html__( 'Manage credentials in WordPress Connectors', 'vaultweave' ) . '</a></p>';
-		foreach ( array(
-			51 => 'OpenAI',
-			52 => 'Anthropic',
-			53 => 'Gemini',
-		) as $provider => $name ) {
+		echo '<section id="vwv-ai-setup" class="vwv-ai-ui"><h3>' . esc_html__( 'AI assistance and private discovery', 'vaultweave' ) . '</h3><p>' . esc_html__( 'All AI features are optional. Enabled actions send authorized excerpts, instructions or questions to the selected provider. Masking is best effort; it cannot guarantee removal of confidential information or provider non-retention. Vectors remain local.', 'vaultweave' ) . '</p><p><a href="' . esc_url( admin_url( 'options-connectors.php' ) ) . '">' . esc_html__( 'Manage credentials in WordPress Connectors', 'vaultweave' ) . '</a></p>';
+		foreach ( self::VWV_PROVIDERS as $provider => $name ) {
 			$config = $state['providers'][ $provider ] ?? VWV_AI::vwv_defaults();
 			echo '<form method="post" class="vwv-ai-form vwv-ai-card" data-vwv-ai-action="save" data-vwv-ai-provider="' . esc_attr( $provider ) . '" data-vwv-ai-revision="' . esc_attr( $state['revision'] ) . '"><h4>' . esc_html( $name ) . '</h4><p class="vwv-ai-setup-state">' . esc_html( self::vwv_status_label( $status[ $provider ]['state'] ?? 'invalid' ) ) . '</p>';
 			self::vwv_switch( 'drafts', __( 'Enable reviewed drafts', 'vaultweave' ), $config['drafts'] );
@@ -973,7 +981,7 @@ final class VWV_AI_UI {
 	}
 
 	/**
-	 * Keeps current enabled setup failures visible after temporary dismissal.
+	 * Identifies enabled features that still need provider setup.
 	 *
 	 * @since 1.0.0
 	 * @return void
@@ -986,11 +994,37 @@ final class VWV_AI_UI {
 		if ( is_wp_error( $status ) ) {
 			return;
 		}
-		foreach ( $status as $row ) {
-			if ( ! empty( $row['warning'] ) || 'invalid' === $row['state'] ) {
-				echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( self::vwv_status_label( $row['state'] ) ) . ' <a href="' . esc_url( VWV_Admin::vwv_url( 'integrations' ) ) . '">' . esc_html__( 'Review AI setup', 'vaultweave' ) . '</a></p></div>';
+
+		$labels   = array(
+			'drafts'     => __( 'Reviewed drafts', 'vaultweave' ),
+			'embeddings' => __( 'Private semantic discovery', 'vaultweave' ),
+			'answers'    => __( 'Cited answers', 'vaultweave' ),
+		);
+		$warnings = array();
+		foreach ( self::VWV_PROVIDERS as $provider => $name ) {
+			$row = $status[ $provider ];
+			if ( empty( $row['warning'] ) && 'invalid' !== $row['state'] ) {
+				continue;
 			}
+			$features   = array_intersect_key( $labels, array_filter( $row ) );
+			$affected   = $features ? implode( _x( ', ', 'Separator between affected AI features in a dashboard warning.', 'vaultweave' ), $features ) : __( 'AI settings', 'vaultweave' );
+			$warnings[] = sprintf(
+				/* translators: 1: Provider name, 2: Affected features, 3: Setup status. */
+				__( '%1$s (%2$s): %3$s', 'vaultweave' ),
+				$name,
+				$affected,
+				self::vwv_status_label( $row['state'] )
+			);
 		}
+		if ( ! $warnings ) {
+			return;
+		}
+
+		echo '<div class="notice notice-warning is-dismissible"><p><strong>' . esc_html__( 'VaultWeave AI setup needs attention.', 'vaultweave' ) . '</strong></p><ul class="ul-disc">';
+		foreach ( $warnings as $warning ) {
+			echo '<li>' . esc_html( $warning ) . '</li>';
+		}
+		echo '</ul><p>' . esc_html__( 'Live provider verification awaits setup.', 'vaultweave' ) . ' <a href="' . esc_url( VWV_Admin::vwv_url( 'integrations' ) . '#vwv-ai-setup' ) . '">' . esc_html__( 'Review AI setup', 'vaultweave' ) . '</a></p></div>';
 	}
 
 	/**

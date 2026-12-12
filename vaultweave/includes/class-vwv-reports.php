@@ -166,6 +166,12 @@ final class VWV_Reports {
 				$event[ $key ] = $data[ $key ];
 			}
 		}
+		if ( 0 === ( $event['actor'] ?? null ) ) {
+			$event['actor_kind'] = 'guest';
+		}
+		if ( 0 === ( $event['recipient'] ?? null ) ) {
+			$event['recipient_kind'] = 'unassigned';
+		}
 		if ( ! isset( $data['outcome'] ) || ! in_array( $data['outcome'], array( 'success', 'denied', 'error', 'head' ), true ) ) {
 			return self::vwv_error();
 		}
@@ -185,7 +191,7 @@ final class VWV_Reports {
 			$event['request_id'] = $data['request_id'];
 		}
 		foreach ( array(
-			'method'   => array( 'GET', 'HEAD' ),
+			'method'   => array( 'GET', 'HEAD', 'POST' ),
 			'delivery' => array( 'full', 'range', 'resume', 'member', 'preview' ),
 		) as $key => $values ) {
 			if ( isset( $data[ $key ] ) ) {
@@ -274,10 +280,11 @@ final class VWV_Reports {
 	 * Returns a minimized DTO for an existing well-formed event.
 	 *
 	 * @since 1.0.0
-	 * @param int $id Plugin event post ID.
+	 * @param int  $id Plugin event post ID.
+	 * @param bool $identity Whether the manager collector needs stored identity provenance.
 	 * @return array|WP_Error Safe row excluding request identifiers and arbitrary fields.
 	 */
-	private static function vwv_row( $id ) {
+	private static function vwv_row( $id, $identity = false ) {
 		$data = get_post_meta( $id, '_vwv_event', true );
 		if ( 'vwv_event' !== get_post_type( $id ) || ! is_array( $data ) || ! isset( $data['time'], $data['outcome'] ) || ! is_int( $data['time'] ) || $data['time'] < 0 || ! in_array( $data['outcome'], array( 'success', 'denied', 'error', 'head' ), true ) ) {
 			return self::vwv_error( 'event' );
@@ -310,7 +317,32 @@ final class VWV_Reports {
 		$row['browser']  = in_array( $data['browser'] ?? '', array( '', 'edge', 'opera', 'firefox', 'chrome', 'safari', 'other' ), true ) ? ( $data['browser'] ?? '' ) : '';
 		$row['referrer'] = is_string( $data['referrer'] ?? '' ) ? self::vwv_origin( $data['referrer'] ?? '' ) : '';
 		$row['ip']       = is_string( $data['ip'] ?? '' ) && filter_var( $data['ip'] ?? '', FILTER_VALIDATE_IP ) ? $data['ip'] : '';
+		if ( $identity ) {
+			$row['actor_kind']     = $data['actor_kind'] ?? '';
+			$row['recipient_kind'] = $data['recipient_kind'] ?? '';
+		}
 		return $row;
+	}
+
+	/**
+	 * Resolves one report identity with an account lookup shared by both roles.
+	 *
+	 * @since 1.0.0
+	 * @param string $role Actor or recipient.
+	 * @param int    $id Recorded account ID or zero.
+	 * @param mixed  $marker Stored provenance for a zero identifier.
+	 * @param array  $accounts Account classifications already observed for this collection.
+	 * @return string Manager-facing identity kind.
+	 */
+	private static function vwv_identity_kind( string $role, int $id, $marker, array &$accounts ): string {
+		if ( $id > 0 ) {
+			if ( ! isset( $accounts[ $id ] ) ) {
+				$accounts[ $id ] = get_userdata( $id ) ? 'account' : 'deleted';
+			}
+			return $accounts[ $id ];
+		}
+		$known_zero = 'actor' === $role ? 'guest' : 'unassigned';
+		return in_array( $marker, array( $known_zero, 'erased' ), true ) ? $marker : 'unknown';
 	}
 
 	/**
@@ -319,10 +351,11 @@ final class VWV_Reports {
 	 * @since 1.0.0
 	 * @param array $filters Typed filter values.
 	 * @param bool  $internal Optional. Trusted summary worker only. Default false.
+	 * @param bool  $identity_details Optional. Require manager scope and include identity kinds. Default false.
 	 * @return array|WP_Error Complete bounded authorized rows and exact interval.
 	 */
-	private static function vwv_collect( array $filters, $internal = false ) {
-		$allowed = array( 'file', 'actor', 'recipient', 'version', 'outcome', 'browser', 'referrer', 'from', 'to', 'timezone', 'personal' );
+	private static function vwv_collect( array $filters, $internal = false, $identity_details = false ) {
+		$allowed = array( 'file', 'actor', 'recipient', 'actor_kind', 'recipient_kind', 'version', 'outcome', 'browser', 'referrer', 'from', 'to', 'timezone', 'personal' );
 		if ( array_diff( array_keys( $filters ), $allowed ) ) {
 			return self::vwv_error();
 		}
@@ -345,21 +378,35 @@ final class VWV_Reports {
 		if ( ! $manager && ( ! $user || ( ! $personal && ! current_user_can( 'manage_own_vwv' ) ) ) ) {
 			return self::vwv_error( 'forbidden' );
 		}
+		$identity_filters = array_intersect_key( $filters, array_flip( array( 'actor_kind', 'recipient_kind' ) ) );
+		$manager_report   = ! $internal && ! $personal && $manager;
+		if ( ( $identity_details || $identity_filters ) && ! $manager_report ) {
+			return self::vwv_error( 'forbidden' );
+		}
+		foreach ( $identity_filters as $field => $value ) {
+			$known_zero = 'actor_kind' === $field ? 'guest' : 'unassigned';
+			if ( ! in_array( $value, array( 'account', 'deleted', 'erased', 'unknown', $known_zero ), true ) ) {
+				return self::vwv_error();
+			}
+		}
 		$interval = self::vwv_interval( $filters );
 		if ( is_wp_error( $interval ) ) {
 			return $interval;
 		}
-		$rows       = array();
-		$candidates = array();
-		$session    = $personal && $user > 0 ? wp_get_session_token() : '';
-		$selected   = array();
+		$rows             = array();
+		$candidates       = array();
+		$session          = $personal && $user > 0 ? wp_get_session_token() : '';
+		$selected         = array();
+		$accounts         = array();
+		$display_identity = $identity_details;
+		$read_identity    = $display_identity || $identity_filters;
 		for ( $page = 1; $page <= 21; ++$page ) {
 			$ids = self::vwv_ids( $page, 500 );
 			if ( 21 === $page && $ids ) {
 				return new WP_Error( 'vwv_report_limit', __( 'This report exceeds 10,000 retained events. Use the paged privacy tools or reduce retained activity before requesting complete totals.', 'vaultweave' ) );
 			}
 			foreach ( $ids as $id ) {
-				$row = self::vwv_row( $id );
+				$row = self::vwv_row( $id, $read_identity );
 				if ( is_wp_error( $row ) ) {
 					return $row;
 				}
@@ -379,13 +426,28 @@ final class VWV_Reports {
 						$matches = false;
 					}
 				}
-				if ( $matches ) {
-					$selected[] = $row;
-					if ( $personal && $user > 0 && $row['file'] > 0 && 'vwv_file' === get_post_type( $row['file'] ) ) {
-						$candidates[ $row['file'] ] = $row['file'];
-						if ( count( $candidates ) > 5000 ) {
-							return self::vwv_error( 'limit' );
+				if ( ! $matches ) {
+					continue;
+				}
+				if ( $read_identity ) {
+					foreach ( array( 'actor', 'recipient' ) as $role ) {
+						$key = $role . '_kind';
+						if ( $display_identity || isset( $identity_filters[ $key ] ) ) {
+							$row[ $key ] = self::vwv_identity_kind( $role, $row[ $role ], $row[ $key ], $accounts );
+							if ( isset( $identity_filters[ $key ] ) && $identity_filters[ $key ] !== $row[ $key ] ) {
+								continue 2;
+							}
 						}
+					}
+					if ( ! $display_identity ) {
+						unset( $row['actor_kind'], $row['recipient_kind'] );
+					}
+				}
+				$selected[] = $row;
+				if ( $personal && $user > 0 && $row['file'] > 0 && 'vwv_file' === get_post_type( $row['file'] ) ) {
+					$candidates[ $row['file'] ] = $row['file'];
+					if ( count( $candidates ) > 5000 ) {
+						return self::vwv_error( 'limit' );
 					}
 				}
 			}
@@ -445,17 +507,59 @@ final class VWV_Reports {
 	 * @return array|WP_Error Safe rows, totals, interval and collection availability.
 	 */
 	public static function vwv_query( array $filters = array(), $page = 1, $per_page = 50 ) {
+		return self::vwv_report_page( $filters, $page, $per_page );
+	}
+
+	/**
+	 * Returns the manager's newest activity rows and totals from one current collection.
+	 *
+	 * @since 1.0.0
+	 * @param array $filters Optional. Typed filter set. Default empty.
+	 * @param int   $page Optional. Positive page. Default 1.
+	 * @param int   $per_page Optional. Page size 1 to 100. Default 50.
+	 * @return array|WP_Error Query metadata and rows with current and prior totals.
+	 */
+	public static function vwv_activity( array $filters = array(), $page = 1, $per_page = 50 ) {
+		return self::vwv_report_page( $filters, $page, $per_page, true );
+	}
+
+	/**
+	 * Prepares a single page from one authorized current event collection.
+	 *
+	 * @since 1.0.0
+	 * @param array $filters Typed filter values.
+	 * @param int   $page Positive page.
+	 * @param int   $per_page Page size 1 to 100.
+	 * @param bool  $with_totals Optional. Prepare activity totals and manager labels. Default false.
+	 * @return array|WP_Error Report page and requested totals.
+	 */
+	private static function vwv_report_page( array $filters, $page, $per_page, $with_totals = false ) {
 		if ( ! is_int( $page ) || $page < 1 || $page > 10001 || ! is_int( $per_page ) || $per_page < 1 || $per_page > 100 ) {
 			return self::vwv_error();
 		}
-		$result = self::vwv_collect( $filters );
+		$result = self::vwv_collect( $filters, false, $with_totals );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 		$result['total'] = count( $result['rows'] );
 		$result['pages'] = (int) ceil( $result['total'] / $per_page );
-		$result['page']  = $page;
-		$result['rows']  = array_slice( $result['rows'], ( $page - 1 ) * $per_page, $per_page );
+		if ( $with_totals ) {
+			$page   = min( $page, max( 1, $result['pages'] ) );
+			$totals = self::vwv_aggregate_collected( $result, $filters );
+			if ( is_wp_error( $totals ) ) {
+				return $totals;
+			}
+			$result['totals'] = $totals;
+			usort(
+				$result['rows'],
+				static function ( $left, $right ) {
+					$time = $right['time'] <=> $left['time'];
+					return 0 === $time ? $right['id'] <=> $left['id'] : $time;
+				}
+			);
+		}
+		$result['page'] = $page;
+		$result['rows'] = array_slice( $result['rows'], ( $page - 1 ) * $per_page, $per_page );
 		return $result;
 	}
 
@@ -592,9 +696,18 @@ final class VWV_Reports {
 	 */
 	public static function vwv_aggregate( array $filters = array() ) {
 		$collected = self::vwv_collect( $filters );
-		if ( is_wp_error( $collected ) ) {
-			return $collected;
-		}
+		return is_wp_error( $collected ) ? $collected : self::vwv_aggregate_collected( $collected, $filters );
+	}
+
+	/**
+	 * Computes current totals and an adjacent equal-length calendar period.
+	 *
+	 * @since 1.0.0
+	 * @param array $collected Authorized current rows and interval.
+	 * @param array $filters Original typed report filters.
+	 * @return array|WP_Error Current totals and prior totals when both dates exist.
+	 */
+	private static function vwv_aggregate_collected( array $collected, array $filters ) {
 		$result          = self::vwv_totals( $collected );
 		$result['prior'] = null;
 		if ( isset( $filters['from'], $filters['to'] ) && '' !== $filters['from'] && '' !== $filters['to'] ) {
@@ -1589,13 +1702,15 @@ final class VWV_Reports {
 		$actor     = $event['row']['actor'] === $subject;
 		$recipient = $event['row']['recipient'] === $subject;
 		if ( $actor ) {
-			$next['actor'] = 0;
+			$next['actor']      = 0;
+			$next['actor_kind'] = 'erased';
 			foreach ( array( 'ip', 'browser', 'referrer', 'request_id' ) as $field ) {
 				unset( $next[ $field ] );
 			}
 		}
 		if ( $recipient ) {
-			$next['recipient'] = 0;
+			$next['recipient']      = 0;
+			$next['recipient_kind'] = 'erased';
 		}
 		if ( $actor || $recipient ) {
 			$next['link'] = 0;
@@ -1865,6 +1980,9 @@ final class VWV_Reports {
 				$path            = array( 'grants', $key );
 				$fields          = array_intersect_key( $value, array_flip( array( 'file', 'mode', 'created', 'starts', 'expires', 'max_uses', 'revoked' ) ) );
 				$next['revoked'] = true;
+				if ( 'disabled' === ( $next['lifecycle'] ?? '' ) ) {
+					unset( $next['lifecycle'] );
+				}
 				break;
 			case 'demo':
 				$inventory = is_string( $key ) ? VWV_Demos::vwv_privacy_inventory(

@@ -23,6 +23,13 @@ final class VWV_Source_Host {
 	private static $vwv_bridge = array();
 
 	/**
+	 * Shipped mapping callback that accepts Host's immediate rollout observation.
+	 *
+	 * @var Closure|null
+	 */
+	private static $vwv_observed_mapping = null;
+
+	/**
 	 * Whether actual registration has completed in this request.
 	 *
 	 * @var bool
@@ -62,14 +69,16 @@ final class VWV_Source_Host {
 	 * @param callable      $readiness Actual completed native rollout verifier.
 	 * @param callable|null $writers Actual held original-writer barrier verifier.
 	 * @param callable|null $external Existing exact Remote Imports resolver.
+	 * @param Closure|null  $observed_mapping Shipped mapping using the immediate Host rollout.
 	 * @return true|WP_Error
 	 */
-	public static function vwv_set_bridge( callable $definitions, callable $mapping, callable $readiness, ?callable $writers = null, ?callable $external = null ) {
+	public static function vwv_set_bridge( callable $definitions, callable $mapping, callable $readiness, ?callable $writers = null, ?callable $external = null, ?Closure $observed_mapping = null ) {
 		if ( self::$vwv_registered ) {
 			return self::vwv_error( 'registered' );
 		}
-		self::$vwv_bridge = array( $definitions, $mapping, $readiness, $writers, $external );
-		self::$vwv_proofs = array();
+		self::$vwv_bridge           = array( $definitions, $mapping, $readiness, $writers, $external );
+		self::$vwv_observed_mapping = $observed_mapping;
+		self::$vwv_proofs           = array();
 		return true;
 	}
 
@@ -358,7 +367,9 @@ final class VWV_Source_Host {
 		if ( is_wp_error( $rollout ) || ! is_callable( self::$vwv_bridge[1] ?? null ) ) {
 			return self::vwv_error( 'mapping' );
 		}
-		$value = call_user_func( self::$vwv_bridge[1], $kind, $binding, $config );
+		$value = null === self::$vwv_observed_mapping
+			? call_user_func( self::$vwv_bridge[1], $kind, $binding, $config )
+			: ( self::$vwv_observed_mapping )( $kind, $binding, $config, $rollout );
 		if ( ! is_array( $value ) || array_intersect_key( $value, $binding ) !== $binding || ! is_int( $value['checked'] ?? null ) || $value['checked'] > time() || $value['checked'] < time() - 300 || ! self::vwv_hex( $value['evidence'] ?? null ) || ( $value['rollout'] ?? null ) !== $rollout ) {
 			return self::vwv_error( 'mapping' );
 		}

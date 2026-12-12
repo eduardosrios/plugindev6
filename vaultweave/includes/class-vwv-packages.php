@@ -23,6 +23,13 @@ final class VWV_Packages {
 	private static $vwv_context = null;
 
 	/**
+	 * Callback-local proofs for direct REST archives.
+	 *
+	 * @var WeakMap|null
+	 */
+	private static $vwv_zips = null;
+
+	/**
 	 * Sets the trusted bootstrap resolver, never a browser-supplied callback.
 	 *
 	 * @since 1.0.0
@@ -117,110 +124,26 @@ final class VWV_Packages {
 		if ( is_wp_error( $snapshot ) ) {
 			return $snapshot;
 		}
-		$root = VWV_Vault::vwv_root();
-		if ( ! is_dir( $root ) || is_link( $root ) ) {
-			return self::vwv_error( 'private_storage' );
-		}
-		$base = $root . '/packages';
-		if ( ( file_exists( $base ) && ! self::vwv_directory( $base, $root ) ) || ! wp_mkdir_p( $base ) || ! self::vwv_directory( $base, $root ) ) {
-			return self::vwv_error( 'private_storage' );
-		}
-		$directory = 'packages/' . bin2hex( random_bytes( 16 ) );
-		$workspace = $root . '/' . $directory;
-		if ( file_exists( $workspace ) || is_link( $root . '/packages' ) || ! is_callable( self::$vwv_boundary ) ) {
-			return self::vwv_error( 'private_storage' );
-		}
-
-		$relative = $directory . '/' . bin2hex( random_bytes( 16 ) ) . '.zip';
-		$layout   = array(
-			'zip'     => basename( $relative ),
-			'members' => array_column( $snapshot['sources'], 'id' ),
-		);
-		try {
-			$certificate = call_user_func( self::$vwv_boundary, $workspace, null, $layout );
-		} catch ( Throwable $exception ) {
-			return self::vwv_error( 'package_boundary' );
-		}
-		if ( ! is_array( $certificate ) || 1 !== ( $certificate['schema'] ?? null ) || ( $certificate['workspace'] ?? null ) !== $workspace || '' !== ( $certificate['archive_sha256'] ?? null ) || ! self::vwv_hex( $certificate['generation'] ?? null, 64 ) || ! is_int( $certificate['checked'] ?? null ) || time() < $certificate['checked'] || time() - 30 > $certificate['checked'] || ! self::vwv_directory( $workspace, $root ) || microtime( true ) > $deadline ) {
-			return self::vwv_error( 'package_boundary' );
-		}
-		$operation = self::vwv_artifact_begin( $workspace, $layout, $deadline );
-		if ( is_wp_error( $operation ) ) {
-			return $operation;
+		$workspace = self::vwv_build_workspace( array_column( $snapshot['sources'], 'id' ), $deadline );
+		if ( is_wp_error( $workspace ) ) {
+			return $workspace;
 		}
 		try {
-			$path = $root . '/' . $relative;
-			$zip  = new ZipArchive();
-			if ( true !== $zip->open( $path, ZipArchive::CREATE | ZipArchive::EXCL ) ) {
-				return self::vwv_error( 'zip_open' );
-			}
-			if ( ! $zip->registerCancelCallback(
-				static function () use ( $deadline ) {
-					return microtime( true ) > $deadline ? 1 : 0; }
-			) ) {
-				$zip->close();
-				return self::vwv_error( 'zip_cancel' );
-			}
-			$outputs      = array();
-			$actual_total = 0;
-			foreach ( $snapshot['sources'] as $index => $source ) {
-				$staged  = $workspace . '/' . $source['id'] . '.bin';
-				$context = call_user_func( self::$vwv_context, $package, $source['file'], $actor );
-				if ( ! is_array( $context ) || ! is_array( $context['member'] ?? null ) || ! is_array( $context['package'] ?? null ) || ( $context['session'] ?? null ) !== $snapshot['session'] || get_current_user_id() !== $actor || true !== VWV_Policy::vwv_check( $package, $actor, $context['package'] ) ) {
-					$zip->close();
-					return self::vwv_error( 'context_changed' );
-				}
-				$copied = VWV_File_Runtime::vwv_with_plaintext(
-					$source['file'],
-					$source['version'],
-					$source['member'],
-					'zip',
-					$context['member'],
-					static function ( $bytes ) use ( $source, $staged, $deadline, $limits ) {
-						if ( $bytes['size'] > $limits['member_bytes'] ) {
-							return self::vwv_error( 'member_limit' );
-						}
-						$copy   = array_replace(
-							$source,
-							array(
-								'absolute_path' => $bytes['path'],
-								'size'          => $bytes['size'],
-								'sha256'        => $bytes['sha256'],
-							)
-						);
-						$result = self::vwv_copy( $copy, $staged, $deadline );
-						return is_wp_error( $result ) ? $result : array(
-							'id'     => $source['id'],
-							'name'   => $source['name'],
-							'size'   => $bytes['size'],
-							'sha256' => $bytes['sha256'],
-						);
+			$built = self::vwv_assemble(
+				$snapshot['sources'],
+				$workspace,
+				$limits,
+				$deadline,
+				static function ( array $source, string $staged ) use ( $package, $actor, $snapshot, $deadline, $limits ) {
+					$context = call_user_func( self::$vwv_context, $package, $source['file'], $actor );
+					if ( ! is_array( $context ) || ! is_array( $context['member'] ?? null ) || ! is_array( $context['package'] ?? null ) || ( $context['session'] ?? null ) !== $snapshot['session'] || get_current_user_id() !== $actor || true !== VWV_Policy::vwv_check( $package, $actor, $context['package'] ) ) {
+						return self::vwv_error( 'context_changed' );
 					}
-				);
-				if ( ! is_wp_error( $copied ) ) {
-					$actual_total += $copied['size'];
-					$outputs[]     = $copied;
-					if ( $actual_total > $limits['total_bytes'] ) {
-						$zip->close();
-						return self::vwv_error( 'total_limit' );
-					}
+					return self::vwv_stage_member( $source, $context['member'], $staged, $deadline, $limits );
 				}
-				if ( is_wp_error( $copied ) || ! $zip->addFile( $staged, $source['name'] ) || ! $zip->setCompressionIndex( $index, ZipArchive::CM_STORE ) || ! $zip->setExternalAttributesIndex( $index, ZipArchive::OPSYS_UNIX, 0100644 << 16 ) ) {
-					$zip->close();
-					return is_wp_error( $copied ) ? $copied : self::vwv_error( 'zip_entry' );
-				}
-			}
-			if ( ! $zip->close() || microtime( true ) > $deadline || ! VWV_Vault::vwv_contained( $path, $root ) || ! self::vwv_unredirected( $path, $root ) ) {
-				return self::vwv_error( 'zip_close' );
-			}
-			$size = filesize( $path );
-			if ( ! is_int( $size ) || $size > $actual_total + 1048576 ) {
-				return self::vwv_error( 'archive_size' );
-			}
-			$hash      = self::vwv_hash( $path, $size, $deadline );
-			$inspected = self::vwv_inspect( $path, $outputs, $deadline );
-			if ( is_wp_error( $hash ) || is_wp_error( $inspected ) ) {
-				return is_wp_error( $hash ) ? $hash : $inspected;
+			);
+			if ( is_wp_error( $built ) ) {
+				return $built;
 			}
 			$current = self::vwv_snapshot( $package, $actor, $snapshot['selection'], $limits, $deadline );
 			if ( is_wp_error( $current ) || self::vwv_parent_download( $package ) !== $parent || self::vwv_serial( $snapshot ) !== self::vwv_serial( $current ) ) {
@@ -240,21 +163,500 @@ final class VWV_Packages {
 				'session'     => $snapshot['session'],
 				'selection'   => $snapshot['selection'],
 				'sources'     => $sources,
-				'outputs'     => $outputs,
+				'outputs'     => $built['outputs'],
 				'total'       => $snapshot['total'],
-				'path'        => $relative,
-				'size'        => $size,
-				'sha256'      => $hash,
+				'path'        => $built['path'],
+				'size'        => $built['size'],
+				'sha256'      => $built['sha256'],
 				'created'     => time(),
 			);
 			$archive['seal'] = hash_hmac( 'sha256', wp_json_encode( $archive ), wp_salt( 'auth' ) );
-			unset( $zip );
-			$terminal = self::vwv_artifact_terminal( $operation, $archive );
+			$terminal        = self::vwv_artifact_terminal( $workspace['operation'], $archive );
 			return is_wp_error( $terminal ) ? $terminal : $archive;
 		} finally {
-			unset( $zip );
-			self::vwv_artifact_release( $operation );
+			self::vwv_artifact_release( $workspace['operation'] );
 		}
+	}
+
+	/**
+	 * Opens the existing private ZIP workspace and reserves its exact layout.
+	 *
+	 * @since 1.0.0
+	 * @param array $members Internal archive member identifiers.
+	 * @param float $deadline Cooperative build deadline.
+	 * @return array|WP_Error Private workspace and held journal.
+	 */
+	private static function vwv_build_workspace( array $members, float $deadline ) {
+		$root = VWV_Vault::vwv_root();
+		if ( ! is_dir( $root ) || is_link( $root ) ) {
+			return self::vwv_error( 'private_storage' );
+		}
+		$base = $root . '/packages';
+		if ( ( file_exists( $base ) && ! self::vwv_directory( $base, $root ) ) || ! wp_mkdir_p( $base ) || ! self::vwv_directory( $base, $root ) ) {
+			return self::vwv_error( 'private_storage' );
+		}
+		$directory = 'packages/' . bin2hex( random_bytes( 16 ) );
+		$workspace = $root . '/' . $directory;
+		if ( file_exists( $workspace ) || is_link( $root . '/packages' ) || ! is_callable( self::$vwv_boundary ) ) {
+			return self::vwv_error( 'private_storage' );
+		}
+
+		$relative = $directory . '/' . bin2hex( random_bytes( 16 ) ) . '.zip';
+		$layout   = array(
+			'zip'     => basename( $relative ),
+			'members' => $members,
+		);
+		try {
+			$certificate = call_user_func( self::$vwv_boundary, $workspace, null, $layout );
+		} catch ( Throwable $exception ) {
+			return self::vwv_error( 'package_boundary' );
+		}
+		if ( ! is_array( $certificate ) || 1 !== ( $certificate['schema'] ?? null ) || ( $certificate['workspace'] ?? null ) !== $workspace || '' !== ( $certificate['archive_sha256'] ?? null ) || ! self::vwv_hex( $certificate['generation'] ?? null, 64 ) || ! is_int( $certificate['checked'] ?? null ) || time() < $certificate['checked'] || time() - 30 > $certificate['checked'] || ! self::vwv_directory( $workspace, $root ) || microtime( true ) > $deadline ) {
+			return self::vwv_error( 'package_boundary' );
+		}
+		$operation = self::vwv_artifact_begin( $workspace, $layout, $deadline );
+		if ( is_wp_error( $operation ) ) {
+			return $operation;
+		}
+		return array(
+			'root'      => $root,
+			'workspace' => $workspace,
+			'path'      => $relative,
+			'operation' => $operation,
+		);
+	}
+
+	/**
+	 * Uses the current entitled, stamped or encrypted file bytes in ZIP staging.
+	 *
+	 * @since 1.0.0
+	 * @param array  $source Pinned source selection and safe member name.
+	 * @param array  $context Existing sealed file policy.
+	 * @param string $staged Exclusive authorized staging path.
+	 * @param float  $deadline Cooperative build deadline.
+	 * @param array  $limits Existing package size bounds.
+	 * @return array|WP_Error Exact post-transformation bytes.
+	 */
+	private static function vwv_stage_member( array $source, array $context, string $staged, float $deadline, array $limits ) {
+		return VWV_File_Runtime::vwv_with_plaintext(
+			$source['file'],
+			$source['version'],
+			$source['member'],
+			'zip',
+			$context,
+			static function ( $bytes ) use ( $source, $staged, $deadline, $limits ) {
+				if ( $bytes['size'] > $limits['member_bytes'] ) {
+					return self::vwv_error( 'member_limit' );
+				}
+				$copy   = array_replace(
+					$source,
+					array(
+						'absolute_path' => $bytes['path'],
+						'size'          => $bytes['size'],
+						'sha256'        => $bytes['sha256'],
+					)
+				);
+				$result = self::vwv_copy( $copy, $staged, $deadline );
+				return is_wp_error( $result ) ? $result : array(
+					'id'     => $source['id'],
+					'name'   => $source['name'],
+					'size'   => $bytes['size'],
+					'sha256' => $bytes['sha256'],
+				);
+			}
+		);
+	}
+
+	/**
+	 * Builds and verifies the bounded private archive from staged member bytes.
+	 *
+	 * @since 1.0.0
+	 * @param array    $sources Ordered internal member selections.
+	 * @param array    $workspace Current verified private workspace.
+	 * @param array    $limits Existing archive bounds.
+	 * @param float    $deadline Cooperative build deadline.
+	 * @param callable $stage Stages one currently authorized member.
+	 * @return array|WP_Error Authorized archive bytes and member facts.
+	 */
+	private static function vwv_assemble( array $sources, array $workspace, array $limits, float $deadline, callable $stage ) {
+		$path = $workspace['root'] . '/' . $workspace['path'];
+		try {
+			$zip = new ZipArchive();
+			if ( true !== $zip->open( $path, ZipArchive::CREATE | ZipArchive::EXCL ) ) {
+				return self::vwv_error( 'zip_open' );
+			}
+			if ( ! $zip->registerCancelCallback(
+				static function () use ( $deadline ) {
+					return microtime( true ) > $deadline ? 1 : 0; }
+			) ) {
+				$zip->close();
+				return self::vwv_error( 'zip_cancel' );
+			}
+			$outputs      = array();
+			$actual_total = 0;
+			foreach ( $sources as $index => $source ) {
+				$staged = $workspace['workspace'] . '/' . $source['id'] . '.bin';
+				$copied = $stage( $source, $staged );
+				if ( ! is_wp_error( $copied ) ) {
+					$actual_total += $copied['size'];
+					$outputs[]     = $copied;
+					if ( $actual_total > $limits['total_bytes'] ) {
+						$zip->close();
+						return self::vwv_error( 'total_limit' );
+					}
+				}
+				if ( is_wp_error( $copied ) || ! $zip->addFile( $staged, $source['name'] ) || ! $zip->setCompressionIndex( $index, ZipArchive::CM_STORE ) || ! $zip->setExternalAttributesIndex( $index, ZipArchive::OPSYS_UNIX, 0100644 << 16 ) ) {
+					$zip->close();
+					return is_wp_error( $copied ) ? $copied : self::vwv_error( 'zip_entry' );
+				}
+			}
+			if ( ! $zip->close() || microtime( true ) > $deadline || ! VWV_Vault::vwv_contained( $path, $workspace['root'] ) || ! self::vwv_unredirected( $path, $workspace['root'] ) ) {
+				return self::vwv_error( 'zip_close' );
+			}
+			$size = filesize( $path );
+			if ( ! is_int( $size ) || $size > $actual_total + 1048576 ) {
+				return self::vwv_error( 'archive_size' );
+			}
+			$hash      = self::vwv_hash( $path, $size, $deadline );
+			$inspected = self::vwv_inspect( $path, $outputs, $deadline );
+			if ( is_wp_error( $hash ) || is_wp_error( $inspected ) ) {
+				return is_wp_error( $hash ) ? $hash : $inspected;
+			}
+			return array(
+				'outputs' => $outputs,
+				'path'    => $workspace['path'],
+				'size'    => $size,
+				'sha256'  => $hash,
+			);
+		} finally {
+			unset( $zip );
+		}
+	}
+
+	/**
+	 * Builds and holds one private ZIP of the exact authorized ordinary files.
+	 *
+	 * @since 1.0.0
+	 * @param array    $operator Validated exact REST list.
+	 * @param array    $contexts Current sealed Policy contexts keyed by file.
+	 * @param callable $consume Synchronous private binary consumer.
+	 * @return mixed Consumer result or safe refusal.
+	 */
+	public static function vwv_with_zip( array $operator, array $contexts, callable $consume ) {
+		$check = VWV_API::vwv_zip_principal( $operator );
+		if ( is_wp_error( $check ) || array_keys( $contexts ) !== $operator['files'] || ! class_exists( 'ZipArchive' ) || ! method_exists( 'ZipArchive', 'registerCancelCallback' ) ) {
+			return is_wp_error( $check ) ? $check : self::vwv_error( 'zip_unavailable' );
+		}
+		$limits   = self::vwv_limits();
+		$deadline = microtime( true ) + $limits['seconds'];
+		$sources  = array();
+		$identity = array();
+		$names    = array();
+		$total    = 0;
+		foreach ( $contexts as $file => $context ) {
+			$allowed  = VWV_API::vwv_zip_allowed( $file, $context );
+			$settings = is_wp_error( $allowed ) ? $allowed : VWV_File_Services::vwv_settings( $file );
+			if ( is_wp_error( $settings ) || $settings['view_only'] ) {
+				return is_wp_error( $settings ) ? $settings : self::vwv_error( 'current_policy' );
+			}
+			$current = VWV_File_Runtime::vwv_identity( $file );
+			if ( is_wp_error( $current ) || ! is_int( $current['size'] ?? null ) || $current['size'] < 0 || $current['size'] > $limits['member_bytes'] ) {
+				return is_wp_error( $current ) ? $current : self::vwv_error( 'member_limit' );
+			}
+			$name   = self::vwv_name( $current['name'] ?? null );
+			$total += $current['size'];
+			if ( is_wp_error( $name ) || str_contains( $current['name'], '/' ) || isset( $names[ $name ] ) || $total > $limits['total_bytes'] || microtime( true ) > $deadline ) {
+				return self::vwv_error( 'archive_members' );
+			}
+			$names[ $name ]    = true;
+			$identity[ $file ] = $current;
+			$sources[]         = array(
+				'id'      => bin2hex( random_bytes( 12 ) ),
+				'file'    => $file,
+				'name'    => $current['name'],
+				'version' => $current['version'],
+				'member'  => $current['id'],
+			);
+		}
+		$workspace = self::vwv_build_workspace( array_column( $sources, 'id' ), $deadline );
+		if ( is_wp_error( $workspace ) ) {
+			return $workspace;
+		}
+		try {
+			$archive = self::vwv_assemble(
+				$sources,
+				$workspace,
+				$limits,
+				$deadline,
+				static function ( array $source, string $staged ) use ( $operator, $contexts, $deadline, $limits ) {
+					$current = VWV_API::vwv_zip_principal( $operator );
+					return is_wp_error( $current ) ? $current : self::vwv_stage_member( $source, $contexts[ $source['file'] ], $staged, $deadline, $limits );
+				}
+			);
+			if ( is_wp_error( $archive ) ) {
+				return $archive;
+			}
+			$terminal = self::vwv_artifact_terminal( $workspace['operation'], $archive );
+			if ( is_wp_error( $terminal ) ) {
+				return $terminal;
+			}
+		} finally {
+			self::vwv_artifact_release( $workspace['operation'] );
+		}
+		return self::vwv_artifact_delivery(
+			$archive,
+			static function () use ( $archive, $operator, $contexts, $identity, $deadline, $consume ) {
+				return self::vwv_zip_consume( $archive, $operator, $contexts, $identity, $deadline, $consume );
+			}
+		);
+	}
+
+	/**
+	 * Opens the exact authenticated archive during this synchronous REST response.
+	 *
+	 * @since 1.0.0
+	 * @param array    $archive Verified existing private ZIP descriptor.
+	 * @param array    $operator Exact REST request.
+	 * @param array    $contexts Exact file Policy contexts.
+	 * @param array    $identity Exact current ordinary sources.
+	 * @param float    $deadline Cooperative build and inspection deadline.
+	 * @param callable $consume Native private response consumer.
+	 * @return mixed Consumer result or safe refusal.
+	 */
+	private static function vwv_zip_consume( array $archive, array $operator, array $contexts, array $identity, float $deadline, callable $consume ) {
+		$root = VWV_Vault::vwv_root();
+		$path = $root . '/' . $archive['path'];
+		if ( ! self::vwv_unredirected( $path, $root ) || microtime( true ) > $deadline ) {
+			return self::vwv_error( 'delivery_boundary' );
+		}
+		try {
+			$certificate = call_user_func( self::$vwv_boundary, dirname( $path ), $archive );
+		} catch ( Throwable $exception ) {
+			return self::vwv_error( 'package_boundary' );
+		}
+		if ( ! is_array( $certificate ) || 1 !== ( $certificate['schema'] ?? null ) || ( $certificate['workspace'] ?? null ) !== dirname( $path ) || ( $certificate['archive_sha256'] ?? null ) !== $archive['sha256'] || ! self::vwv_hex( $certificate['generation'] ?? null, 64 ) || ! is_int( $certificate['checked'] ?? null ) || time() < $certificate['checked'] || time() - 30 > $certificate['checked'] ) {
+			return self::vwv_error( 'package_boundary' );
+		}
+		$intervals = self::vwv_zip_intervals( $path, $archive['outputs'], $archive['size'] );
+		$stream    = self::vwv_open_archive( $path, $archive, $deadline );
+		if ( is_wp_error( $intervals ) || is_wp_error( $stream ) ) {
+			return is_wp_error( $intervals ) ? $intervals : $stream;
+		}
+		$proof                    = new stdClass();
+		self::$vwv_zips         ??= new WeakMap();
+		self::$vwv_zips[ $proof ] = array(
+			'operator'   => $operator,
+			'contexts'   => $contexts,
+			'identities' => $identity,
+			'intervals'  => array_combine( $operator['files'], $intervals ),
+			'size'       => $archive['size'],
+			'identity'   => self::vwv_serial( array( $operator['request'], $identity, $archive['sha256'] ) ),
+			'path'       => $path,
+			'expires'    => microtime( true ) + 30,
+		);
+		$bytes                    = array(
+			'name'               => 'vaultweave-files.zip',
+			'mime'               => 'application/zip',
+			'size'               => $archive['size'],
+			'sha256'             => $archive['sha256'],
+			'ranges'             => false,
+			'stream'             => $stream,
+			'completion_binding' => new stdClass(),
+		);
+		try {
+			return call_user_func( $consume, $bytes, $proof );
+		} finally {
+			unset( self::$vwv_zips[ $proof ] );
+		}
+	}
+
+	/**
+	 * Revalidates the exact current ordinary version of every live ZIP member.
+	 *
+	 * @since 1.0.0
+	 * @param object $proof Callback-owned live archive.
+	 * @return true|WP_Error Same-frame source freshness.
+	 */
+	public static function vwv_zip_sources( object $proof ) {
+		$value = self::$vwv_zips[ $proof ] ?? null;
+		if ( ! is_array( $value ) || microtime( true ) > $value['expires'] || ! self::vwv_unredirected( $value['path'], VWV_Vault::vwv_root() ) ) {
+			return self::vwv_error( 'delivery_changed' );
+		}
+		foreach ( $value['identities'] as $file => $identity ) {
+			if ( VWV_File_Runtime::vwv_identity( $file ) !== $identity ) {
+				return self::vwv_error( 'source_changed' );
+			}
+		}
+		if ( microtime( true ) > $value['expires'] ) {
+			return self::vwv_error( 'delivery_changed' );
+		}
+		self::$vwv_zips[ $proof ]['expires'] = microtime( true ) + 30;
+		return true;
+	}
+
+	/**
+	 * Holds existing entitlements and gate observations for one atomic ZIP reserve.
+	 *
+	 * @since 1.0.0
+	 * @param object   $proof Callback-owned live archive.
+	 * @param callable $consume Admission transaction.
+	 * @return mixed Reservation or safe refusal.
+	 */
+	public static function vwv_zip_entitlements( object $proof, callable $consume ) {
+		$value = self::$vwv_zips[ $proof ] ?? null;
+		$check = self::vwv_zip_sources( $proof );
+		$state = is_wp_error( $check ) ? $check : VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) ) {
+			return $state;
+		}
+		$actor    = $value['operator']['principal']['user'];
+		$subjects = array();
+		foreach ( array_keys( $value['contexts'] ) as $file ) {
+			$subjects[] = array(
+				'file' => $file,
+				'user' => $actor,
+			);
+		}
+		return VWV_Policy::vwv_with_entitlements(
+			$state,
+			$subjects,
+			static function () use ( $state, $actor, $value, $consume ) {
+				return VWV_Policy::vwv_with_transfer_gates( $state, $actor, $value['contexts'], $consume );
+			}
+		);
+	}
+
+	/**
+	 * Resolves current access and member allowance intervals from the held ZIP.
+	 *
+	 * @since 1.0.0
+	 * @param object      $proof Callback-owned live archive.
+	 * @param array       $state Exact allowance candidate.
+	 * @param array       $range Full binary response.
+	 * @param object|null $gates Existing native gate observations.
+	 * @return array|WP_Error Complete allowance plan or safe refusal.
+	 */
+	public static function vwv_zip_admission( object $proof, array $state, array $range, ?object $gates = null ) {
+		$value = self::$vwv_zips[ $proof ] ?? null;
+		if ( ! is_array( $value ) || microtime( true ) > $value['expires'] || 0 !== ( $range['offset'] ?? null ) || ( $range['length'] ?? null ) !== $value['size'] || 200 !== ( $range['status'] ?? null ) ) {
+			return self::vwv_error( 'admission' );
+		}
+		$check = VWV_API::vwv_zip_principal( $value['operator'], $state );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		$actor  = $value['operator']['principal']['user'];
+		$limits = array();
+		$rate   = 0;
+		foreach ( $value['contexts'] as $file => $context ) {
+			$allowed = VWV_Policy::vwv_check_state( $state, $file, $actor, $context, $gates );
+			$visible = null === $gates
+				? VWV_Policy::vwv_visible( $file, $actor )
+				: VWV_Policy::vwv_transfer_visible_state( $state, $file, $actor );
+			if ( true !== $allowed || ! $visible ) {
+				return self::vwv_error( 'current_policy' );
+			}
+			$rows    = VWV_Policy::vwv_limits( $state, $file, $actor, $context );
+			$current = VWV_Policy::vwv_rate( $state, $file );
+			if ( is_wp_error( $rows ) || is_wp_error( $current ) ) {
+				return is_wp_error( $rows ) ? $rows : $current;
+			}
+			$rate   = $current && ( ! $rate || $current < $rate ) ? $current : $rate;
+			$limits = self::vwv_merge_limits( $limits, $rows, array( $value['intervals'][ $file ] ) );
+			if ( is_wp_error( $limits ) ) {
+				return $limits;
+			}
+		}
+		ksort( $limits, SORT_STRING );
+		return array(
+			'kind'        => 'operator_zip',
+			'file'        => $value['operator']['files'][0],
+			'user'        => $actor,
+			'grant'       => '',
+			'bytes'       => $value['size'],
+			'rate'        => $rate,
+			'limits'      => array_values( $limits ),
+			'fingerprint' => $value['identity'],
+		);
+	}
+
+	/**
+	 * Projects one native operator debit using the exact held ZIP request.
+	 *
+	 * @since 1.0.0
+	 * @param object $proof Callback-owned live archive.
+	 * @param array  $state Exact Admission state.
+	 * @return array|WP_Error Candidate or denial.
+	 */
+	public static function vwv_zip_charge( object $proof, array $state ) {
+		$value = self::$vwv_zips[ $proof ] ?? null;
+		return is_array( $value ) ? VWV_API::vwv_zip_charge( $state, $value['operator'] ) : self::vwv_error( 'admission' );
+	}
+
+	/**
+	 * Pins and verifies the same stream that will write the archive response.
+	 *
+	 * @since 1.0.0
+	 * @param string     $path Actual contained archive.
+	 * @param array      $bytes Exact archive size and digest.
+	 * @param float|null $deadline Optional cooperative verification deadline. Default none.
+	 * @return SplFileObject|WP_Error Held verified stream.
+	 */
+	private static function vwv_open_archive( string $path, array $bytes, ?float $deadline = null ) {
+		try {
+			$stream = new SplFileObject( $path, 'rb' );
+			$hash   = hash_init( 'sha256' );
+			$read   = 0;
+			while ( ! $stream->eof() ) {
+				if ( null !== $deadline && microtime( true ) > $deadline ) {
+					return self::vwv_error( 'delivery_read' );
+				}
+				$chunk = $stream->fread( 65536 );
+				if ( false === $chunk || ( '' === $chunk && ! $stream->eof() ) || strlen( $chunk ) > $bytes['size'] - $read ) {
+					return self::vwv_error( 'delivery_read' );
+				}
+				$read += strlen( $chunk );
+				hash_update( $hash, $chunk );
+			}
+			if ( $read !== $bytes['size'] || ! hash_equals( $bytes['sha256'], hash_final( $hash ) ) || 0 !== $stream->fseek( 0 ) ) {
+				return self::vwv_error( 'delivery_changed' );
+			}
+			return $stream;
+		} catch ( Throwable $exception ) {
+			return self::vwv_error( 'delivery_read' );
+		}
+	}
+
+	/**
+	 * Unions actual member byte intervals under the strictest shared allowance.
+	 *
+	 * @since 1.0.0
+	 * @param array $limits Existing keyed scope rows.
+	 * @param array $rows New scope rows for one authorized file.
+	 * @param array $relative Half-open byte intervals in this response.
+	 * @return array|WP_Error Keyed allowance rows or inconsistent scopes.
+	 */
+	private static function vwv_merge_limits( array $limits, array $rows, array $relative ) {
+		foreach ( $rows as $row ) {
+			$key = $row['key'];
+			if ( isset( $limits[ $key ] ) ) {
+				$previous = $limits[ $key ];
+				if ( $previous['period'] !== $row['period'] || ( $previous['password_scope'] ?? null ) !== ( $row['password_scope'] ?? null ) || ( $previous['password_id'] ?? null ) !== ( $row['password_id'] ?? null ) ) {
+					return self::vwv_error( 'budget_identity' );
+				}
+				foreach ( array( 'count', 'bytes', 'concurrent' ) as $field ) {
+					$row[ $field ] = $row[ $field ] && $previous[ $field ] ? min( $row[ $field ], $previous[ $field ] ) : max( $row[ $field ], $previous[ $field ] );
+				}
+				$row['intervals'] = array_merge( $previous['intervals'], $relative );
+			} else {
+				$row['intervals'] = $relative;
+			}
+			$limits[ $key ] = $row;
+			if ( count( $limits ) > 2048 ) {
+				return self::vwv_error( 'budget_limit' );
+			}
+		}
+		return $limits;
 	}
 
 	/**
@@ -346,9 +748,10 @@ final class VWV_Packages {
 	 * @param array $selection Ordered member IDs.
 	 * @param array $limits Validated lower limits.
 	 * @param float $deadline Cooperative wall-clock deadline.
+	 * @param bool  $metadata_only Whether to observe ZIP intent without a physical read. Default false.
 	 * @return array|WP_Error
 	 */
-	private static function vwv_snapshot( $package, $actor, array $selection, array $limits, $deadline ) {
+	private static function vwv_snapshot( $package, $actor, array $selection, array $limits, $deadline, bool $metadata_only = false ) {
 		if ( ! is_int( $package ) || 1 > $package || ! is_int( $actor ) || 0 > $actor || get_current_user_id() !== $actor || ! is_callable( self::$vwv_context ) || ! array_is_list( $selection ) || count( $selection ) > $limits['members'] || microtime( true ) > $deadline ) {
 			return self::vwv_error( 'authority' );
 		}
@@ -396,7 +799,7 @@ final class VWV_Packages {
 				}
 			}
 			$child  = VWV_Store::vwv_record( $entry['file'] );
-			$member = VWV_File_Runtime::vwv_identity( $entry['file'], $entry['version'], $entry['member'] );
+			$member = $metadata_only ? self::vwv_zip_source_identity( $child, $entry ) : VWV_File_Runtime::vwv_identity( $entry['file'], $entry['version'], $entry['member'] );
 			if ( is_wp_error( $child ) || is_wp_error( $member ) || ! is_array( $member ) || ! VWV_Vault::vwv_valid_member( $member ) || ! self::vwv_hex( $member['version'] ?? null, 24 ) || ( '' !== $entry['version'] && $member['version'] !== $entry['version'] ) || ( '' !== $entry['member'] && $member['id'] !== $entry['member'] ) || $member['size'] > $limits['member_bytes'] || $total > $limits['total_bytes'] - $member['size'] ) {
 				return self::vwv_error( 'source' );
 			}
@@ -756,21 +1159,11 @@ final class VWV_Packages {
 				if ( is_wp_error( $intervals ) || is_wp_error( $identity ) ) {
 					return is_wp_error( $intervals ) ? $intervals : $identity;
 				}
+				$stream = self::vwv_open_archive( $bytes['absolute_path'], $bytes );
+				if ( is_wp_error( $stream ) || self::vwv_delivery_session( $archive, $actor ) !== $native || self::vwv_delivery_fingerprint( $archive, $actor ) !== $identity || self::vwv_parent_download( $archive['package'] ) !== $parent ) {
+					return is_wp_error( $stream ) ? $stream : self::vwv_error( 'delivery_changed' );
+				}
 				try {
-					$stream = new SplFileObject( $bytes['absolute_path'], 'rb' );
-					$hash   = hash_init( 'sha256' );
-					$read   = 0;
-					while ( ! $stream->eof() ) {
-						$chunk = $stream->fread( 65536 );
-						if ( false === $chunk || ( '' === $chunk && ! $stream->eof() ) || strlen( $chunk ) > $bytes['size'] - $read ) {
-							return self::vwv_error( 'delivery_read' );
-						}
-						$read += strlen( $chunk );
-						hash_update( $hash, $chunk );
-					}
-					if ( $read !== $bytes['size'] || ! hash_equals( $bytes['sha256'], hash_final( $hash ) ) || 0 !== $stream->fseek( 0 ) || self::vwv_delivery_session( $archive, $actor ) !== $native || self::vwv_delivery_fingerprint( $archive, $actor ) !== $identity || self::vwv_parent_download( $archive['package'] ) !== $parent ) {
-						return self::vwv_error( 'delivery_changed' );
-					}
 					$handle = bin2hex( random_bytes( 16 ) );
 				} catch ( Throwable $exception ) {
 					return self::vwv_error( 'delivery_read' );
@@ -845,9 +1238,10 @@ final class VWV_Packages {
 	 * @param array    $proof Opaque live callback-local proof.
 	 * @param int      $actor Actual current user.
 	 * @param callable $consume Original reservation or current-policy consumer.
+	 * @param bool     $reserve Whether to prepare workflow observations for the reservation.
 	 * @return mixed Original consumer result or denied preparation.
 	 */
-	public static function vwv_with_entitlements( array $proof, $actor, callable $consume ) {
+	public static function vwv_with_entitlements( array $proof, $actor, callable $consume, bool $reserve = false ) {
 		$value = self::vwv_delivery_proof( $proof, $actor );
 		if ( is_wp_error( $value ) ) {
 			return $value;
@@ -863,23 +1257,45 @@ final class VWV_Packages {
 				'user' => $actor,
 			);
 		}
-		return VWV_Policy::vwv_with_entitlements( $state, $targets, $consume );
+		return VWV_Policy::vwv_with_entitlements(
+			$state,
+			$targets,
+			$reserve ? static function () use ( $state, $actor, $value, $consume ) {
+				return VWV_Policy::vwv_with_transfer_gates( $state, $actor, $value['contexts'], $consume );
+			} : $consume
+		);
 	}
 
 	/**
 	 * Resolves all selected allowances against one exact Admission candidate.
 	 *
 	 * @since 1.0.0
-	 * @param array $proof Opaque live callback-local proof.
-	 * @param array $state Exact Admission CAS candidate.
-	 * @param int   $actor Actual current user.
-	 * @param array $range Normalized offset and length, without transport effects.
+	 * @param array       $proof Opaque live callback-local proof.
+	 * @param array       $state Exact Admission CAS candidate.
+	 * @param int         $actor Actual current user.
+	 * @param array       $range Normalized offset and length, without transport effects.
+	 * @param object|null $gates Exact workflow observations during a reservation.
 	 * @return array|WP_Error Complete pathless charge plan or denial.
 	 */
-	public static function vwv_admission( array $proof, array $state, $actor, array $range ) {
-		$value   = self::vwv_delivery_proof( $proof, $actor );
-		$payload = is_wp_error( $value ) ? $value : self::vwv_delivery_payload( $value );
-		if ( is_wp_error( $value ) || is_wp_error( $payload ) || array_diff( array_keys( $range ), array( 'offset', 'length', 'status' ) ) || ! is_int( $range['offset'] ?? null ) || ! is_int( $range['length'] ?? null ) || $range['offset'] < 0 || $range['length'] < 0 || ( 0 === $range['length'] && ( 0 !== $payload['size'] || 0 !== $range['offset'] || 200 !== ( $range['status'] ?? 200 ) ) ) || ( isset( $range['status'] ) && ( ! in_array( $range['status'], array( 200, 206 ), true ) || ( 200 === $range['status'] && ( 0 !== $range['offset'] || $range['length'] !== $payload['size'] ) ) ) ) || $range['offset'] > $payload['size'] || $range['length'] > $payload['size'] - $range['offset'] ) {
+	public static function vwv_admission( array $proof, array $state, $actor, array $range, ?object $gates = null ) {
+		$value = self::vwv_delivery_proof( $proof, $actor );
+		return is_wp_error( $value ) ? self::vwv_error( 'admission' ) : self::vwv_admission_plan( $value, $state, $actor, $range, $gates );
+	}
+
+	/**
+	 * Applies the native package charge plan to a previously validated callback value.
+	 *
+	 * @since 1.0.0
+	 * @param array       $value Exact current archive or raw member callback value.
+	 * @param array       $state Actual Admission candidate.
+	 * @param int         $actor Actual native actor.
+	 * @param array       $range Normalized response geometry.
+	 * @param object|null $gates Exact reserved Workflow observations when applicable.
+	 * @return array|WP_Error Candidate charge plan or safe refusal.
+	 */
+	private static function vwv_admission_plan( array $value, array $state, int $actor, array $range, ?object $gates ) {
+		$payload = self::vwv_delivery_payload( $value );
+		if ( is_wp_error( $payload ) || array_diff( array_keys( $range ), array( 'offset', 'length', 'status' ) ) || ! is_int( $range['offset'] ?? null ) || ! is_int( $range['length'] ?? null ) || $range['offset'] < 0 || $range['length'] < 0 || ( 0 === $range['length'] && ( 0 !== $payload['size'] || 0 !== $range['offset'] || 200 !== ( $range['status'] ?? 200 ) ) ) || ( isset( $range['status'] ) && ( ! in_array( $range['status'], array( 200, 206 ), true ) || ( 200 === $range['status'] && ( 0 !== $range['offset'] || $range['length'] !== $payload['size'] ) ) ) ) || $range['offset'] > $payload['size'] || $range['length'] > $payload['size'] - $range['offset'] ) {
 			return self::vwv_error( 'admission' );
 		}
 		if ( 'member' === ( $payload['kind'] ?? null ) && ! $payload['ranges'] && ( 0 !== $range['offset'] || $range['length'] !== $payload['size'] ) ) {
@@ -890,10 +1306,16 @@ final class VWV_Packages {
 		$rate    = 0;
 		$grant   = '';
 		foreach ( $value['contexts'] as $file => $context ) {
-			$allowed = VWV_Policy::vwv_check_state( $state, $file, $actor, $context );
+			$allowed = VWV_Policy::vwv_check_state( $state, $file, $actor, $context, $gates );
 			$rows    = VWV_Policy::vwv_limits( $state, $file, $actor, $context );
 			$current = VWV_Policy::vwv_rate( $state, $file );
-			if ( true !== $allowed || is_wp_error( $rows ) || is_wp_error( $current ) || true !== VWV_Policy::vwv_visible( $file, $actor ) ) {
+			if ( true !== $allowed || is_wp_error( $rows ) || is_wp_error( $current ) ) {
+				return self::vwv_error( 'current_policy' );
+			}
+			$visible = null === $gates
+				? VWV_Policy::vwv_visible( $file, $actor )
+				: VWV_Policy::vwv_transfer_visible_state( $state, $file, $actor );
+			if ( ! $visible ) {
 				return self::vwv_error( 'current_policy' );
 			}
 			if ( $current && ( ! $rate || $current < $rate ) ) {
@@ -902,7 +1324,7 @@ final class VWV_Packages {
 			$link = $context['claims']['grant_id'] ?? '';
 			if ( '' !== $link ) {
 				$entry = $state['grants'][ $link ] ?? null;
-				if ( ! is_array( $entry ) || ( $entry['file'] ?? null ) !== $file || ! is_int( $entry['max_uses'] ?? null ) || $entry['max_uses'] < 0 || ( 1 === $entry['max_uses'] && ( 0 !== $range['offset'] || $range['length'] !== $archive['size'] ) ) ) {
+				if ( ! is_array( $entry ) || ( $entry['file'] ?? null ) !== $file || ! is_int( $entry['max_uses'] ?? null ) || $entry['max_uses'] < 0 || ( 1 === ( $entry['shared_use']['max_uses'] ?? $entry['max_uses'] ) && ( 0 !== $range['offset'] || $range['length'] !== $archive['size'] ) ) ) {
 					return self::vwv_error( 'link_range' );
 				}
 				$rows[] = array(
@@ -934,24 +1356,9 @@ final class VWV_Packages {
 					$relative[] = array( $left - $range['offset'], $right - $range['offset'] );
 				}
 			}
-			foreach ( $rows as $row ) {
-				$key = $row['key'];
-				if ( isset( $limits[ $key ] ) ) {
-					$previous = $limits[ $key ];
-					if ( $previous['period'] !== $row['period'] || ( $previous['password_scope'] ?? null ) !== ( $row['password_scope'] ?? null ) || ( $previous['password_id'] ?? null ) !== ( $row['password_id'] ?? null ) ) {
-						return self::vwv_error( 'budget_identity' );
-					}
-					foreach ( array( 'count', 'bytes', 'concurrent' ) as $field ) {
-						$row[ $field ] = $row[ $field ] && $previous[ $field ] ? min( $row[ $field ], $previous[ $field ] ) : max( $row[ $field ], $previous[ $field ] );
-					}
-					$row['intervals'] = array_merge( $previous['intervals'], $relative );
-				} else {
-					$row['intervals'] = $relative;
-				}
-				$limits[ $key ] = $row;
-				if ( count( $limits ) > 2048 ) {
-					return self::vwv_error( 'budget_limit' );
-				}
+			$limits = self::vwv_merge_limits( $limits, $rows, $relative );
+			if ( is_wp_error( $limits ) ) {
+				return $limits;
 			}
 		}
 		ksort( $limits, SORT_STRING );
@@ -965,6 +1372,126 @@ final class VWV_Packages {
 			'limits'      => array_values( $limits ),
 			'fingerprint' => $value['identity'],
 		);
+	}
+
+	/**
+	 * Prepares one gated ZIP charge in its exact native archive callback lifetime.
+	 *
+	 * @since 1.0.0
+	 * @param array    $proof Opaque live native archive callback proof.
+	 * @param int      $actor Actual signed-in requester.
+	 * @param array    $range Exact full attachment response.
+	 * @param object   $zip Exact verified hold preparation.
+	 * @param callable $consume Native Admission consumer of the retryable proposal.
+	 * @return mixed Native Admission result or safe refusal.
+	 */
+	public static function vwv_with_package_zip_reservation( array $proof, int $actor, array $range, object $zip, callable $consume ): mixed {
+		return VWV_Gate_Runtime::vwv_with_package_zip_scope(
+			$zip,
+			static function ( array $expected, string $browser ) use ( $proof, $actor, $range, $zip, $consume ) {
+				$value   = self::vwv_delivery_proof( $proof, $actor );
+				$archive = is_array( $value ) ? ( $value['archive'] ?? null ) : null;
+				if ( ! is_array( $archive ) || $expected['package'] !== $archive['package'] || $expected['revision'] !== $archive['revision'] || 0 !== ( $range['offset'] ?? null ) || 200 !== ( $range['status'] ?? null ) || ( $range['length'] ?? null ) !== $archive['size'] ) {
+					return self::vwv_error( 'admission' );
+				}
+
+				$state = VWV_Admission::vwv_read();
+				$pins  = self::vwv_package_zip_metadata( $value );
+				if ( is_wp_error( $pins ) || is_wp_error( $state ) ) {
+					return self::vwv_error( 'proof_changed' );
+				}
+
+				return VWV_Entitlements::vwv_with_observation(
+					$state,
+					array(),
+					static function () use ( $state, $archive, $expected, $browser, $value, $proof, $actor, $range, $zip, $pins, $consume ) {
+						$intent = self::vwv_zip_download_intent( $archive['package'], $archive['revision'], $expected['mode'], $archive['selection'], $browser );
+						$frame  = is_wp_error( $intent ) ? $intent : VWV_Package_Host::vwv_bot_scope( $archive['package'], $actor, $archive['selection'] );
+						if ( is_wp_error( $intent ) || is_wp_error( $frame ) || $expected['binding'] !== $intent['binding'] || self::vwv_zip_source_scope( $archive['sources'] ) !== $intent['sources'] || is_wp_error( VWV_Package_Host::vwv_bot_candidate( $state, $frame ) ) ) {
+							return self::vwv_error( 'proof_changed' );
+						}
+
+						return VWV_Policy::vwv_with_transfer_gates(
+							$state,
+							$actor,
+							$value['contexts'],
+							static function ( object $gates ) use ( $value, $proof, $actor, $range, $zip, $pins, $frame, $intent, $consume ) {
+								return $consume(
+									static function ( array $candidate ) use ( $value, $proof, $actor, $range, $zip, $pins, $frame, $intent, $gates ) {
+										if ( ( self::$vwv_delivery[ $proof['handle'] ] ?? null ) !== $value || microtime( true ) > $value['expires'] || is_wp_error( VWV_Package_Host::vwv_bot_candidate( $candidate, $frame ) ) || self::vwv_package_zip_metadata( $value ) !== $pins ) {
+											return self::vwv_error( 'proof_changed' );
+										}
+										$plan = self::vwv_admission_plan( $value, $candidate, $actor, $range, $gates );
+										if ( is_wp_error( $plan ) ) {
+											return $plan;
+										}
+										$next = VWV_Gate_Runtime::vwv_package_zip_reservation_state( $candidate, $zip, $intent );
+										return is_wp_error( $next ) ? $next : array(
+											'state' => $next,
+											'plan'  => $plan,
+										);
+									}
+								);
+							}
+						);
+					}
+				);
+			}
+		);
+	}
+
+	/**
+	 * Pins logical ZIP records and settings with metadata-only native checks.
+	 *
+	 * @since 1.0.0
+	 * @param array $value Original live native archive callback value.
+	 * @return array|WP_Error Exact logical source pins or current refusal.
+	 */
+	private static function vwv_package_zip_metadata( array $value ): array|WP_Error {
+		$archive = $value['archive'];
+		$package = $archive['package'];
+		$record  = VWV_Store::vwv_record( $package );
+		if ( ! is_array( $record ) || 'protected' !== ( $record['status'] ?? null ) || ( $record['integration']['package']['revision'] ?? null ) !== $archive['revision'] || self::vwv_serial( array( $record['integration']['package'], $record['owner'] ?? null, $record['status'] ) ) !== $archive['fingerprint'] || self::vwv_parent_download( $package ) !== $value['parent'] ) {
+			return self::vwv_error( 'proof_changed' );
+		}
+		$pins = array();
+		foreach ( $archive['sources'] as $source ) {
+			$child    = VWV_Store::vwv_record( $source['file'] );
+			$identity = self::vwv_zip_source_identity( $child, $source );
+			if ( is_wp_error( $identity ) || $identity['sha256'] !== $source['sha256'] || $identity['size'] !== $source['size'] || self::vwv_serial(
+				array(
+					'owner'   => $child['owner'] ?? null,
+					'status'  => $child['status'] ?? null,
+					'current' => $child['current'] ?? null,
+					'version' => $child['versions'][ $source['version'] ] ?? null,
+					'package' => $child['integration']['package'] ?? null,
+				)
+			) !== $source['record'] ) {
+				return self::vwv_error( 'proof_changed' );
+			}
+			$pins[] = $identity['config_fingerprint'];
+		}
+		return $pins;
+	}
+
+	/**
+	 * Projects the identical ordered logical scope from native archive sources.
+	 *
+	 * @since 1.0.0
+	 * @param array $values Current native source descriptors.
+	 * @return array Ordered entry, file, version and member IDs.
+	 */
+	private static function vwv_zip_source_scope( array $values ): array {
+		$sources = array();
+		foreach ( $values as $source ) {
+			$sources[] = array(
+				'entry'   => $source['id'],
+				'file'    => $source['file'],
+				'version' => $source['version'],
+				'member'  => $source['member'],
+			);
+		}
+		return $sources;
 	}
 
 	/**
@@ -2101,6 +2628,119 @@ final class VWV_Packages {
 	}
 
 	/**
+	 * Removes package payloads owned by this installation during WordPress uninstall.
+	 *
+	 * The ownership marker and journal remain available to verify a retry if a
+	 * previous uninstall stopped after removing some of the authenticated bytes.
+	 *
+	 * @since 1.0.0
+	 * @return true|WP_Error Whether every candidate workspace was settled.
+	 */
+	public static function vwv_uninstall_payloads(): true|WP_Error {
+		if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) || WP_UNINSTALL_PLUGIN !== plugin_basename( dirname( __DIR__ ) . '/vaultweave.php' ) ) {
+			return self::vwv_error( 'artifact_uninstall' );
+		}
+		$settings = get_option( 'vwv_settings', array() );
+		if ( ! is_array( $settings ) || true !== ( $settings['delete_on_uninstall'] ?? null ) ) {
+			return self::vwv_error( 'artifact_uninstall' );
+		}
+
+		$root = VWV_Vault::vwv_root();
+		$base = $root . '/packages';
+		clearstatcache( true, $root );
+		clearstatcache( true, $base );
+		if ( is_link( $root ) || is_link( $base ) || ( file_exists( $root ) && ! is_dir( $root ) ) ) {
+			return self::vwv_error( 'artifact_path' );
+		}
+		if ( ! file_exists( $base ) ) {
+			return true;
+		}
+		if ( ! self::vwv_directory( $base, $root ) ) {
+			return self::vwv_error( 'artifact_path' );
+		}
+
+		try {
+			foreach ( new DirectoryIterator( $base ) as $entry ) {
+				if ( ! self::vwv_hex( $entry->getFilename(), 32 ) ) {
+					continue;
+				}
+				$workspace = wp_normalize_path( $entry->getPathname() );
+				$handle    = self::vwv_artifact_lock( $workspace, LOCK_EX );
+				if ( is_wp_error( $handle ) ) {
+					return $handle;
+				}
+				try {
+					$result = self::vwv_uninstall_workspace( $handle, $workspace );
+					if ( is_wp_error( $result ) ) {
+						return $result;
+					}
+				} finally {
+					self::vwv_artifact_release( $handle );
+				}
+			}
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'artifact_scan' );
+		}
+		return true;
+	}
+
+	/**
+	 * Removes only current identities from the authenticated terminal inventory.
+	 *
+	 * @since 1.0.0
+	 * @param string $handle Live exclusive workspace control handle.
+	 * @param string $workspace Exact native workspace path.
+	 * @return true|WP_Error Whether the workspace has no remaining owned payloads.
+	 */
+	private static function vwv_uninstall_workspace( string $handle, string $workspace ): true|WP_Error {
+		$journal = self::vwv_artifact_read( $handle );
+		if ( is_wp_error( $journal ) ) {
+			return $journal;
+		}
+		if ( ! in_array( $journal['state'], array( 'reserved', 'complete', 'purged' ), true ) ) {
+			return self::vwv_error( 'artifact_terminal' );
+		}
+		$reserved  = $journal['frames'][0]['data'];
+		$inventory = self::vwv_artifact_inventory( $handle, $reserved['layout'], true );
+		if ( is_wp_error( $inventory ) ) {
+			return $inventory;
+		}
+		if ( 'reserved' === $journal['state'] ) {
+			return array() === $inventory ? true : self::vwv_error( 'artifact_terminal' );
+		}
+		if ( 'purged' === $journal['state'] ) {
+			return array() === $inventory ? true : self::vwv_error( 'artifact_inventory' );
+		}
+		$expected = array_column( $journal['frames'][1]['data']['inventory'], null, 'name' );
+		foreach ( $inventory as $entry ) {
+			if ( ( $expected[ $entry['name'] ] ?? null ) !== $entry ) {
+				return self::vwv_error( 'artifact_inventory' );
+			}
+		}
+
+		global $wp_filesystem;
+		if ( ! $wp_filesystem instanceof WP_Filesystem_Direct ) {
+			return self::vwv_error( 'artifact_control' );
+		}
+		foreach ( $inventory as $entry ) {
+			if ( self::vwv_artifact_identity( $handle, $entry['name'] ) !== $entry || VWV_Storage_Boundary::vwv_package_ownership( $workspace, $reserved['layout'] ) !== $reserved['ownership'] ) {
+				return self::vwv_error( 'artifact_ownership' );
+			}
+			$file    = $workspace . '/' . $entry['name'];
+			$deleted = $wp_filesystem->delete( $file, false, 'f' );
+			clearstatcache( true, $file );
+			if ( ! $deleted || file_exists( $file ) || is_link( $file ) ) {
+				return self::vwv_error( 'artifact_uncertain' );
+			}
+		}
+
+		if ( array() !== self::vwv_artifact_inventory( $handle, $reserved['layout'], true ) || VWV_Storage_Boundary::vwv_package_ownership( $workspace, $reserved['layout'] ) !== $reserved['ownership'] ) {
+			return self::vwv_error( 'artifact_inventory' );
+		}
+		return true;
+	}
+
+	/**
 	 * Reclaims only authenticated terminal generated package payloads.
 	 *
 	 * The numeric cursor is continuation only. Explicit native skipping consumes
@@ -2322,5 +2962,339 @@ final class VWV_Packages {
 			}
 		}
 		return hash( 'sha256', wp_json_encode( array_column( $callbacks, 1 ) ) );
+	}
+
+	/**
+	 * Observes one untransformed raw package member inside its genuine native request.
+	 *
+	 * A trusted caller must first open the native frame with current credentials
+	 * for this explicit raw-member operation. The receipt cannot serve bytes,
+	 * verify a provider response or reserve an allowance.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Protected package parent.
+	 * @param string $revision Exact currently rendered package definition revision.
+	 * @param string $entry One exact raw-member entry in that definition.
+	 * @param string $browser Private first-party attempt identifier.
+	 * @return array|WP_Error Internal pathless raw intent or refusal.
+	 */
+	public static function vwv_raw_download_intent( int $package, string $revision, string $entry, string $browser ): array|WP_Error {
+		if ( ! VWV_Entitlements::vwv_observation_active() ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+		$current = self::vwv_raw_observation( $package, $revision, $entry, $browser );
+		return is_wp_error( $current ) ? $current : $current['intent'];
+	}
+
+	/**
+	 * Reads effective native rules allowed in metadata-only ZIP preparation.
+	 *
+	 * The first slice has no credential or external entitlement preparation.
+	 * Original Terms, Authenticator, Email and form requirements still apply.
+	 *
+	 * @since 1.0.0
+	 * @param array $state Current authoritative admission state.
+	 * @param int   $file Actual parent or selected member file.
+	 * @return array|WP_Error Effective rules or unavailable scope.
+	 */
+	public static function vwv_zip_intent_rules( array $state, int $file ): array|WP_Error {
+		$rules    = VWV_Policy::vwv_snapshot( $state, $file );
+		$assigned = VWV_Entitlements::vwv_assignments( $state, $file );
+		$purchase = VWV_Commerce_Runtime::vwv_requirements( $state, $file );
+		if ( is_wp_error( $rules ) || array() !== $assigned || ! is_array( $purchase ) || ! array_key_exists( 'commerce', $purchase ) || ! array_key_exists( 'paypal', $purchase ) || $purchase['commerce'] || $purchase['paypal'] ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+		foreach ( $rules as $rule ) {
+			if ( $rule['passwords'] || $rule['entitlements'] ) {
+				return self::vwv_error( 'zip_intent' );
+			}
+		}
+		return $rules;
+	}
+
+	/**
+	 * Binds ordered ZIP intent to an existing authorized native request frame.
+	 *
+	 * The observation cannot read protected content, build an archive, or
+	 * authorize delivery. The caller reestablishes it from the actual retry.
+	 *
+	 * @since 1.0.0
+	 * @param int      $package Current package parent.
+	 * @param string   $revision Exact presented definition revision.
+	 * @param string   $mode Explicit full_zip or subset_zip operation.
+	 * @param string[] $entries Exact current entries in native manifest order.
+	 * @param string   $browser Private first-party attempt identifier.
+	 * @return array|WP_Error Pathless internal ZIP intent or refusal.
+	 */
+	public static function vwv_zip_download_intent( int $package, string $revision, string $mode, array $entries, string $browser ): array|WP_Error {
+		$actor = get_current_user_id();
+		if ( $actor < 1 || ! is_ssl() || isset( $_SERVER['HTTP_REFERER'] ) || ! VWV_Entitlements::vwv_observation_active() || $package < 1 || ! self::vwv_hex( $revision, 32 ) || ! self::vwv_hex( $browser, 64 ) || ! in_array( $mode, array( 'full_zip', 'subset_zip' ), true ) || ! $entries ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+
+		$frame = VWV_Package_Host::vwv_bot_scope( $package, $actor, $entries );
+		$state = VWV_Admission::vwv_read();
+		$held  = is_wp_error( $frame ) || is_wp_error( $state ) ? self::vwv_error( 'zip_intent' ) : VWV_Package_Host::vwv_bot_candidate( $state, $frame );
+		if ( is_wp_error( $held ) || $entries !== $held['selection'] || $revision !== $held['definition']['revision'] || ( 'full_zip' === $mode && array_column( $held['definition']['members'], 'id' ) !== $entries ) ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+
+		$children = array_values( array_diff( $held['files'], array( $package ) ) );
+		$provider = VWV_Gate_Configuration::vwv_selection( $state, $package, $children );
+		$parent   = self::vwv_parent_download( $package );
+		if ( ! in_array( $provider, array( 'turnstile', 'recaptcha' ), true ) || is_wp_error( $parent ) ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+
+		$rules    = array();
+		$proofs   = array();
+		$deadline = PHP_INT_MAX;
+		foreach ( $held['files'] as $file ) {
+			$context = $held['contexts'][ $file ];
+			$claims  = $context['claims'];
+			$policy  = self::vwv_zip_intent_rules( $state, $file );
+			if ( is_wp_error( $policy ) || '' !== $claims['referrer'] || '' !== $claims['grant_id'] || $claims['passwords'] || '' !== $claims['password_id'] || true !== VWV_Policy::vwv_check_state( $state, $file, $actor, $context ) ) {
+				return self::vwv_error( 'zip_intent' );
+			}
+			$rules[ $file ] = $policy;
+			foreach ( array( 'terms', 'factor', 'form' ) as $kind ) {
+				foreach ( array_unique( $claims[ $kind ] ) as $required ) {
+					// Match the persisted Workflow scope already verified by Policy.
+					$key   = self::vwv_serial( array( $kind, $file, $actor, $required, '' ) );
+					$proof = $state['workflows']['proofs'][ $key ] ?? null;
+					if ( ! is_array( $proof ) || ! self::vwv_hex( $proof['fingerprint'] ?? null, 64 ) || ! is_int( $proof['accepted'] ?? null ) || ! is_int( $proof['expires'] ?? null ) ) {
+						return self::vwv_error( 'zip_intent' );
+					}
+					$proofs[ $file ][ $kind ][ $required ] = array( $proof['fingerprint'], $proof['accepted'], $proof['expires'] );
+					$deadline                              = min( $deadline, $proof['expires'] );
+				}
+			}
+			foreach ( $policy as $rule ) {
+				if ( $rule['expires'] > 0 ) {
+					$deadline = min( $deadline, $rule['expires'] );
+				}
+			}
+		}
+
+		$limits   = self::vwv_limits();
+		$snapshot = self::vwv_snapshot( $package, $actor, $entries, $limits, microtime( true ) + $limits['seconds'], true );
+		if ( is_wp_error( $snapshot ) || $revision !== $snapshot['revision'] || $held['session'] !== $snapshot['session'] || $entries !== $snapshot['selection'] ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+		$sources = self::vwv_zip_source_scope( $snapshot['sources'] );
+		$target  = array(
+			'kind'     => 'full_zip' === $mode ? 'package_zip_full' : 'package_zip_subset',
+			'package'  => $package,
+			'revision' => $revision,
+			'entries'  => $entries,
+			'sources'  => $sources,
+			'provider' => $provider,
+			'deadline' => PHP_INT_MAX === $deadline ? 0 : $deadline,
+		);
+		$payload = wp_json_encode( array( 'vwv_package_zip_intent_v1', $target, get_current_blog_id(), $browser, $snapshot['session'], $snapshot['fingerprint'], $snapshot['sources'], $parent, $rules, $proofs, $state['gate_configuration'] ?? null ) );
+		$current = VWV_Admission::vwv_read();
+		if ( $deadline <= time() || ! is_string( $payload ) || is_wp_error( $current ) || isset( $_SERVER['HTTP_REFERER'] ) || VWV_Package_Host::vwv_bot_candidate( $current, $frame ) !== $held ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+		$target['binding'] = hash_hmac( 'sha256', $payload, wp_salt( 'nonce' ) );
+		return $target;
+	}
+
+	/**
+	 * Captures the request-local native frame under the pathless raw receipt.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Protected package parent.
+	 * @param string $revision Exact current package definition revision.
+	 * @param string $entry Exact raw-member entry.
+	 * @param string $browser Private first-party attempt.
+	 * @return array|WP_Error Current raw observation or refusal.
+	 */
+	private static function vwv_raw_observation( int $package, string $revision, string $entry, string $browser ): array|WP_Error {
+		$actor = get_current_user_id();
+		if ( $actor < 1 || ! is_ssl() || isset( $_SERVER['HTTP_REFERER'] ) || $package < 1 || ! self::vwv_hex( $revision, 32 ) || ! self::vwv_hex( $entry, 24 ) || ! self::vwv_hex( $browser, 64 ) ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+
+		$frame = VWV_Package_Host::vwv_bot_scope( $package, $actor, array( $entry ) );
+		$state = VWV_Admission::vwv_read();
+		$held  = is_wp_error( $frame ) || is_wp_error( $state ) ? self::vwv_error( 'raw_intent' ) : VWV_Package_Host::vwv_bot_candidate( $state, $frame );
+		if ( is_wp_error( $held ) || array( $entry ) !== $held['selection'] || $revision !== $held['definition']['revision'] ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+
+		$parent   = self::vwv_parent_download( $package );
+		$limits   = self::vwv_limits();
+		$snapshot = self::vwv_snapshot( $package, $actor, array( $entry ), $limits, microtime( true ) + $limits['seconds'], true );
+		if ( is_wp_error( $parent ) || is_wp_error( $snapshot ) || $revision !== $snapshot['revision'] || $held['session'] !== $snapshot['session'] ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+		$source   = $snapshot['sources'][0];
+		$child    = $source['file'];
+		$settings = VWV_File_Services::vwv_settings( $child );
+		$provider = VWV_Gate_Configuration::vwv_selection( $state, $package, array( $child ) );
+		if ( ! is_array( $settings ) || false !== $settings['view_only'] || false !== $settings['stamp'] || ! in_array( $provider, array( 'turnstile', 'recaptcha' ), true ) ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+
+		$rules    = array();
+		$proofs   = array();
+		$deadline = PHP_INT_MAX;
+		foreach ( array( $package, $child ) as $file ) {
+			$context = $held['contexts'][ $file ];
+			$claims  = $context['claims'];
+			$policy  = self::vwv_zip_intent_rules( $state, $file );
+			if ( is_wp_error( $policy ) || '' !== $claims['referrer'] || $claims['passwords'] || '' !== $claims['password_id'] || true !== VWV_Policy::vwv_check_state( $state, $file, $actor, $context ) ) {
+				return self::vwv_error( 'raw_intent' );
+			}
+			$rules[ $file ] = $policy;
+			foreach ( array( 'terms', 'factor', 'form' ) as $kind ) {
+				foreach ( array_unique( $claims[ $kind ] ) as $required ) {
+					// Match the native Workflow proof already accepted by Policy.
+					$key   = self::vwv_serial( array( $kind, $file, $actor, $required, $claims['grant_id'] ) );
+					$proof = $state['workflows']['proofs'][ $key ] ?? null;
+					if ( ! is_array( $proof ) || ! self::vwv_hex( $proof['fingerprint'] ?? null, 64 ) || ! is_int( $proof['accepted'] ?? null ) || ! is_int( $proof['expires'] ?? null ) ) {
+						return self::vwv_error( 'raw_intent' );
+					}
+					$proofs[ $file ][ $kind ][ $required ] = array( $proof['fingerprint'], $proof['accepted'], $proof['expires'] );
+					$deadline                              = min( $deadline, $proof['expires'] );
+				}
+			}
+			$grant_expires = $state['grants'][ $claims['grant_id'] ]['expires'] ?? 0;
+			if ( $grant_expires > 0 ) {
+				$deadline = min( $deadline, $grant_expires );
+			}
+			foreach ( $policy as $rule ) {
+				if ( $rule['expires'] > 0 ) {
+					$deadline = min( $deadline, $rule['expires'] );
+				}
+			}
+		}
+
+		$target  = array(
+			'kind'     => 'package_raw',
+			'package'  => $package,
+			'revision' => $revision,
+			'entry'    => $entry,
+			'file'     => $child,
+			'version'  => $source['version'],
+			'member'   => $source['member'],
+			'provider' => $provider,
+			'deadline' => PHP_INT_MAX === $deadline ? 0 : $deadline,
+		);
+		$payload = wp_json_encode( array( $target, get_current_blog_id(), $browser, $snapshot['session'], $snapshot['fingerprint'], $source, $parent, $settings, $rules, $proofs, $state['gate_configuration'] ?? null ) );
+		$current = VWV_Admission::vwv_read();
+		if ( $deadline <= time() || ! is_string( $payload ) || is_wp_error( $current ) || VWV_Package_Host::vwv_bot_candidate( $current, $frame ) !== $held ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+		$target['binding'] = hash_hmac( 'sha256', $payload, wp_salt( 'nonce' ) );
+		return array(
+			'intent'      => $target,
+			'frame'       => $frame,
+			'source'      => $source,
+			'session'     => $snapshot['session'],
+			'fingerprint' => $snapshot['fingerprint'],
+		);
+	}
+
+	/**
+	 * Matches one live package callback to its freshly authorized raw receipt.
+	 *
+	 * Native reserve still checks pinned bytes and accounting. This lookup
+	 * opens no byte stream and cannot construct a delivery frame.
+	 *
+	 * @since 1.0.0
+	 * @param array  $proof Exact callback-owned member delivery proof.
+	 * @param array  $range Exact normalized full response.
+	 * @param string $browser Private first-party attempt.
+	 * @return array|WP_Error Internal preparation facts or refusal.
+	 */
+	public static function vwv_raw_reservation_observation( array $proof, array $range, string $browser ): array|WP_Error {
+		$handle = $proof['handle'] ?? null;
+		$value  = array_keys( $proof ) === array( 'handle' ) && self::vwv_hex( $handle, 32 ) ? ( self::$vwv_delivery[ $handle ] ?? null ) : null;
+		$actor  = get_current_user_id();
+		if ( ! is_array( $value ) || 'member' !== ( $value['kind'] ?? null ) || $actor < 1 || $value['actor'] !== $actor || microtime( true ) >= $value['expires'] ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+		$payload = self::vwv_delivery_payload( $value );
+		if ( is_wp_error( $payload ) ) {
+			return $payload;
+		}
+		$source = $payload['sources'][0];
+		$full   = array(
+			'offset' => 0,
+			'length' => $payload['size'],
+			'status' => 200,
+		);
+		if ( $full !== $range || array( $source['id'] ) !== $payload['selection'] || $payload['size'] !== $source['size'] || $payload['sha256'] !== $source['sha256'] ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+
+		// Native admission still validates its physical storage and settings fingerprints.
+		// Compare the shared logical source fields before binding the held member proof.
+		$physical = array_fill_keys( array( 'storage_fingerprint', 'config_fingerprint' ), true );
+		$current  = self::vwv_raw_observation( $payload['package'], $payload['revision'], $source['id'], $browser );
+		if ( is_wp_error( $current ) || array_diff_key( $current['source'], $physical ) !== array_diff_key( $source, $physical ) || $current['session'] !== $payload['session'] || $current['fingerprint'] !== $payload['fingerprint'] ) {
+			return self::vwv_error( 'raw_intent' );
+		}
+		return array(
+			'actor'  => $actor,
+			'frame'  => $current['frame'],
+			'intent' => $current['intent'],
+		);
+	}
+
+	/**
+	 * Resolves bounded archive source identity using stored metadata only.
+	 *
+	 * Physical integrity and transformed sources belong to verified delivery.
+	 *
+	 * @since 1.0.0
+	 * @param array|WP_Error $record Actual selected member file record.
+	 * @param array          $entry Current validated native definition entry.
+	 * @return array|WP_Error Logical private identity without a physical read.
+	 */
+	private static function vwv_zip_source_identity( array|WP_Error $record, array $entry ): array|WP_Error {
+		if ( is_wp_error( $record ) ) {
+			return $record;
+		}
+		$file        = $entry['file'];
+		$version     = '' === $entry['version'] ? ( $record['current'] ?? null ) : $entry['version'];
+		$versions    = $record['versions'] ?? null;
+		$integration = $record['integration'] ?? array();
+		$stored      = self::vwv_hex( $version, 24 ) && is_array( $versions ) ? ( $versions[ $version ] ?? null ) : null;
+		$members     = is_array( $stored ) ? ( $stored['members'] ?? null ) : null;
+		if ( 'protected' !== ( $record['status'] ?? null ) || ! is_array( $integration ) || array_key_exists( 'package', $integration ) || 'private' !== get_post_status( $file ) || ! is_array( $stored ) || ( $stored['id'] ?? null ) !== $version || ! is_array( $members ) || ! array_is_list( $members ) || ! $members ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+		$services = $integration['file_services'] ?? array();
+		if ( ! is_array( $services ) ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+		$settings = VWV_File_Services::vwv_settings( $file );
+		if ( ! is_array( $settings ) || false !== ( $settings['view_only'] ?? null ) || false !== ( $settings['stamp'] ?? null ) ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+
+		$selected = null;
+		$seen     = array();
+		foreach ( $members as $member ) {
+			if ( ! is_array( $member ) || ! VWV_Vault::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $version . '/' ) || isset( $seen[ $member['id'] ] ) ) {
+				return self::vwv_error( 'zip_intent' );
+			}
+			$seen[ $member['id'] ] = true;
+			if ( null === $selected && ( '' === $entry['member'] || $entry['member'] === $member['id'] ) ) {
+				$selected = $member;
+			}
+		}
+		$storage = $services['storage'] ?? array();
+		if ( null === $selected || ! is_array( $storage ) || array_key_exists( $version . ':' . $selected['id'], $storage ) ) {
+			return self::vwv_error( 'zip_intent' );
+		}
+		$selected['version']             = $version;
+		$selected['source_fingerprint']  = self::vwv_serial( array( $selected['path'] ) );
+		$selected['storage_fingerprint'] = self::vwv_serial( array( $selected['path'], null ) );
+		$selected['config_fingerprint']  = self::vwv_serial( $settings );
+		return $selected;
 	}
 }

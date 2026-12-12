@@ -394,9 +394,10 @@ final class VWV_Reader {
 	 * @since 1.0.0
 	 * @param array|WP_Error $pending Private page or explicit unavailable section.
 	 * @param string         $instance Unique component ID.
+	 * @param array|WP_Error $subscriptions Current account's subscription projection.
 	 * @return string Escaped title/state and original file subscription forms.
 	 */
-	private static function vwv_pending_html( $pending, $instance ) {
+	private static function vwv_pending_html( $pending, $instance, $subscriptions ) {
 		$html = '<h3>' . esc_html__( 'Files awaiting first publication', 'vaultweave' ) . '</h3>';
 		if ( is_wp_error( $pending ) ) {
 			return $html . '<p>' . esc_html__( 'Files awaiting first publication are temporarily unavailable. Your existing subscriptions can still be managed below.', 'vaultweave' ) . '</p>';
@@ -406,7 +407,7 @@ final class VWV_Reader {
 		}
 		$html .= '<p>' . esc_html__( 'Notify me when this file is first published, in my daily or weekly digest. Later edits are not included.', 'vaultweave' ) . '</p>';
 		foreach ( $pending['rows'] as $target ) {
-			$html .= '<p>' . esc_html__( 'Awaiting first publication', 'vaultweave' ) . '</p>' . self::vwv_subscribe_form( 'file', $target, $instance );
+			$html .= '<p>' . esc_html__( 'Awaiting first publication', 'vaultweave' ) . '</p>' . self::vwv_subscribe_form( 'file', $target, $instance, $subscriptions );
 		}
 		if ( $pending['pages'] > 1 ) {
 			$html .= '<nav aria-label="' . esc_attr__( 'First-publication consent pages', 'vaultweave' ) . '">';
@@ -501,6 +502,9 @@ final class VWV_Reader {
 	/**
 	 * Minimizes native subscriptions for this account and its current email.
 	 *
+	 * Hidden category keys carry false so the frequency form can distinguish an
+	 * unavailable existing subscription from a new target.
+	 *
 	 * @since 1.0.0
 	 * @param array $state Current admission state.
 	 * @param int   $user Actual account.
@@ -513,6 +517,7 @@ final class VWV_Reader {
 			return self::vwv_error( 'subscriptions' );
 		}
 		$result = array();
+		$hidden = array();
 		foreach ( $subscriptions as $id => $sub ) {
 			if ( ! is_array( $sub ) || ( $sub['user'] ?? null ) !== $user || ( $sub['email'] ?? null ) !== strtolower( $account->user_email ) || 'unsubscribed' === ( $sub['status'] ?? null ) ) {
 				continue;
@@ -522,6 +527,7 @@ final class VWV_Reader {
 			}
 			$target = self::vwv_target( $sub['kind'] ?? '', $sub['target'] ?? 0, $user );
 			if ( is_wp_error( $target ) && 'file' !== $sub['kind'] ) {
+				$hidden[ $id ] = false;
 				continue;
 			}
 			if ( count( $result ) >= 200 ) {
@@ -542,7 +548,7 @@ final class VWV_Reader {
 				'status'    => 'pending' === $sub['status'] && ( $sub['expires'] ?? 0 ) <= time() ? 'expired' : $sub['status'],
 			);
 		}
-		return $result;
+		return $result + $hidden;
 	}
 
 	/**
@@ -1062,15 +1068,31 @@ final class VWV_Reader {
 	 * Builds a real file/category frequency form.
 	 *
 	 * @since 1.0.0
-	 * @param string $kind File or category.
-	 * @param array  $target Safe native target.
-	 * @param string $instance Unique component ID.
+	 * @param string         $kind File or category.
+	 * @param array          $target Safe native target.
+	 * @param string         $instance Unique component ID.
+	 * @param array|WP_Error $subscriptions Current account's subscription projection.
 	 * @return string
 	 */
-	private static function vwv_subscribe_form( $kind, array $target, $instance ) {
+	private static function vwv_subscribe_form( $kind, array $target, $instance, $subscriptions ) {
+		$html = '<div class="vwv-reader-target"><h4>' . esc_html( $target['title'] ) . '</h4>';
+		if ( ! is_array( $subscriptions ) ) {
+			return $html . '</div>';
+		}
+
+		$key       = hash( 'sha256', get_current_user_id() . ':' . $kind . ':' . $target['id'] );
+		$frequency = 'daily';
+		if ( array_key_exists( $key, $subscriptions ) ) {
+			$current = $subscriptions[ $key ];
+			if ( ! is_array( $current ) || ( $current['kind'] ?? null ) !== $kind || ( $current['target'] ?? null ) !== $target['id'] || ! in_array( $current['status'] ?? null, array( 'active', 'pending', 'expired' ), true ) || ! in_array( $current['frequency'] ?? null, array( 'daily', 'weekly' ), true ) ) {
+				return $html . '</div>';
+			}
+			$frequency = $current['frequency'];
+		}
+
 		$id     = $instance . '_' . $kind . '_' . $target['id'];
-		$fields = '<label for="' . esc_attr( $id ) . '">' . esc_html__( 'Digest frequency', 'vaultweave' ) . '</label><select id="' . esc_attr( $id ) . '" name="vwv_frequency"><option value="daily">' . esc_html__( 'Daily', 'vaultweave' ) . '</option><option value="weekly">' . esc_html__( 'Weekly', 'vaultweave' ) . '</option></select>';
-		return '<div class="vwv-reader-target"><h4>' . esc_html( $target['title'] ) . '</h4>' . self::vwv_form(
+		$fields = '<label for="' . esc_attr( $id ) . '">' . esc_html__( 'Digest frequency', 'vaultweave' ) . '</label><select id="' . esc_attr( $id ) . '" name="vwv_frequency"><option value="daily"' . selected( $frequency, 'daily', false ) . '>' . esc_html__( 'Daily', 'vaultweave' ) . '</option><option value="weekly"' . selected( $frequency, 'weekly', false ) . '>' . esc_html__( 'Weekly', 'vaultweave' ) . '</option></select>';
+		return $html . self::vwv_form(
 			'subscribe',
 			array(
 				'vwv_kind'   => $kind,
@@ -1118,7 +1140,8 @@ final class VWV_Reader {
 					'id'    => $file['id'],
 					'title' => $file['title'],
 				),
-				$instance
+				$instance,
+				$data['subscriptions']
 			);
 		}
 		foreach ( $file['categories'] as $category ) {
@@ -1128,7 +1151,8 @@ final class VWV_Reader {
 					'id'    => $category['id'],
 					'title' => $category['name'],
 				),
-				$instance
+				$instance,
+				$data['subscriptions']
 			);
 		}
 		return $html;
@@ -1147,6 +1171,7 @@ final class VWV_Reader {
 		if ( is_wp_error( $subscriptions ) ) {
 			return $html . '<p>' . esc_html__( 'Subscriptions are temporarily unavailable.', 'vaultweave' ) . '</p>';
 		}
+		$subscriptions = array_filter( $subscriptions );
 		if ( ! $subscriptions ) {
 			return $html . '<p>' . esc_html__( 'No current subscriptions. Choose an assigned file awaiting first publication, or open an available file to subscribe to its category.', 'vaultweave' ) . '</p>';
 		}
@@ -1236,7 +1261,7 @@ final class VWV_Reader {
 			$html .= self::vwv_file_html( $data, $instance );
 		}
 		if ( 'portal' === $view ) {
-			$html .= self::vwv_pending_html( $data['pending'], $instance );
+			$html .= self::vwv_pending_html( $data['pending'], $instance, $data['subscriptions'] );
 		}
 		$html .= '<h3>' . esc_html__( 'Favorites', 'vaultweave' ) . '</h3>';
 		if ( is_wp_error( $data['favorites'] ) ) {

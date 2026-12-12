@@ -27,12 +27,12 @@ final class VWV_Delivery {
 	 *
 	 * @since 1.0.0
 	 * @param int   $id File ID.
-	 * @param array $args Optional member/version/grant values.
+	 * @param array $args Optional member, version, grant, and link route values.
 	 * @return string
 	 */
 	public static function vwv_url( $id, array $args = array() ) {
 		$query = array( 'vwv_download' => absint( $id ) );
-		foreach ( array( 'member', 'version', 'grant', 'token', 'inline', 'entry', 'entries' ) as $key ) {
+		foreach ( array( 'member', 'version', 'grant', 'token', 'link_route', 'inline', 'entry', 'entries' ) as $key ) {
 			if ( isset( $args[ $key ] ) && is_scalar( $args[ $key ] ) ) {
 				$query[ 'vwv_' . $key ] = (string) $args[ $key ];
 			}
@@ -46,10 +46,318 @@ final class VWV_Delivery {
 	 * @since 1.0.0
 	 * @param int   $id File ID.
 	 * @param array $constraints Typed recipient/mode/expiry/use constraints.
+	 * @param mixed $bound_ip Optional configured IPv4 or IPv6 address.
 	 * @return array|WP_Error
 	 */
-	public static function vwv_issue( $id, array $constraints ) {
-		return self::vwv_issue_execute( $id, $constraints );
+	public static function vwv_issue( $id, array $constraints, mixed $bound_ip = null ) {
+		$address = null === $bound_ip ? '' : self::vwv_link_address( $bound_ip );
+		if ( is_wp_error( $address ) ) {
+			return $address;
+		}
+		if ( '' !== $address && ( ! current_user_can( 'manage_vwv' ) || ! in_array( $constraints['mode'] ?? 'recipient', array( 'recipient', 'bearer' ), true ) ) ) {
+			return new WP_Error( 'vwv_link_ip', __( 'An IP address can be set by a manager for recipient and bearer links.', 'vaultweave' ) );
+		}
+		return self::vwv_issue_execute( $id, $constraints, bound_ip: $address );
+	}
+
+	/**
+	 * Validates an optional configured address for a private link.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $input Raw address.
+	 * @return string|WP_Error Canonical address, blank input, or a validation error.
+	 */
+	private static function vwv_link_address( mixed $input ): string|WP_Error {
+		if ( is_string( $input ) ) {
+			$input   = trim( $input, " \t" );
+			$address = '' === $input ? '' : VWV_Policy::vwv_address( $input );
+			if ( false !== $address ) {
+				return $address;
+			}
+		}
+		return new WP_Error( 'vwv_link_ip', __( 'Enter one IPv4 or IPv6 address, or leave the address blank.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Creates a short-lived batch ticket for the current WordPress login session.
+	 *
+	 * @since 1.0.0
+	 * @return string|WP_Error Opaque submission ticket or authorization failure.
+	 */
+	public static function vwv_batch_ticket() {
+		$subject = self::vwv_batch_subject();
+		if ( is_wp_error( $subject ) ) {
+			return $subject;
+		}
+		try {
+			$identifier = bin2hex( random_bytes( 16 ) );
+		} catch ( Exception $exception ) {
+			return self::vwv_batch_ticket_error();
+		}
+		$payload = $identifier . '.' . ( time() + 15 * MINUTE_IN_SECONDS );
+		return $payload . '.' . self::vwv_batch_signature( $payload, $subject );
+	}
+
+	/**
+	 * Issues the exact normalized recipe and returns one outcome per requested slot.
+	 *
+	 * Completed retries disclose only the existing ID. The original URL is
+	 * available only to the request that committed the grant.
+	 *
+	 * @since 1.0.0
+	 * @param string $ticket Current session's server-issued batch ticket.
+	 * @param array  $rows List of typed file/count/expires/max_uses/mode/user rows.
+	 * @return array|WP_Error Zero-based row/slot outcomes or a safe request failure.
+	 */
+	public static function vwv_batch_issue( string $ticket, array $rows ) {
+		$subject = self::vwv_batch_subject();
+		if ( is_wp_error( $subject ) || ! preg_match( '/^([a-f0-9]{32})\.([1-9][0-9]{0,9})\.([a-f0-9]{64})$/D', $ticket, $parts ) ||
+			(int) $parts[2] <= time() || ! hash_equals( self::vwv_batch_signature( $parts[1] . '.' . $parts[2], $subject ), $parts[3] ) ) {
+			return self::vwv_batch_ticket_error();
+		}
+		$recipe = self::vwv_batch_recipe( $rows );
+		if ( is_wp_error( $recipe ) ) {
+			return $recipe;
+		}
+		$batch = array(
+			'key'     => hash( 'sha256', $ticket ),
+			'expires' => (int) $parts[2],
+			'recipe'  => hash( 'sha256', wp_json_encode( $recipe ) ),
+			'subject' => $subject,
+		);
+		$bound = self::vwv_batch_bind( $batch );
+		if ( is_wp_error( $bound ) ) {
+			return $bound;
+		}
+
+		$outcomes = array();
+		foreach ( $recipe as $row => $entry ) {
+			$constraints = $entry;
+			unset( $constraints['file'], $constraints['count'] );
+			for ( $slot = 0; $slot < $entry['count']; ++$slot ) {
+				$batch['slot'] = $row . ':' . $slot;
+				$result        = self::vwv_issue_execute( $entry['file'], $constraints, array(), array(), array(), $batch );
+				$outcome       = array(
+					'row'  => $row,
+					'slot' => $slot,
+				);
+				if ( is_wp_error( $result ) ) {
+					$outcome['error'] = self::vwv_batch_item_error( $result );
+				} else {
+					$outcome['id']     = (int) $result['id'];
+					$outcome['reused'] = ! isset( $result['url'] );
+					if ( isset( $result['url'] ) ) {
+						$outcome['url'] = $result['url'];
+					}
+				}
+				$outcomes[] = $outcome;
+			}
+		}
+		return $outcomes;
+	}
+
+	/**
+	 * Reads the actual authorized actor and a server-keyed session fingerprint.
+	 *
+	 * @return array|WP_Error Current subject, without the native session token.
+	 */
+	private static function vwv_batch_subject() {
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		if ( $actor < 1 || ! is_string( $session ) || '' === $session || ( ! current_user_can( 'manage_vwv' ) && ! current_user_can( 'manage_own_vwv' ) ) ) {
+			return self::vwv_batch_ticket_error();
+		}
+		return array( $actor, hash_hmac( 'sha256', 'vwv-link-batch-session|' . $session, wp_salt( 'nonce' ) ) );
+	}
+
+	/**
+	 * Signs the ticket under its exact current session and actor.
+	 *
+	 * @param string $payload Opaque identifier and expiry.
+	 * @param array  $subject Current actor and session fingerprint.
+	 * @return string Ticket authenticator.
+	 */
+	private static function vwv_batch_signature( string $payload, array $subject ): string {
+		return hash_hmac( 'sha256', 'vwv-link-batch|' . $subject[0] . '|' . $subject[1] . '|' . $payload, wp_salt( 'nonce' ) );
+	}
+
+	/**
+	 * Validates the entire typed recipe before binding or issuing anything.
+	 *
+	 * @param array $rows Submitted rows.
+	 * @return array|WP_Error Canonically ordered rows or a safe input error.
+	 */
+	private static function vwv_batch_recipe( array $rows ) {
+		$error = new WP_Error( 'vwv_batch_recipe', __( 'Choose one to ten valid rows with no more than twenty private links in total.', 'vaultweave' ) );
+		if ( ! array_is_list( $rows ) || ! $rows || count( $rows ) > 10 ) {
+			return $error;
+		}
+		$total  = 0;
+		$recipe = array();
+		foreach ( $rows as $row ) {
+			if ( ! is_array( $row ) || 6 !== count( $row ) ||
+				! is_int( $row['file'] ?? null ) || $row['file'] < 1 ||
+				! is_int( $row['count'] ?? null ) || $row['count'] < 1 || $row['count'] > 20 ||
+				! is_int( $row['expires'] ?? null ) || $row['expires'] < 1 ||
+				! is_int( $row['max_uses'] ?? null ) || $row['max_uses'] < 0 ||
+				! is_int( $row['user'] ?? null ) ||
+				! in_array( $row['mode'] ?? null, array( 'recipient', 'bearer' ), true ) ||
+				( 'recipient' === $row['mode'] ? $row['user'] < 1 : 0 !== $row['user'] ) ) {
+				return $error;
+			}
+			$total += $row['count'];
+			if ( $total > 20 ) {
+				return $error;
+			}
+			$recipe[] = array(
+				'file'     => $row['file'],
+				'count'    => $row['count'],
+				'expires'  => $row['expires'],
+				'max_uses' => $row['max_uses'],
+				'mode'     => $row['mode'],
+				'user'     => $row['user'],
+			);
+		}
+		return $recipe;
+	}
+
+	/**
+	 * Locks one accepted recipe before attempting its slots and prunes expired receipts.
+	 *
+	 * @param array $batch Verified current batch context.
+	 * @return true|WP_Error Bound recipe or a safe state error.
+	 */
+	private static function vwv_batch_bind( array $batch ) {
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $batch ) {
+				$receipt = self::vwv_batch_receipt( $state, $batch );
+				if ( is_wp_error( $receipt ) ) {
+					return $receipt;
+				}
+				if ( null !== $receipt ) {
+					return new WP_Error( 'vwv_batch_bound' );
+				}
+				$batches = $state['link_batches'] ?? array();
+				foreach ( $batches as $key => $value ) {
+					if ( ! is_int( $value['expires'] ?? null ) || $value['expires'] < 1 ) {
+						return self::vwv_batch_state_error();
+					}
+					if ( $value['expires'] <= time() ) {
+						unset( $batches[ $key ] );
+					}
+				}
+				if ( count( $batches ) >= 256 ) {
+					return new WP_Error( 'vwv_batch_limit', __( 'Too many batches are open. Try again when an earlier batch expires.', 'vaultweave' ) );
+				}
+				$batches[ $batch['key'] ] = array(
+					'expires' => $batch['expires'],
+					'recipe'  => $batch['recipe'],
+					'slots'   => array(),
+				);
+				$state['link_batches']    = $batches;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) && 'vwv_batch_bound' !== $result->get_error_code() ? $result : true;
+	}
+
+	/**
+	 * Validates an exact live batch receipt without coercing stored state.
+	 *
+	 * @param array $state Current Admission state.
+	 * @param array $batch Current verified batch context.
+	 * @return array|null|WP_Error Exact receipt, unused ticket, or safe denial.
+	 */
+	private static function vwv_batch_receipt( array $state, array $batch ) {
+		if ( $batch['expires'] <= time() || self::vwv_batch_subject() !== $batch['subject'] ) {
+			return self::vwv_batch_ticket_error();
+		}
+		$batches = array_key_exists( 'link_batches', $state ) ? $state['link_batches'] : array();
+		if ( ! is_array( $batches ) || count( $batches ) > 256 ) {
+			return self::vwv_batch_state_error();
+		}
+		if ( ! array_key_exists( $batch['key'], $batches ) ) {
+			return null;
+		}
+		$receipt = $batches[ $batch['key'] ];
+		if ( ! is_array( $receipt ) || 3 !== count( $receipt ) || ( $receipt['expires'] ?? null ) !== $batch['expires'] ||
+			! is_string( $receipt['recipe'] ?? null ) || ! is_array( $receipt['slots'] ?? null ) || count( $receipt['slots'] ) > 20 ) {
+			return self::vwv_batch_state_error();
+		}
+		if ( ! hash_equals( $receipt['recipe'], $batch['recipe'] ) ) {
+			return new WP_Error( 'vwv_batch_changed', __( 'This batch already has a different recipe. Start a new batch to change it.', 'vaultweave' ) );
+		}
+		return $receipt;
+	}
+
+	/**
+	 * Resolves one completed slot before allocating or publishing a grant.
+	 *
+	 * @param array $state Current Admission state.
+	 * @param array $batch Current batch and slot binding.
+	 * @param int   $file Exact requested file.
+	 * @return int|WP_Error Zero for a pending slot, saved grant ID, or denial.
+	 */
+	private static function vwv_batch_slot( array $state, array $batch, int $file ) {
+		$receipt = self::vwv_batch_receipt( $state, $batch );
+		if ( is_wp_error( $receipt ) || null === $receipt ) {
+			return $receipt ?? self::vwv_batch_state_error();
+		}
+		if ( ! array_key_exists( $batch['slot'], $receipt['slots'] ) ) {
+			return count( $receipt['slots'] ) < 20 ? 0 : self::vwv_batch_state_error();
+		}
+		$id = $receipt['slots'][ $batch['slot'] ];
+		return is_int( $id ) && $id > 0 && ( $state['grants'][ $id ]['file'] ?? null ) === $file ? $id : self::vwv_batch_state_error();
+	}
+
+	/**
+	 * Removes only the newly allocated post proven absent from current grants.
+	 *
+	 * @param int   $id Unpublished link post allocated by this attempt.
+	 * @param array $batch Exact batch and slot binding.
+	 * @return void
+	 */
+	private static function vwv_batch_discard( int $id, array $batch ): void {
+		$state = VWV_Admission::vwv_read();
+		if ( ! is_wp_error( $state ) && ! isset( $state['grants'][ $id ] ) &&
+			( $state['link_batches'][ $batch['key'] ]['slots'][ $batch['slot'] ] ?? null ) !== $id ) {
+			wp_delete_post( $id, true );
+		}
+	}
+
+	/**
+	 * Returns a safe ticket rejection.
+	 *
+	 * @return WP_Error Invalid, expired, or unauthorized ticket.
+	 */
+	private static function vwv_batch_ticket_error(): WP_Error {
+		return new WP_Error( 'vwv_batch_ticket', __( 'This batch has expired or is unavailable in this sign-in session. Start a new batch.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Returns a safe error for a missing or malformed durable receipt.
+	 *
+	 * @return WP_Error Unavailable receipt.
+	 */
+	private static function vwv_batch_state_error(): WP_Error {
+		return new WP_Error( 'vwv_batch_state', __( 'This batch could not be verified. Review Links before trying again.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Maps a native failure to safe translated text suitable for an escaped result cell.
+	 *
+	 * @param WP_Error $error Native per-slot failure.
+	 * @return string Safe user-facing explanation.
+	 */
+	private static function vwv_batch_item_error( WP_Error $error ): string {
+		return match ( $error->get_error_code() ) {
+			'vwv_forbidden'        => __( 'You cannot issue a private link for this file.', 'vaultweave' ),
+			'vwv_link_constraints' => __( 'Choose a valid recipient, expiry and use allowance.', 'vaultweave' ),
+			'vwv_issue_limit'      => __( 'The private-link issue limit is 100 per minute. Retry this batch after the reset.', 'vaultweave' ),
+			'vwv_admission_busy'   => __( 'Delivery is busy. Retry this batch.', 'vaultweave' ),
+			'vwv_batch_ticket'     => __( 'This batch expired or is unavailable in this sign-in session.', 'vaultweave' ),
+			default                => __( 'This link could not be issued. Review Links before trying again.', 'vaultweave' ),
+		};
 	}
 
 	/**
@@ -76,14 +384,19 @@ final class VWV_Delivery {
 	 * Shares native grant issuance and its existing accounting boundary.
 	 *
 	 * @since 1.0.0
-	 * @param int   $id File ID.
-	 * @param array $constraints Typed recipient and delivery constraints.
-	 * @param array $operation Optional validated approved request.
-	 * @param array $form_operation Optional genuine Forms issue proof.
-	 * @param array $payment_operation Optional genuine payment fulfillment handle.
+	 * @param int    $id File ID.
+	 * @param array  $constraints Typed recipient and delivery constraints.
+	 * @param array  $operation Optional validated approved request.
+	 * @param array  $form_operation Optional genuine Forms issue proof.
+	 * @param array  $payment_operation Optional genuine payment fulfillment handle.
+	 * @param array  $batch Optional ordinary batch slot context.
+	 * @param string $bound_ip Canonical manager-configured address, or empty.
 	 * @return array|WP_Error Actual native link result.
 	 */
-	private static function vwv_issue_execute( $id, array $constraints, array $operation = array(), array $form_operation = array(), array $payment_operation = array() ) {
+	private static function vwv_issue_execute( $id, array $constraints, array $operation = array(), array $form_operation = array(), array $payment_operation = array(), array $batch = array(), string $bound_ip = '' ) {
+		if ( $batch && ( $operation || $form_operation || $payment_operation ) ) {
+			return self::vwv_batch_state_error();
+		}
 		$payment_live = null;
 		if ( $payment_operation ) {
 			if ( $operation || $form_operation || 1 !== count( $payment_operation ) || ! is_string( $payment_operation['handle'] ?? null ) ) {
@@ -111,6 +424,16 @@ final class VWV_Delivery {
 		if ( is_wp_error( $record ) || ( ! $form_operation && ! $payment_operation && ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || $record['owner'] !== $actor ) ) ) {
 			return new WP_Error( 'vwv_forbidden', __( 'You cannot issue a private link for this file.', 'vaultweave' ) );
 		}
+		if ( $batch ) {
+			$current  = VWV_Admission::vwv_read();
+			$complete = is_wp_error( $current ) ? $current : self::vwv_batch_slot( $current, $batch, (int) $id );
+			if ( is_wp_error( $complete ) ) {
+				return $complete;
+			}
+			if ( $complete > 0 ) {
+				return array( 'id' => $complete );
+			}
+		}
 		$package = self::vwv_package_record( (int) $id, $record );
 		if ( is_wp_error( $package ) ) {
 			return $package;
@@ -137,7 +460,11 @@ final class VWV_Delivery {
 		$starts            = $constraints['starts'] ?? 0;
 		$max_uses          = $constraints['max_uses'] ?? 0;
 		$payment_unlimited = $payment_operation && 0 === $expires && 0 === $payment_live['receipt']['offer']['expires_after'];
-		if ( ! in_array( $mode, array( 'recipient', 'bearer' ), true ) || ! is_int( $user ) || $user < 0 || ! is_int( $expires ) || ( ! $payment_unlimited && $expires <= time() ) || ! is_int( $starts ) || $starts < 0 || ( ! $payment_unlimited && $starts >= $expires ) || ! is_int( $max_uses ) || $max_uses < 0 || ( 'recipient' === $mode && ! get_userdata( $user ) ) ) {
+		$shared_use        = $constraints['shared_use'] ?? null;
+		if ( 'shared' === $mode && ( $operation || $form_operation || $payment_operation || $batch || 0 !== $user || 0 !== $max_uses || ! VWV_Policy::vwv_valid_shared_use( $shared_use ) ) ) {
+			return new WP_Error( 'vwv_link_constraints', __( 'Choose a valid recipient, expiry and use allowance.', 'vaultweave' ) );
+		}
+		if ( ! in_array( $mode, array( 'recipient', 'bearer', 'shared' ), true ) || ! is_int( $user ) || $user < 0 || ! is_int( $expires ) || ( ! $payment_unlimited && $expires <= time() ) || ! is_int( $starts ) || $starts < 0 || ( ! $payment_unlimited && $starts >= $expires ) || ! is_int( $max_uses ) || $max_uses < 0 || ( 'recipient' === $mode && ! get_userdata( $user ) ) ) {
 			return new WP_Error( 'vwv_link_constraints', __( 'Choose a valid recipient, expiry and use allowance.', 'vaultweave' ) );
 		}
 		if ( false !== $package && ! $payment_operation ) {
@@ -145,6 +472,13 @@ final class VWV_Delivery {
 			$allowed = is_wp_error( $state ) ? $state : self::vwv_package_issuer( (int) $id, $actor, $session, $package, $state, $mode );
 			if ( is_wp_error( $allowed ) ) {
 				return $allowed;
+			}
+		}
+		if ( $batch ) {
+			try {
+				$token = bin2hex( random_bytes( 32 ) );
+			} catch ( Exception $exception ) {
+				return self::vwv_batch_state_error();
 			}
 		}
 		$link_id = wp_insert_post(
@@ -162,7 +496,9 @@ final class VWV_Delivery {
 		if ( is_wp_error( $link_id ) ) {
 			return $link_id;
 		}
-		$token = bin2hex( random_bytes( 32 ) );
+		if ( ! $batch ) {
+			$token = bin2hex( random_bytes( 32 ) );
+		}
 		$grant = array(
 			'file'         => (int) $id,
 			'user'         => $form_operation ? $user : ( 'recipient' === $mode ? $user : 0 ),
@@ -175,6 +511,9 @@ final class VWV_Delivery {
 			'token_digest' => hash( 'sha256', $token ),
 			'created'      => time(),
 		);
+		if ( 'shared' === $mode ) {
+			$grant['shared_use'] = $shared_use;
+		}
 		if ( $operation ) {
 			$secret = VWV_Access_Runtime::vwv_seal_token( $token, $operation['context'], $link_id );
 			if ( is_wp_error( $secret ) ) {
@@ -251,7 +590,23 @@ final class VWV_Delivery {
 			}
 		}
 		$result = VWV_Admission::vwv_change(
-			static function ( $state ) use ( $id, $actor, $link_id, $grant, $operation, $package, $session, $form_operation, $constraints, $form_live, $payment_operation, $payment_live, $payment_publication ) {
+			static function ( $state ) use ( $id, $actor, $link_id, $grant, $operation, $package, $session, $form_operation, $constraints, $form_live, $payment_operation, $payment_live, $payment_publication, $batch, $bound_ip ) {
+				if ( $batch ) {
+					$record = VWV_Store::vwv_record( $id );
+					if ( is_wp_error( $record ) || ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || $actor !== $record['owner'] ) ) ) {
+						return new WP_Error( 'vwv_forbidden', __( 'You cannot issue a private link for this file.', 'vaultweave' ) );
+					}
+					$complete = self::vwv_batch_slot( $state, $batch, (int) $id );
+					if ( is_wp_error( $complete ) ) {
+						return $complete;
+					}
+					if ( $complete > 0 ) {
+						return new WP_Error( 'vwv_batch_complete', '', $complete );
+					}
+					if ( $grant['expires'] <= time() ) {
+						return new WP_Error( 'vwv_link_constraints', __( 'Choose a valid recipient, expiry and use allowance.', 'vaultweave' ) );
+					}
+				}
 				if ( $payment_operation ) {
 					$current = self::vwv_payment_current( $state, (int) $id, $payment_operation['handle'], 'grant', true );
 					if ( $current instanceof WP_Error || $current['receipt'] !== $payment_live['receipt'] || isset( $state['grants'][ $link_id ] ) ) {
@@ -299,6 +654,12 @@ final class VWV_Delivery {
 					$state['policies'][ $id ] = $policy;
 				}
 				$state['grants'][ $link_id ] = $grant;
+				if ( '' !== $bound_ip ) {
+					$state['grants'][ $link_id ]['bound_ip'] = $bound_ip;
+				}
+				if ( $batch ) {
+					$state['link_batches'][ $batch['key'] ]['slots'][ $batch['slot'] ] = (int) $link_id;
+				}
 				if ( $payment_operation ) {
 					$state = VWV_PayPal::vwv_delivery_state(
 						$state,
@@ -321,7 +682,19 @@ final class VWV_Delivery {
 			}
 		);
 		if ( is_wp_error( $result ) ) {
-			update_post_meta( $link_id, '_vwv_link_error', $result->get_error_code() );
+			if ( $batch ) {
+				$complete = 'vwv_batch_complete' === $result->get_error_code() ? $result->get_error_data() : 0;
+				if ( $complete === $link_id ) {
+					update_post_meta( $link_id, '_vwv_link', $grant );
+				} else {
+					self::vwv_batch_discard( (int) $link_id, $batch );
+				}
+				if ( $complete > 0 ) {
+					return array( 'id' => $complete );
+				}
+			} else {
+				update_post_meta( $link_id, '_vwv_link_error', $result->get_error_code() );
+			}
 			return $result;
 		}
 		if ( $payment_operation ) {
@@ -755,8 +1128,232 @@ final class VWV_Delivery {
 					return new WP_Error( 'vwv_forbidden', __( 'You cannot revoke this private link.', 'vaultweave' ) );
 				}
 				$state['grants'][ $grant_id ]['revoked'] = true;
+				if ( 'disabled' === ( $grant['lifecycle'] ?? '' ) ) {
+					unset( $state['grants'][ $grant_id ]['lifecycle'] );
+				}
 				return $state;
 			}
+		);
+	}
+
+	/**
+	 * Identifies the current editable version of an ordinary link.
+	 *
+	 * @since 1.0.0
+	 * @param array $grant Persisted Admission grant.
+	 * @return string Version fingerprint, or empty for an integration-managed grant.
+	 */
+	public static function vwv_link_version( array $grant ): string {
+		$keys = array( 'file', 'user', 'mode', 'revoked', 'expires', 'starts', 'max_uses', 'password_id', 'token_digest', 'created', 'link_route', 'lifecycle', 'link_revision' );
+		if ( 'shared' === ( $grant['mode'] ?? null ) ) {
+			if ( ! VWV_Policy::vwv_valid_shared_use( $grant['shared_use'] ?? null ) ) {
+				return '';
+			}
+			$keys[] = 'shared_use';
+		}
+		if ( array_key_exists( 'bound_ip', $grant ) ) {
+			if ( ! in_array( $grant['mode'] ?? null, array( 'recipient', 'bearer' ), true ) || ! is_string( $grant['bound_ip'] ) || VWV_Policy::vwv_address( $grant['bound_ip'] ) !== $grant['bound_ip'] ) {
+				return '';
+			}
+			$keys[] = 'bound_ip';
+		}
+		$revision = $grant['link_revision'] ?? 0;
+		if ( array_diff( array_keys( $grant ), $keys ) || ! is_int( $revision ) || 0 > $revision || PHP_INT_MAX === $revision || ( isset( $grant['lifecycle'] ) && ! in_array( $grant['lifecycle'], array( 'disabled', 'deleted' ), true ) ) ) {
+			return '';
+		}
+		return VWV_Policy::vwv_fingerprint( $grant );
+	}
+
+	/**
+	 * Checks the current ordinary grant and its actual manager.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Admission candidate.
+	 * @param int    $grant_id Existing private link ID.
+	 * @param int    $actor Manager who started the action.
+	 * @param string $version Version presented on the Links screen.
+	 * @return array|WP_Error Exact ordinary grant or rejection.
+	 */
+	private static function vwv_manage_link( array $state, int $grant_id, int $actor, string $version ) {
+		$grant = $state['grants'][ $grant_id ] ?? null;
+		if ( ! is_array( $grant ) ) {
+			return new WP_Error( 'vwv_missing_link', __( 'The private link is unavailable.', 'vaultweave' ) );
+		}
+		$record = VWV_Store::vwv_record( $grant['file'] );
+		if ( ! $actor || get_current_user_id() !== $actor || is_wp_error( $record ) || ( ! current_user_can( 'manage_vwv' ) && ( ! current_user_can( 'manage_own_vwv' ) || $actor !== $record['owner'] ) ) ) {
+			return new WP_Error( 'vwv_forbidden', __( 'You cannot manage this private link.', 'vaultweave' ) );
+		}
+		$current = self::vwv_link_version( $grant );
+		if ( '' === $current || ! hash_equals( $current, $version ) ) {
+			return new WP_Error( 'vwv_link_changed', __( 'This private link changed or is no longer available. Review the current link before trying again.', 'vaultweave' ) );
+		}
+		return $grant;
+	}
+
+	/**
+	 * Changes one ordinary link's expiry, download limit and optional address.
+	 *
+	 * @since 1.0.0
+	 * @param int    $grant_id Existing private link ID.
+	 * @param string $version Version presented on the Links screen.
+	 * @param int    $expires Future UTC expiry from the minute-precision field.
+	 * @param int    $max_uses New finite allowance, or zero for unlimited.
+	 * @param mixed  $bound_ip Configured address, blank to clear, or null to preserve.
+	 * @return true|WP_Error Committed update or a rejection.
+	 */
+	public static function vwv_edit_link( int $grant_id, string $version, int $expires, int $max_uses, mixed $bound_ip = null ) {
+		if ( null !== $bound_ip && ! current_user_can( 'manage_vwv' ) ) {
+			return new WP_Error( 'vwv_forbidden', __( 'Only a manager can change a private link’s IP address.', 'vaultweave' ) );
+		}
+		$address = null === $bound_ip ? null : self::vwv_link_address( $bound_ip );
+		if ( is_wp_error( $address ) ) {
+			return $address;
+		}
+		$actor  = get_current_user_id();
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $grant_id, $version, $actor, $expires, $max_uses, $address ) {
+				$grant = self::vwv_manage_link( $state, $grant_id, $actor, $version );
+				if ( is_wp_error( $grant ) ) {
+					return $grant;
+				}
+				if ( $grant['revoked'] ) {
+					return new WP_Error( 'vwv_link_changed', __( 'This private link changed or is no longer available. Review the current link before trying again.', 'vaultweave' ) );
+				}
+				$shown_minute = $grant['expires'] - $grant['expires'] % MINUTE_IN_SECONDS;
+				$next_expiry  = $expires === $shown_minute ? $grant['expires'] : $expires;
+				if ( $next_expiry <= time() || $next_expiry <= $grant['starts'] || $max_uses < 0 ) {
+					return new WP_Error( 'vwv_link_limits', __( 'Use a future UTC expiry after the available-from time and a nonnegative download limit.', 'vaultweave' ) );
+				}
+				if ( 'shared' === $grant['mode'] ) {
+					if ( null !== $address && '' !== $address ) {
+						return new WP_Error( 'vwv_link_ip', __( 'An IP address can be set by a manager for recipient and bearer links.', 'vaultweave' ) );
+					}
+					$state['grants'][ $grant_id ]['shared_use']['max_uses'] = $max_uses;
+				} else {
+					$state['grants'][ $grant_id ]['max_uses'] = $max_uses;
+					if ( '' === $address ) {
+						unset( $state['grants'][ $grant_id ]['bound_ip'] );
+					} elseif ( null !== $address ) {
+						$state['grants'][ $grant_id ]['bound_ip'] = $address;
+					}
+				}
+				$state['grants'][ $grant_id ]['expires']       = $next_expiry;
+				$state['grants'][ $grant_id ]['link_revision'] = ( $grant['link_revision'] ?? 0 ) + 1;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Deactivates, reactivates, or removes one ordinary link from the dashboard.
+	 *
+	 * The revoked flag keeps all delivery paths closed while inactive. Deletion
+	 * retains the terminal record so existing usage and audit references settle.
+	 *
+	 * @since 1.0.0
+	 * @param int    $grant_id Existing private link ID.
+	 * @param string $version Version presented on the Links screen.
+	 * @param string $next Requested lifecycle state.
+	 * @return true|WP_Error Committed update or a rejection.
+	 */
+	public static function vwv_change_link_state( int $grant_id, string $version, string $next ) {
+		if ( ! in_array( $next, array( 'active', 'disabled', 'deleted' ), true ) ) {
+			return new WP_Error( 'vwv_link_state', __( 'Choose a valid private link action.', 'vaultweave' ) );
+		}
+		$actor  = get_current_user_id();
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $grant_id, $version, $actor, $next ) {
+				$grant = self::vwv_manage_link( $state, $grant_id, $actor, $version );
+				if ( is_wp_error( $grant ) ) {
+					return $grant;
+				}
+				$previous = $grant['lifecycle'] ?? '';
+				if ( 'deleted' === $previous || ( 'disabled' === $next && $grant['revoked'] ) || ( 'active' === $next && ( 'disabled' !== $previous || ! $grant['revoked'] ) ) ) {
+					return new WP_Error( 'vwv_link_state', __( 'This private link cannot make that change. Review its current status.', 'vaultweave' ) );
+				}
+				$grant['revoked']       = 'active' !== $next;
+				$grant['link_revision'] = ( $grant['link_revision'] ?? 0 ) + 1;
+				if ( 'active' === $next ) {
+					unset( $grant['lifecycle'] );
+				} else {
+					$grant['lifecycle'] = $next;
+				}
+				$state['grants'][ $grant_id ] = $grant;
+				return $state;
+			}
+		);
+		return is_wp_error( $result ) ? $result : true;
+	}
+
+	/**
+	 * Identifies the current version of a regenerable ordinary link.
+	 *
+	 * @since 1.0.0
+	 * @param array $grant Persisted Admission grant.
+	 * @param int   $uses Number of committed uses.
+	 * @return string Version fingerprint, or empty for an unavailable link.
+	 */
+	public static function vwv_regeneration_version( array $grant, int $uses ): string {
+		if ( false !== ( $grant['revoked'] ?? null ) || ( $grant['expires'] ?? 0 ) <= time() || ( ! empty( $grant['max_uses'] ) && $uses >= $grant['max_uses'] ) ) {
+			return '';
+		}
+		return self::vwv_link_version( $grant );
+	}
+
+	/**
+	 * Replaces an ordinary link credential and returns its new URL once.
+	 *
+	 * The same grant and usage scope retain the audience and remaining allowance.
+	 * The name is scoped to the file and grant in the controlled URL.
+	 *
+	 * @since 1.0.0
+	 * @param int    $grant_id Existing private link ID.
+	 * @param string $version Version presented on the Links screen.
+	 * @param string $prefix Lowercase URL prefix.
+	 * @param string $slug Lowercase URL slug.
+	 * @return array|WP_Error Replacement URL, or the reason no change was committed.
+	 */
+	public static function vwv_regenerate( int $grant_id, string $version, string $prefix, string $slug ) {
+		$part = '/^[a-z0-9]+(?:-[a-z0-9]+)*$/D';
+		if ( strlen( $prefix ) > 48 || strlen( $slug ) > 48 || ! preg_match( $part, $prefix ) || ! preg_match( $part, $slug ) ) {
+			return new WP_Error( 'vwv_link_name', __( 'Use up to 48 lowercase letters, numbers, and single hyphens for each part. Start and end each part with a letter or number.', 'vaultweave' ) );
+		}
+		$actor = get_current_user_id();
+		$route = $prefix . '/' . $slug;
+		try {
+			$token = bin2hex( random_bytes( 32 ) );
+		} catch ( Exception $exception ) {
+			return new WP_Error( 'vwv_link_token', __( 'A new private link could not be generated. Try again.', 'vaultweave' ) );
+		}
+		$digest = hash( 'sha256', $token );
+		$result = VWV_Admission::vwv_change(
+			static function ( $state ) use ( $grant_id, $version, $actor, $route, $digest ) {
+				$grant = self::vwv_manage_link( $state, $grant_id, $actor, $version );
+				if ( is_wp_error( $grant ) ) {
+					return $grant;
+				}
+				$uses = $state['usage']['scopes'][ 'link:' . $grant_id ]['count'] ?? 0;
+				if ( $grant['revoked'] || $grant['expires'] <= time() || ( $grant['max_uses'] && $uses >= $grant['max_uses'] ) || ( 'recipient' === $grant['mode'] && ! get_userdata( $grant['user'] ) ) ) {
+					return new WP_Error( 'vwv_link_changed', __( 'This private link changed or is no longer available. Review the current link before trying again.', 'vaultweave' ) );
+				}
+				$state['grants'][ $grant_id ]['token_digest'] = $digest;
+				$state['grants'][ $grant_id ]['link_route']   = $route;
+				return $state;
+			}
+		);
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		return array(
+			'url' => self::vwv_url(
+				$result['grants'][ $grant_id ]['file'],
+				array(
+					'grant'      => $grant_id,
+					'token'      => $token,
+					'link_route' => $route,
+				)
+			),
 		);
 	}
 
@@ -814,6 +1411,96 @@ final class VWV_Delivery {
 	}
 
 	/**
+	 * Keeps private upload attachments out of public templates and redirects.
+	 *
+	 * The original staging file can be absent after publication. Match the
+	 * stored path or upload URL without reopening the original file.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	private static function vwv_private_attachment() {
+		if ( ! is_attachment() ) {
+			return;
+		}
+		$attachment = get_queried_object_id();
+		$path       = wp_normalize_path( (string) get_attached_file( $attachment, true ) );
+		$root       = trailingslashit( VWV_Vault::vwv_root() );
+		if ( '\\' === DIRECTORY_SEPARATOR ) {
+			$path = strtolower( $path );
+			$root = strtolower( $root );
+		}
+		$guid = get_post_field( 'guid', $attachment, 'raw' );
+		if ( ! str_starts_with( $path, $root ) && ! str_starts_with( $guid, content_url( '/vaultweave-private/incoming/' ) ) && ! VWV_Protection::vwv_media_attachment_private( $attachment ) ) {
+			return;
+		}
+		status_header( 404 );
+		nocache_headers();
+		header( 'Cache-Control: private, no-store, max-age=0' );
+		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
+		header( 'Content-Type: text/plain; charset=UTF-8' );
+		esc_html_e( 'The file is unavailable.', 'vaultweave' );
+		exit;
+	}
+
+	/**
+	 * Validates raw password fields against the current required scopes.
+	 *
+	 * @since 1.0.0
+	 * @param array|false|null $submitted Native POST fields without WordPress slashing.
+	 * @param array            $scopes Current ordered password scopes.
+	 * @return array|WP_Error Exact password bytes or a generic input error.
+	 */
+	private static function vwv_password_fields( array|false|null $submitted, array $scopes ) {
+		$error = new WP_Error( 'vwv_policy_password', __( 'Access to this file is not permitted.', 'vaultweave' ) );
+		if ( ! is_array( $submitted ) || ! $scopes || count( $submitted ) !== count( $scopes ) ) {
+			return $error;
+		}
+		$passwords = array();
+		foreach ( $scopes as $scope ) {
+			$value = $submitted[ $scope ] ?? null;
+			if ( ! is_string( $value ) || '' === $value || strlen( $value ) > 4096 || str_contains( $value, "\0" ) ) {
+				return $error;
+			}
+			$passwords[ $scope ] = $value;
+		}
+		return $passwords;
+	}
+
+	/**
+	 * Uses one authenticated HTTPS password form to start a normal file response.
+	 *
+	 * The password and the current session stay in this request. The normal route
+	 * rechecks file and delivery permissions before admitting or emitting bytes.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_password_post() {
+		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
+		$method  = isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '';
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		$file    = filter_input( INPUT_POST, 'vwv_file', FILTER_VALIDATE_INT );
+		$nonce   = filter_input( INPUT_POST, '_wpnonce', FILTER_UNSAFE_RAW );
+		if ( 'post' !== $method || ! is_ssl() || $actor < 1 || '' === $session || ! is_int( $file ) || $file < 1 || ! is_string( $nonce ) || ! wp_verify_nonce( $nonce, 'vwv_file_password_' . $file ) || null !== self::$vwv_private_entry ) {
+			nocache_headers();
+			wp_die( esc_html__( 'This protected file is unavailable or access was denied.', 'vaultweave' ), '', array( 'response' => 403 ) );
+		}
+		self::$vwv_private_entry = array(
+			'vwv_download'     => $file,
+			'passwords'        => filter_input( INPUT_POST, 'vwv_passwords', FILTER_UNSAFE_RAW, FILTER_REQUIRE_ARRAY ),
+			'password_actor'   => $actor,
+			'password_session' => $session,
+		);
+		try {
+			self::vwv_route();
+		} finally {
+			self::$vwv_private_entry = null;
+		}
+	}
+
+	/**
 	 * Handles the controlled frontend route before theme rendering.
 	 *
 	 * @since 1.0.0
@@ -822,8 +1509,10 @@ final class VWV_Delivery {
 	public static function vwv_route() {
 		$id = self::vwv_native_input( 'vwv_download', FILTER_VALIDATE_INT );
 		if ( ! $id || $id < 1 ) {
+			self::vwv_private_attachment();
 			return;
 		}
+		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
 		$method = null !== self::$vwv_private_entry ? 'get' : ( isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '' );
 		if ( ! in_array( $method, array( 'get', 'head' ), true ) ) {
 			status_header( 405 );
@@ -835,6 +1524,10 @@ final class VWV_Delivery {
 			self::vwv_package_fail( $id, $package );
 		}
 		if ( false !== $package ) {
+			self::vwv_package_zip_selected_route( $id, $package, $method );
+			if ( isset( self::$vwv_private_entry['password_session'] ) ) {
+				self::vwv_deny( $id, new WP_Error( 'vwv_policy_password', __( 'Access to this file is not permitted.', 'vaultweave' ) ) );
+			}
 			$started = false;
 			$result  = self::vwv_package_route( $id, $package, $method, $started );
 			if ( is_wp_error( $result ) && ! $started ) {
@@ -845,12 +1538,21 @@ final class VWV_Delivery {
 		if ( null !== self::vwv_native_input( 'vwv_entry', FILTER_UNSAFE_RAW ) || null !== self::vwv_native_input( 'vwv_entries', FILTER_UNSAFE_RAW ) || isset( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) ) {
 			self::vwv_package_fail( $id, self::vwv_package_error( 'selection', 400 ) );
 		}
-		$user_id  = get_current_user_id();
-		$state    = VWV_Admission::vwv_read();
-		$claims   = array();
-		$grant    = array();
-		$grant_id = self::vwv_native_input( 'vwv_grant', FILTER_VALIDATE_INT );
-		$grant_id = $grant_id && $grant_id > 0 ? (string) $grant_id : '';
+		$user_id   = get_current_user_id();
+		$state     = VWV_Admission::vwv_read();
+		$selection = self::vwv_download_route_selection( $state, $id );
+		if ( 'none' !== $selection ) {
+			if ( is_wp_error( $state ) || ! in_array( $selection, array( 'turnstile', 'recaptcha' ), true ) ) {
+				self::vwv_download_gate_denied( $method );
+			}
+			self::vwv_download_selected_route( $state, $id, $user_id, $method );
+			exit;
+		}
+		$claims     = array();
+		$grant      = array();
+		$grant_id   = self::vwv_native_input( 'vwv_grant', FILTER_VALIDATE_INT );
+		$grant_id   = $grant_id && $grant_id > 0 ? (string) $grant_id : '';
+		$link_route = self::vwv_native_input( 'vwv_link_route', FILTER_UNSAFE_RAW );
 		if ( is_wp_error( $state ) ) {
 			self::vwv_deny( $id, $state );
 		}
@@ -883,13 +1585,40 @@ final class VWV_Delivery {
 				self::vwv_deny( $id, $grant );
 			}
 		}
+		if ( ( $grant['link_route'] ?? null ) !== $link_route ) {
+			self::vwv_deny( $id, new WP_Error( 'vwv_invalid_link', __( 'The private link is unavailable.', 'vaultweave' ) ) );
+		}
 		$gates = VWV_Access_UI::vwv_claims( $id, $user_id, $grant_id );
 		if ( is_wp_error( $gates ) ) {
 			self::vwv_deny( $id, $gates );
 		}
-		$context = VWV_Policy::vwv_context( $id, $user_id, array_merge( $claims, $gates ) );
+		$context = VWV_Policy::vwv_context( $id, $user_id, array_merge( $claims, $gates ), $grant ? VWV_Policy::vwv_fingerprint( $grant ) : null );
 		if ( is_wp_error( $context ) ) {
 			self::vwv_deny( $id, $context );
+		}
+		if ( isset( self::$vwv_private_entry['password_session'] ) ) {
+			$session = self::$vwv_private_entry['password_session'];
+			if ( self::$vwv_private_entry['password_actor'] !== $user_id || wp_get_session_token() !== $session ) {
+				self::vwv_deny( $id, new WP_Error( 'vwv_policy_password', __( 'Access to this file is not permitted.', 'vaultweave' ) ) );
+			}
+			$scopes    = VWV_Policy::vwv_password_scopes( $id );
+			$passwords = is_wp_error( $scopes ) ? $scopes : self::vwv_password_fields( self::$vwv_private_entry['passwords'], $scopes );
+			if ( is_wp_error( $passwords ) ) {
+				self::vwv_deny( $id, $passwords );
+			}
+			foreach ( $passwords as $scope => $password ) {
+				$context = VWV_Policy::vwv_verify_password( $id, $scope, $password, $user_id, $context );
+				if ( is_wp_error( $context ) ) {
+					self::vwv_deny( $id, $context );
+				}
+			}
+			$state = VWV_Admission::vwv_read();
+			if ( is_wp_error( $state ) ) {
+				self::vwv_deny( $id, $state );
+			}
+			if ( get_current_user_id() !== $user_id || wp_get_session_token() !== $session ) {
+				self::vwv_deny( $id, new WP_Error( 'vwv_policy_password', __( 'Access to this file is not permitted.', 'vaultweave' ) ) );
+			}
 		}
 		$permission = VWV_Policy::vwv_with_entitlements(
 			$state,
@@ -922,24 +1651,171 @@ final class VWV_Delivery {
 			'viewer'   => $viewer,
 			'inline'   => $viewer || '1' === self::vwv_native_input( 'vwv_inline', FILTER_UNSAFE_RAW ),
 		);
-		if ( self::vwv_try_signed( $id, $version ? $version : '', $member ? $member : '', $context, $delivery ) ) {
+		$version  = $version ? $version : '';
+		$member   = $member ? $member : '';
+		if ( self::vwv_try_signed( $id, $version, $member, $context, $delivery ) ) {
 			exit;
 		}
-		$started = false;
-		$result  = VWV_File_Runtime::vwv_with_plaintext(
-			$id,
-			$version ? $version : '',
-			$member ? $member : '',
-			$viewer ? 'viewer' : 'stream',
-			$context,
-			static function ( array $file ) use ( $id, $context, $delivery, &$started ) {
-				return self::vwv_stream( $id, $file, $context, $delivery, $started );
+		self::vwv_download_route_stream( $id, $version, $member, $context, $delivery );
+		exit;
+	}
+
+	/**
+	 * Serves the current regular file for the exact verified REST operator.
+	 *
+	 * @since 1.0.0
+	 * @param array $operator Request-owned operation and scoped principal.
+	 * @param bool  $started Whether the binary response has started.
+	 * @return mixed Complete response or private failure.
+	 */
+	public static function vwv_operator_download( array $operator, bool &$started ) {
+		$id        = $operator['file'];
+		$principal = $operator['principal'];
+		$actor     = get_current_user_id();
+		$authority = VWV_API::vwv_download_principal( $principal, $id );
+		if ( is_wp_error( $authority ) || false !== self::vwv_package_record( $id ) ) {
+			return self::vwv_package_error( 'stream_actor' );
+		}
+		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( array( $id ) ) : self::vwv_package_error( 'stream_entitlements' );
+		$gates    = is_wp_error( $prepared ) ? $prepared : VWV_Access_UI::vwv_claims( $id, $actor, '' );
+		$context  = is_wp_error( $gates ) ? $gates : VWV_Policy::vwv_context( $id, $actor, $gates );
+		$allowed  = is_wp_error( $context ) ? $context : VWV_API::vwv_download_allowed( $id, $context );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+		$delivery = array(
+			'method'   => 'get',
+			'grant_id' => '',
+			'grant'    => array(),
+			'member'   => '',
+			'viewer'   => false,
+			'inline'   => false,
+			'operator' => $operator,
+		);
+		$transfer = (object) array(
+			'admitted' => false,
+			'complete' => false,
+			'audited'  => false,
+		);
+		$result   = self::vwv_stream_file( $id, '', '', $context, $delivery, $started, $transfer );
+		return self::vwv_operator_outcome( $result, $operator, $transfer );
+	}
+
+	/**
+	 * Keeps all current ordinary file access within one exact REST ZIP response.
+	 *
+	 * @since 1.0.0
+	 * @param array $operator Validated exact REST ZIP request.
+	 * @param bool  $started Whether the private response began.
+	 * @return mixed Settled native response or private failure.
+	 */
+	public static function vwv_operator_zip( array $operator, bool &$started ) {
+		$state = VWV_Admission::vwv_read();
+		$check = is_wp_error( $state ) ? $state : VWV_API::vwv_zip_charge( $state, $operator );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		unset( $state, $check );
+		$actor    = get_current_user_id();
+		$prepared = is_callable( array( 'VWV_Commerce_Runtime', 'vwv_prepare_consumer' ) ) ? VWV_Commerce_Runtime::vwv_prepare_consumer( $operator['files'] ) : self::vwv_package_error( 'stream_entitlements' );
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
+		$contexts = array();
+		foreach ( $operator['files'] as $id ) {
+			if ( false !== self::vwv_package_record( $id ) ) {
+				return self::vwv_package_error( 'stream_source' );
+			}
+			$gates   = VWV_Access_UI::vwv_claims( $id, $actor, '' );
+			$context = is_wp_error( $gates ) ? $gates : VWV_Policy::vwv_context( $id, $actor, $gates );
+			if ( is_wp_error( $context ) ) {
+				return $context;
+			}
+			$contexts[ $id ] = $context;
+		}
+		$transfer = (object) array(
+			'admitted' => false,
+			'complete' => false,
+			'audited'  => false,
+		);
+		$result   = VWV_Packages::vwv_with_zip(
+			$operator,
+			$contexts,
+			static function ( array $bytes, object $proof ) use ( $operator, $actor, $transfer, &$started ) {
+				$id     = $operator['files'][0];
+				$result = self::vwv_stream(
+					$id,
+					$bytes,
+					array(),
+					array(
+						'method'       => 'get',
+						'grant_id'     => '',
+						'grant'        => array(),
+						'member'       => '',
+						'viewer'       => false,
+						'inline'       => false,
+						'operator'     => $operator,
+						'operator_zip' => $proof,
+					),
+					$started,
+					$transfer
+				);
+				if ( ! $result instanceof VWV_Admission ) {
+					return $result;
+				}
+				$state = VWV_Admission::vwv_read();
+				return is_wp_error( $state ) ? $state : VWV_Admission::vwv_completion_state( $result, $state, $bytes['completion_binding'], $id, $actor );
 			}
 		);
-		if ( is_wp_error( $result ) && ! $started ) {
-			self::vwv_deny( $id, $result );
+		return self::vwv_operator_outcome( $result, $operator, $transfer, true );
+	}
+
+	/**
+	 * Finishes the private audit only for an actually admitted operator stream.
+	 *
+	 * @since 1.0.0
+	 * @param mixed    $result Existing transport result.
+	 * @param array    $operator Exact scoped operator action.
+	 * @param stdClass $transfer Native admission and settlement facts.
+	 * @param bool     $zip Whether the action was a direct ZIP.
+	 * @return mixed Transport or audit refusal.
+	 */
+	private static function vwv_operator_outcome( $result, array $operator, stdClass $transfer, bool $zip = false ) {
+		if ( $transfer->admitted ) {
+			$complete          = ! is_wp_error( $result ) && $transfer->complete;
+			$audit             = $zip ? VWV_API::vwv_zip_finish( $operator, $complete ) : VWV_API::vwv_download_finish( $operator, true === $result && $complete );
+			$transfer->audited = ! is_wp_error( $audit );
+			if ( ! $transfer->audited ) {
+				return $audit;
+			}
 		}
-		exit;
+		return true === $result && ! $transfer->complete ? self::vwv_package_error( 'stream_incomplete' ) : $result;
+	}
+
+	/**
+	 * Delivers the entitled regular file through its existing plaintext lifecycle.
+	 *
+	 * @since 1.0.0
+	 * @param int           $id Protected file ID.
+	 * @param string        $version Current or pinned native version.
+	 * @param string        $member Primary or exact native member.
+	 * @param array         $context Existing sealed Policy context.
+	 * @param array         $delivery Native transport facts.
+	 * @param bool          $started Whether the response has started.
+	 * @param stdClass|null $transfer Optional exact operator transfer outcome.
+	 * @return mixed Existing plaintext callback result or private error.
+	 */
+	private static function vwv_stream_file( int $id, string $version, string $member, array $context, array $delivery, bool &$started, ?stdClass $transfer = null ) {
+		return VWV_File_Runtime::vwv_with_plaintext(
+			$id,
+			$version,
+			$member,
+			$delivery['viewer'] ? 'viewer' : 'stream',
+			$context,
+			static function ( array $file ) use ( $id, $context, $delivery, &$started, $transfer ) {
+				return self::vwv_stream( $id, $file, $context, $delivery, $started, $transfer );
+			}
+		);
 	}
 
 	/**
@@ -1014,37 +1890,44 @@ final class VWV_Delivery {
 	 * No acquired path or stream handle is returned or retained by this method.
 	 *
 	 * @since 1.0.0
-	 * @param int   $id Actual protected file.
-	 * @param array $file Verified final byte descriptor.
-	 * @param array $context Existing sealed Policy context.
-	 * @param array $delivery Validated native transport and grant facts.
-	 * @param bool  $started Whether response headers or bytes were committed.
+	 * @param int           $id Actual protected file.
+	 * @param array         $file Verified final byte descriptor.
+	 * @param array         $context Existing sealed Policy context.
+	 * @param array         $delivery Validated native transport and grant facts.
+	 * @param bool          $started Whether response headers or bytes were committed.
+	 * @param stdClass|null $transfer Optional exact operator transfer outcome.
 	 * @return true|WP_Error Pathless response outcome or pre-response failure.
 	 */
-	private static function vwv_stream( $id, array $file, array $context, array $delivery, &$started ) {
+	private static function vwv_stream( $id, array $file, array $context, array $delivery, &$started, ?stdClass $transfer = null ) {
 		$method             = $delivery['method'];
 		$grant_id           = $delivery['grant_id'];
 		$grant              = $delivery['grant'];
 		$member             = $delivery['member'];
 		$user_id            = get_current_user_id();
 		$package            = isset( $delivery['package'] );
+		$operator_zip       = isset( $delivery['operator_zip'] );
 		$completion_binding = ! $package && ( $file['completion_binding'] ?? null ) instanceof stdClass && ! get_object_vars( $file['completion_binding'] ) ? $file['completion_binding'] : null;
 		$etag               = '"' . $file['sha256'] . '"';
 		$header             = isset( $_SERVER['HTTP_RANGE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_RANGE'] ) ) : '';
 		$if_range           = isset( $_SERVER['HTTP_IF_RANGE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_IF_RANGE'] ) ) : '';
-		if ( ! $file['ranges'] || ( $package && true === $delivery['one_use'] ) || ( $grant_id && 1 === $grant['max_uses'] ) || ( $if_range && $etag !== $if_range ) ) {
+		$ranges             = null === $transfer && ! isset( $delivery['package_raw'] ) && ! isset( $delivery['package_zip'] ) && $file['ranges'] && ( ! $package || true !== $delivery['one_use'] ) && ( ! $grant_id || 1 !== ( $grant['shared_use']['max_uses'] ?? $grant['max_uses'] ) );
+		if ( ! $ranges || ( $if_range && $etag !== $if_range ) ) {
 			$header = '';
 		}
-		$range = self::vwv_range( $header, $file['size'] );
-		if ( is_wp_error( $range ) ) {
-			$started = true;
-			status_header( 416 );
-			header( 'Content-Range: bytes */' . $file['size'] );
-			nocache_headers();
-			return true;
+		$range       = self::vwv_range( $header, $file['size'] );
+		$unsatisfied = is_wp_error( $range );
+		if ( $unsatisfied ) {
+			if ( ! isset( $delivery['download_gate'] ) ) {
+				$started = true;
+				status_header( 416 );
+				header( 'Content-Range: bytes */' . $file['size'] );
+				nocache_headers();
+				return true;
+			}
+			$range = self::vwv_range( '', $file['size'] );
 		}
 		try {
-			$input = $package ? ( $file['stream'] ?? null ) : new SplFileObject( $file['absolute_path'], 'rb' );
+			$input = $package || $operator_zip ? ( $file['stream'] ?? null ) : new SplFileObject( $file['absolute_path'], 'rb' );
 			if ( ! $input instanceof SplFileObject ) {
 				return self::vwv_package_error( 'pinned_stream' );
 			}
@@ -1055,14 +1938,14 @@ final class VWV_Delivery {
 		} catch ( RuntimeException $exception ) {
 			return new WP_Error( 'vwv_open', __( 'The protected file could not be opened safely.', 'vaultweave' ) );
 		}
-		$targets = self::vwv_stream_targets( $id, $file, $package );
+		$targets = $operator_zip ? $delivery['operator']['files'] : self::vwv_stream_targets( $id, $file, $package );
 		if ( is_wp_error( $targets ) ) {
 			return $targets;
 		}
-		$batches  = self::vwv_stream_prepare( $id, $file, $package );
+		$batches  = isset( $delivery['download_gate'] ) || isset( $delivery['package_raw'] ) || isset( $delivery['package_zip'] ) ? array() : self::vwv_stream_prepare( $targets );
 		$state    = VWV_Admission::vwv_read();
 		$plan     = is_wp_error( $state ) ? $state : self::vwv_stream_plan( $state, $id, $user_id, $context, $delivery, $range, $targets );
-		$identity = $package ? null : VWV_File_Runtime::vwv_identity( $id, $file['version'], $file['member'] ?? '' );
+		$identity = $package || $operator_zip ? null : VWV_File_Runtime::vwv_identity( $id, $file['version'], $file['member'] ?? '' );
 		if ( is_wp_error( $batches ) || is_wp_error( $plan ) || is_wp_error( $identity ) ) {
 			return is_wp_error( $batches ) ? $batches : ( is_wp_error( $plan ) ? $plan : $identity );
 		}
@@ -1078,13 +1961,64 @@ final class VWV_Delivery {
 			return self::vwv_package_error( 'stream_actor' );
 		}
 		$request_id = bin2hex( random_bytes( 16 ) );
-		if ( 'head' !== $method ) {
-			$reservation = $package ? VWV_Admission::vwv_reserve_package( $id, $user_id, $delivery['package'], $range, $request_id ) : VWV_Admission::vwv_reserve( $id, $user_id, $range['length'], $grant_id, $context, $request_id );
+		if ( 'head' !== $method && ! $unsatisfied ) {
+			if ( $operator_zip ) {
+				$reservation = VWV_Admission::vwv_reserve_zip( $delivery['operator_zip'], $range, $request_id );
+			} elseif ( isset( $delivery['download_gate'] ) ) {
+				$gate = $delivery['download_gate'];
+				$body = VWV_Gate_Runtime::vwv_download_hold_reservation(
+					$gate['scope'],
+					$gate['browser'],
+					$context,
+					array(
+						'version' => $file['version'],
+						'member'  => $file['member'],
+					),
+					$range['length'],
+					$request_id
+				);
+				if ( is_wp_error( $body ) ) {
+					return $body;
+				}
+				try {
+					$reservation = VWV_Admission::vwv_reserve( $id, $user_id, $range['length'], $grant_id, $context, $request_id, array(), $body );
+				} finally {
+					VWV_Gate_Runtime::vwv_forget_download_reservation( $body );
+				}
+			} elseif ( isset( $delivery['package_zip'] ) ) {
+				$reservation = VWV_Admission::vwv_reserve_package_zip( $id, $user_id, $delivery['package'], $range, $request_id, $delivery['package_zip']['proof'] );
+			} elseif ( isset( $delivery['package_raw'] ) ) {
+				$raw = VWV_Gate_Runtime::vwv_prepare_permitted_package_raw( $delivery['package_raw'], $delivery['package'], $range, $request_id );
+				if ( is_wp_error( $raw ) ) {
+					return $raw;
+				}
+				try {
+					$reservation = VWV_Admission::vwv_reserve_package( $id, $user_id, $delivery['package'], $range, $request_id, $raw );
+				} finally {
+					VWV_Gate_Runtime::vwv_forget_package_raw( $raw );
+				}
+			} else {
+				$reservation = $package ? VWV_Admission::vwv_reserve_package( $id, $user_id, $delivery['package'], $range, $request_id ) : VWV_Admission::vwv_reserve( $id, $user_id, $range['length'], $grant_id, $context, $request_id, $delivery['operator'] ?? array() );
+			}
 			if ( is_wp_error( $reservation ) ) {
 				return $reservation;
 			}
+			if ( null !== $transfer ) {
+				$transfer->admitted = true;
+				register_shutdown_function(
+					static function () use ( $delivery, $transfer ) {
+						if ( ! $transfer->audited ) {
+							if ( isset( $delivery['operator_zip'] ) ) {
+								VWV_API::vwv_zip_finish( $delivery['operator'], false );
+							} else {
+								VWV_API::vwv_download_finish( $delivery['operator'], false );
+							}
+						}
+					}
+				);
+			}
 		}
-		$session = 'head' === $method ? null : ( $reservation['sessions'][ $request_id ] ?? null );
+		$session = 'head' === $method || $unsatisfied ? null : ( $reservation['sessions'][ $request_id ] ?? null );
 		$check   = self::vwv_stream_current( $id, $file, $context, $delivery, $range, $user_id, $input, $observation, $plan, $request_id, $session, $batches );
 		if ( is_wp_error( $check ) ) {
 			if ( null !== $session ) {
@@ -1093,12 +2027,18 @@ final class VWV_Delivery {
 			return $check;
 		}
 		$started = true;
+		if ( $unsatisfied ) {
+			self::vwv_download_gate_headers();
+			status_header( 416 );
+			header( 'Content-Range: bytes */' . $file['size'] );
+			return true;
+		}
 		status_header( $range['status'] );
 		header( 'Cache-Control: private, no-store, max-age=0' );
 		header( 'Pragma: no-cache' );
 		header( 'Referrer-Policy: no-referrer' );
 		header( 'X-Content-Type-Options: nosniff' );
-		header( 'Accept-Ranges: ' . ( $file['ranges'] ? 'bytes' : 'none' ) );
+		header( 'Accept-Ranges: ' . ( $ranges ? 'bytes' : 'none' ) );
 		header( 'Content-Type: ' . $file['mime'] );
 		header( 'Content-Length: ' . $range['length'] );
 		header( 'ETag: ' . $etag );
@@ -1112,6 +2052,9 @@ final class VWV_Delivery {
 			header( 'Content-Range: bytes ' . $range['offset'] . '-' . ( $range['offset'] + $range['length'] - 1 ) . '/' . $file['size'] );
 		}
 		if ( 'head' === $method ) {
+			if ( isset( $delivery['download_gate'] ) ) {
+				return true;
+			}
 			$event_data = array(
 				'file'      => $id,
 				'version'   => $file['version'],
@@ -1190,26 +2133,42 @@ final class VWV_Delivery {
 			$completion_allowed = false;
 			$finished           = false;
 		} finally {
-			$binding      = $completion_allowed && null === $stream_error && ! connection_aborted() && $emitted === $range['length'] ? $completion_binding : null;
-			$settlement   = self::vwv_stream_settle( $request_id, $session, $emitted, $binding );
-			$finished     = ! is_wp_error( $settlement );
-			$notice_proof = false === ( $delivery['viewer'] ?? null ) && $emitted > 0 && $emitted === $range['length'] && $finished ? VWV_Workflows::vwv_download_begin( $request_id ) : null;
-			$event_data   = array(
-				'file'       => $id,
-				'version'    => $file['version'],
-				'link'       => (int) $grant_id,
-				'actor'      => $user_id,
-				'recipient'  => $grant_id ? $grant['user'] : $user_id,
-				'method'     => 'GET',
-				'delivery'   => $member ? 'member' : ( 206 === $range['status'] ? ( $range['offset'] > 0 ? 'resume' : 'range' ) : 'full' ),
-				'outcome'    => $emitted === $range['length'] && $finished ? 'success' : 'error',
-				'reason'     => ! $finished ? 'settlement' : ( $emitted === $range['length'] ? 'delivered' : 'incomplete' ),
-				'bytes'      => $emitted,
-				'request_id' => $request_id,
-			);
-			$event        = $package ? self::vwv_package_event( $event_data ) : VWV_Store::vwv_event( $event_data );
-			if ( is_string( $notice_proof ) && is_int( $event ) && $event > 0 ) {
-				VWV_Workflows::vwv_download_notice( $event, $notice_proof );
+			$binding    = $completion_allowed && null === $stream_error && ! connection_aborted() && $emitted === $range['length'] ? $completion_binding : null;
+			$settlement = self::vwv_stream_settle( $request_id, $session, $emitted, $binding );
+			$finished   = ! is_wp_error( $settlement );
+			if ( null !== $transfer ) {
+				$transfer->complete = null !== $binding && $settlement instanceof VWV_Admission;
+			}
+			if ( ! $operator_zip ) {
+				$notice_proof = false === ( $delivery['viewer'] ?? null ) && $emitted > 0 && $emitted === $range['length'] && $finished ? VWV_Workflows::vwv_download_begin( $request_id ) : null;
+				$event_data   = array(
+					'file'       => $id,
+					'version'    => $file['version'],
+					'link'       => (int) $grant_id,
+					'actor'      => $user_id,
+					'recipient'  => $grant_id ? $grant['user'] : $user_id,
+					'method'     => null !== $transfer || isset( self::$vwv_private_entry['password_session'] ) ? 'POST' : 'GET',
+					'delivery'   => $member ? 'member' : ( 206 === $range['status'] ? ( $range['offset'] > 0 ? 'resume' : 'range' ) : 'full' ),
+					'outcome'    => $emitted === $range['length'] && $finished ? 'success' : 'error',
+					'reason'     => ! $finished ? 'settlement' : ( $emitted === $range['length'] ? 'delivered' : 'incomplete' ),
+					'bytes'      => $emitted,
+					'request_id' => $request_id,
+				);
+				$event        = $package ? self::vwv_package_event( $event_data ) : VWV_Store::vwv_event( $event_data );
+				if ( is_string( $notice_proof ) && is_int( $event ) && $event > 0 ) {
+					VWV_Workflows::vwv_download_notice( $event, $notice_proof );
+				}
+				if ( false === ( $delivery['viewer'] ?? null ) && $finished && $completion_allowed && null === $stream_error && ! connection_aborted() && $emitted > 0 && $emitted === $range['length'] && is_int( $event ) && $event > 0 && is_callable( array( 'VWV_Operator_UI', 'vwv_queue_event' ) ) ) {
+					VWV_Operator_UI::vwv_queue_event(
+						'download',
+						$id,
+						hash( 'sha256', 'download:' . $request_id ),
+						array(
+							'outcome' => 'completed',
+							'bytes'   => $emitted,
+						)
+					);
+				}
 			}
 		}
 		return is_wp_error( $settlement ) ? $settlement : ( is_wp_error( $stream_error ) ? $stream_error : ( $package && is_wp_error( $event ) ? $event : ( $settlement instanceof VWV_Admission ? $settlement : true ) ) );
@@ -1247,16 +2206,10 @@ final class VWV_Delivery {
 	 * Prepares exact selected commerce targets without enlarging Runtime bounds.
 	 *
 	 * @since 1.0.0
-	 * @param int   $id Protected parent or file.
-	 * @param array $file Verified byte descriptor.
-	 * @param bool  $package Whether existing package proof applies.
+	 * @param array $targets Exact server-selected protected files.
 	 * @return array|WP_Error Genuine sticky target batches.
 	 */
-	private static function vwv_stream_prepare( $id, array $file, $package ) {
-		$targets = self::vwv_stream_targets( $id, $file, $package );
-		if ( is_wp_error( $targets ) ) {
-			return $targets;
-		}
+	private static function vwv_stream_prepare( array $targets ) {
 		$state = VWV_Admission::vwv_read();
 		if ( is_wp_error( $state ) ) {
 			return $state;
@@ -1331,39 +2284,50 @@ final class VWV_Delivery {
 				'user' => $actor,
 			);
 		}
-		return VWV_Policy::vwv_with_entitlements(
-			$state,
-			$subjects,
-			static function () use ( $state, $id, $actor, $context, $delivery, $range ) {
-				if ( isset( $delivery['package'] ) ) {
-					return VWV_Packages::vwv_admission( $delivery['package'], $state, $actor, $range );
-				}
-				$allowed = VWV_Policy::vwv_check_state( $state, $id, $actor, $context );
-				$limits  = true === $allowed ? VWV_Policy::vwv_limits( $state, $id, $actor, $context ) : $allowed;
-				$rate    = VWV_Policy::vwv_rate( $state, $id );
-				if ( is_wp_error( $allowed ) || is_wp_error( $limits ) || is_wp_error( $rate ) ) {
-					return is_wp_error( $allowed ) ? $allowed : ( is_wp_error( $limits ) ? $limits : $rate );
-				}
-				if ( $delivery['grant_id'] ) {
-					$grant    = $state['grants'][ $delivery['grant_id'] ];
-					$limits[] = array(
-						'key'        => 'link:' . $delivery['grant_id'],
-						'count'      => $grant['max_uses'],
-						'bytes'      => 0,
-						'period'     => 0,
-						'concurrent' => 0,
-					);
-				}
-				return array(
-					'file'   => $id,
-					'user'   => $actor,
-					'grant'  => $delivery['grant_id'],
-					'bytes'  => $range['length'],
-					'rate'   => $rate,
-					'limits' => $limits,
+		$plan = static function () use ( $state, $id, $actor, $context, $delivery, $range ) {
+			if ( isset( $delivery['operator_zip'] ) ) {
+				return VWV_Packages::vwv_zip_admission( $delivery['operator_zip'], $state, $range );
+			}
+			if ( isset( $delivery['package'] ) ) {
+				return VWV_Packages::vwv_admission( $delivery['package'], $state, $actor, $range );
+			}
+			$allowed = VWV_Policy::vwv_check_state( $state, $id, $actor, $context );
+			$limits  = true === $allowed ? VWV_Policy::vwv_limits( $state, $id, $actor, $context ) : $allowed;
+			$rate    = VWV_Policy::vwv_rate( $state, $id );
+			if ( is_wp_error( $allowed ) || is_wp_error( $limits ) || is_wp_error( $rate ) ) {
+				return is_wp_error( $allowed ) ? $allowed : ( is_wp_error( $limits ) ? $limits : $rate );
+			}
+			if ( $delivery['grant_id'] ) {
+				$grant    = $state['grants'][ $delivery['grant_id'] ];
+				$limits[] = array(
+					'key'        => 'link:' . $delivery['grant_id'],
+					'count'      => $grant['max_uses'],
+					'bytes'      => 0,
+					'period'     => 0,
+					'concurrent' => 0,
 				);
 			}
-		);
+			return array(
+				'file'   => $id,
+				'user'   => $actor,
+				'grant'  => $delivery['grant_id'],
+				'bytes'  => $range['length'],
+				'rate'   => $rate,
+				'limits' => $limits,
+			);
+		};
+		if ( isset( $delivery['download_gate'] ) ) {
+			return VWV_Policy::vwv_download_observe( $state, $id, $plan );
+		}
+		if ( isset( $delivery['package_zip'] ) ) {
+			foreach ( $targets as $target ) {
+				if ( is_wp_error( VWV_Packages::vwv_zip_intent_rules( $state, $target ) ) ) {
+					return self::vwv_download_gate_error();
+				}
+			}
+			return VWV_Entitlements::vwv_with_observation( $state, array(), $plan );
+		}
+		return VWV_Policy::vwv_with_entitlements( $state, $subjects, $plan );
 	}
 
 	/**
@@ -1428,6 +2392,38 @@ final class VWV_Delivery {
 		$state = ! is_wp_error( $state ) && null !== $session ? self::vwv_stream_reserved( $state, $request, $session ) : $state;
 		if ( is_wp_error( $state ) ) {
 			return $state;
+		}
+		if ( isset( $delivery['package_zip'] ) && hash( 'sha256', maybe_serialize( $state['gate_configuration'] ?? null ) ) !== $delivery['package_zip']['configuration'] ) {
+			return self::vwv_package_error( 'stream_changed' );
+		}
+		if ( isset( $delivery['download_gate'] ) ) {
+			$gate   = $delivery['download_gate'];
+			$target = $gate['target'];
+			if ( ( $state['gate_configuration'] ?? null ) !== $gate['namespace'] || VWV_Policy::vwv_download_target( $state, $id, $target['requested_version'], $target['requested_member'] ) !== $target ) {
+				return self::vwv_package_error( 'stream_changed' );
+			}
+			if ( null === $session ) {
+				$proof = VWV_Gate_Runtime::vwv_download_head_state( $state, $gate['head'] );
+				if ( true !== $proof ) {
+					return $proof;
+				}
+			}
+		}
+		if ( isset( $delivery['operator_zip'] ) ) {
+			$check = VWV_Packages::vwv_zip_sources( $delivery['operator_zip'] );
+			if ( is_wp_error( $check ) ) {
+				return $check;
+			}
+			foreach ( $observation['targets'] as $target ) {
+				if ( false !== self::vwv_package_record( $target ) ) {
+					return self::vwv_package_error( 'stream_source' );
+				}
+			}
+		} elseif ( isset( $delivery['operator'] ) ) {
+			$operator = VWV_API::vwv_download_principal( $delivery['operator']['principal'], $id, $state );
+			if ( is_wp_error( $operator ) || false !== self::vwv_package_record( $id ) ) {
+				return self::vwv_package_error( 'stream_actor' );
+			}
 		}
 		if ( isset( $delivery['package'] ) ) {
 			if ( ! is_callable( array( 'VWV_Packages', 'vwv_refresh_delivery' ) ) ) {
@@ -1511,14 +2507,16 @@ final class VWV_Delivery {
 	 * @return void
 	 */
 	private static function vwv_deny( $id, $error ) {
-		VWV_Store::vwv_event(
-			array(
-				'file'    => $id,
-				'actor'   => get_current_user_id(),
-				'outcome' => 'denied',
-				'reason'  => $error->get_error_code(),
-			)
+		$event = array(
+			'file'    => $id,
+			'actor'   => get_current_user_id(),
+			'outcome' => 'denied',
+			'reason'  => $error->get_error_code(),
 		);
+		if ( isset( self::$vwv_private_entry['password_session'] ) ) {
+			$event['method'] = 'POST';
+		}
+		VWV_Store::vwv_event( $event );
 		status_header( 403 );
 		nocache_headers();
 		header( 'X-Content-Type-Options: nosniff' );
@@ -1753,7 +2751,10 @@ final class VWV_Delivery {
 			return array();
 		}
 		$grant = $state['grants'][ $grant_id ] ?? null;
-		if ( ! preg_match( '/^[1-9][0-9]*$/D', $grant_id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $token ) || ! is_array( $grant ) || ( $grant['file'] ?? null ) !== $file || ! is_string( $grant['token_digest'] ?? null ) || ! hash_equals( $grant['token_digest'], hash( 'sha256', $token ) ) || false !== ( $grant['revoked'] ?? null ) || ! in_array( $grant['mode'] ?? null, array( 'recipient', 'bearer' ), true ) || ! is_int( $grant['user'] ?? null ) || ( 'recipient' === $grant['mode'] && ( $actor < 1 || $grant['user'] !== $actor ) ) || ( 'bearer' === $grant['mode'] && 0 !== $grant['user'] ) || ! is_int( $grant['expires'] ?? null ) || ( 0 === $grant['expires'] ? ! array_key_exists( 'paypal', $grant ) : time() >= $grant['expires'] ) || ! is_int( $grant['starts'] ?? null ) || time() < $grant['starts'] || ! is_int( $grant['max_uses'] ?? null ) || $grant['max_uses'] < 0 ) {
+		if ( ! preg_match( '/^[1-9][0-9]*$/D', $grant_id ) || ! preg_match( '/^[a-f0-9]{64}$/D', $token ) || ! is_array( $grant ) || ( $grant['file'] ?? null ) !== $file || ! is_string( $grant['token_digest'] ?? null ) || ! hash_equals( $grant['token_digest'], hash( 'sha256', $token ) ) || false !== ( $grant['revoked'] ?? null ) || ! in_array( $grant['mode'] ?? null, array( 'recipient', 'bearer', 'shared' ), true ) || ! is_int( $grant['user'] ?? null ) || ( 'recipient' === $grant['mode'] && ( $actor < 1 || $grant['user'] !== $actor ) ) || ( 'bearer' === $grant['mode'] && 0 !== $grant['user'] ) || ! is_int( $grant['expires'] ?? null ) || ( 0 === $grant['expires'] ? ! array_key_exists( 'paypal', $grant ) : time() >= $grant['expires'] ) || ! is_int( $grant['starts'] ?? null ) || time() < $grant['starts'] || ! is_int( $grant['max_uses'] ?? null ) || $grant['max_uses'] < 0 ) {
+			return self::vwv_package_error( 'grant' );
+		}
+		if ( 'shared' === $grant['mode'] && ( $actor < 1 || 0 !== $grant['user'] || 0 === $grant['expires'] || 0 !== $grant['max_uses'] || ! VWV_Policy::vwv_valid_shared_use( $grant['shared_use'] ?? null ) ) ) {
 			return self::vwv_package_error( 'grant' );
 		}
 		if ( array_key_exists( 'paypal', $grant ) && ( ! is_callable( array( 'VWV_PayPal', 'vwv_payment_evidence' ) ) || VWV_PayPal::vwv_payment_evidence( $state, (int) $grant_id ) instanceof WP_Error ) ) {
@@ -1770,14 +2771,15 @@ final class VWV_Delivery {
 	 * Derives independent current seals from verified native credentials only.
 	 *
 	 * @since 1.0.0
-	 * @param int    $package_id Parent resource.
-	 * @param array  $files Exact selected file IDs including parent.
-	 * @param array  $credentials Parsed private per-file credentials.
-	 * @param string $grant_id Native parent query grant ID, or empty.
-	 * @param string $token Native parent query token, or empty.
+	 * @param int         $package_id Parent resource.
+	 * @param array       $files Exact selected file IDs including parent.
+	 * @param array       $credentials Parsed private per-file credentials.
+	 * @param string      $grant_id Native parent query grant ID, or empty.
+	 * @param string      $token Native parent query token, or empty.
+	 * @param string|null $link_route Native parent link route, if provided.
 	 * @return array|WP_Error Seals, actual parent grant and one-use constraint.
 	 */
-	private static function vwv_package_contexts( $package_id, array $files, array $credentials, $grant_id, $token ) {
+	private static function vwv_package_contexts( $package_id, array $files, array $credentials, $grant_id, $token, ?string $link_route ) {
 		$actor    = get_current_user_id();
 		$contexts = array();
 		$grants   = array();
@@ -1816,21 +2818,27 @@ final class VWV_Delivery {
 			}
 			$grant = self::vwv_package_grant( $state, $file, $actor, $link, $secret );
 			$gates = VWV_Access_UI::vwv_claims( $file, $actor, $link );
-			if ( is_wp_error( $grant ) || is_wp_error( $gates ) ) {
+			if ( is_wp_error( $grant ) || is_wp_error( $gates ) || ( $file === $package_id && '' !== $grant_id && ( $grant['link_route'] ?? null ) !== $link_route ) ) {
 				return self::vwv_package_error( 'access' );
 			}
 			$claims  = $grant ? array(
 				'grant_id' => $link,
 				'bearer'   => 'bearer' === $grant['mode'],
 			) : array();
-			$context = VWV_Policy::vwv_context( $file, $actor, array_merge( $claims, $gates ) );
+			$context = VWV_Policy::vwv_context( $file, $actor, array_merge( $claims, $gates ), $grant ? VWV_Policy::vwv_fingerprint( $grant ) : null );
 			if ( is_wp_error( $context ) ) {
 				return self::vwv_package_error( 'access' );
 			}
 			foreach ( $row['passwords'] ?? array() as $password ) {
 				$context = VWV_Policy::vwv_verify_password( $file, $password['scope'], $password['password'], $actor, $context );
 				if ( is_wp_error( $context ) ) {
-					return self::vwv_package_error( 'access' );
+					return self::vwv_package_error(
+						match ( $context->get_error_code() ) {
+							'vwv_policy_password'        => 'password',
+							'vwv_policy_password_locked' => 'password_locked',
+							default                      => 'access',
+						}
+					);
 				}
 			}
 			if ( get_current_user_id() !== $actor || true !== VWV_Policy::vwv_visible( $file, $actor ) || true !== VWV_Policy::vwv_check( $file, $actor, $context ) ) {
@@ -1838,7 +2846,7 @@ final class VWV_Delivery {
 			}
 			$contexts[ $file ] = $context;
 			$grants[ $file ]   = $grant;
-			$one_use           = $one_use || ( $grant && 1 === $grant['max_uses'] );
+			$one_use           = $one_use || ( $grant && 1 === ( $grant['shared_use']['max_uses'] ?? $grant['max_uses'] ) );
 		}
 		$package_id_link = $contexts[ $package_id ]['claims']['grant_id'];
 		return array(
@@ -1846,6 +2854,112 @@ final class VWV_Delivery {
 			'grant_id' => $package_id_link,
 			'grant'    => $grants[ $package_id ],
 			'one_use'  => $one_use,
+		);
+	}
+
+	/**
+	 * Selects the supported ZIP retry without touching the native Off or raw paths.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Actual package from the native route.
+	 * @param array  $definition Current native package definition.
+	 * @param string $method Validated native transport method.
+	 * @return void The existing route continues only when this ZIP was not selected.
+	 */
+	private static function vwv_package_zip_selected_route( int $package, array $definition, string $method ): void {
+		if ( null !== self::vwv_native_input( 'vwv_entry', FILTER_UNSAFE_RAW ) ) {
+			return;
+		}
+		$entries   = self::vwv_native_input( 'vwv_entries', FILTER_UNSAFE_RAW );
+		$selection = self::vwv_package_selection( $definition, array( 'entries' => $entries ) );
+		$children  = is_wp_error( $selection ) ? array_values( array_unique( array_column( $definition['members'], 'file' ) ) ) : $selection['files'];
+		$state     = VWV_Admission::vwv_read();
+		$provider  = self::vwv_download_route_selection( $state, $package, $children );
+		if ( 'none' === $provider ) {
+			return;
+		}
+		if ( is_wp_error( $selection ) || ! in_array( $provider, array( 'turnstile', 'recaptcha' ), true ) || 'get' !== $method || headers_sent() || isset( $_SERVER['HTTP_RANGE'] ) || isset( $_SERVER['HTTP_IF_RANGE'] ) ) {
+			self::vwv_download_gate_denied( $method );
+		}
+
+		$mode    = null === $entries ? 'full_zip' : 'subset_zip';
+		$entries = $entries ?? '';
+		$browser = VWV_Access_UI::vwv_download_attempt();
+		$gate    = VWV_Gate_Runtime::vwv_package_zip_hold_reservation( $package, $definition['revision'], $mode, $entries, $browser );
+		if ( is_wp_error( $gate ) ) {
+			self::vwv_download_gate_denied( $method );
+		}
+		$started = false;
+		try {
+			$result = self::vwv_package_zip_transfer( $package, $definition['revision'], $mode, $entries, $browser, $gate, $started );
+		} finally {
+			VWV_Gate_Runtime::vwv_forget_package_zip_reservation( $gate );
+		}
+		if ( is_wp_error( $result ) && ! $started ) {
+			self::vwv_download_gate_denied( $method );
+		}
+		exit;
+	}
+
+	/**
+	 * Keeps a verified ZIP inside the original native archive delivery lifetime.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Native package.
+	 * @param string $revision Exact native manifest revision.
+	 * @param string $mode Native full_zip or subset_zip operation.
+	 * @param string $entries Canonical wire selection.
+	 * @param string $browser Actual first-party attempt.
+	 * @param object $gate Exact verified ZIP proof preparation.
+	 * @param bool   $started Whether the native response has begun.
+	 * @return mixed Native response or safe pre-response refusal.
+	 */
+	private static function vwv_package_zip_transfer( int $package, string $revision, string $mode, string $entries, string $browser, object $gate, bool &$started ): mixed {
+		return VWV_Gate_Runtime::vwv_with_package_zip_scope(
+			$gate,
+			static function ( array $expected ) use ( $package, $revision, $mode, $entries, $browser, $gate, &$started ) {
+				return self::vwv_with_package_zip_intent(
+					$package,
+					$revision,
+					$mode,
+					$entries,
+					$browser,
+					static function ( array $intent, array $contexts, array $state ) use ( $package, $expected, $gate, &$started ) {
+						if ( $expected['binding'] !== $intent['binding'] ) {
+							return self::vwv_download_gate_error();
+						}
+						$generation = self::vwv_package_generation();
+						if ( is_wp_error( $generation ) ) {
+							return $generation;
+						}
+						$archive = VWV_Package_Host::vwv_archive( $package, $intent['entries'] );
+						if ( is_wp_error( $archive ) ) {
+							return $archive;
+						}
+						return VWV_Packages::vwv_with_delivery(
+							$archive,
+							get_current_user_id(),
+							static function ( array $bytes, array $proof ) use ( $package, $contexts, $state, $gate, &$started ) {
+								$delivery = array(
+									'method'      => 'get',
+									'grant_id'    => '',
+									'grant'       => array(),
+									'member'      => '',
+									'viewer'      => false,
+									'inline'      => false,
+									'one_use'     => false,
+									'package'     => $proof,
+									'package_zip' => array(
+										'proof'         => $gate,
+										'configuration' => hash( 'sha256', maybe_serialize( $state['gate_configuration'] ?? null ) ),
+									),
+								);
+								return self::vwv_stream( $package, $bytes, $contexts[ $package ], $delivery, $started );
+							}
+						);
+					}
+				);
+			}
 		);
 	}
 
@@ -1872,29 +2986,25 @@ final class VWV_Delivery {
 		if ( is_wp_error( $selection ) ) {
 			return $selection;
 		}
-		$files = array_values( array_unique( array_merge( array( $id ), $selection['files'] ) ) );
-		if ( isset( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) && ! is_string( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) ) {
+		if ( '' !== $selection['entry'] ) {
+			$state    = VWV_Admission::vwv_read();
+			$provider = self::vwv_download_route_selection( $state, $id, $selection['files'] );
+			if ( 'none' !== $provider ) {
+				return self::vwv_package_raw_selected_route( $id, $definition['revision'], $selection['entry'], $method, $provider, $started );
+			}
+		}
+		$files       = array_values( array_unique( array_merge( array( $id ), $selection['files'] ) ) );
+		$credentials = self::vwv_package_request_credentials( $files );
+		if ( is_wp_error( $credentials ) ) {
 			return self::vwv_package_error( 'credentials', 400 );
 		}
-		// Validate the exact once-unslashed value; password bytes must not be sanitized as text.
-		$credentials = isset( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) ? filter_var(
-			wp_unslash( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ),
-			FILTER_CALLBACK,
-			array(
-				'options' => static function ( $value ) use ( $files ) {
-					return self::vwv_package_credentials( $value, $files );
-				},
-			)
-		) : array();
-		if ( is_wp_error( $credentials ) || ! is_array( $credentials ) ) {
+		$link       = self::vwv_native_input( 'vwv_grant', FILTER_UNSAFE_RAW );
+		$token      = self::vwv_native_input( 'vwv_token', FILTER_UNSAFE_RAW );
+		$link_route = self::vwv_native_input( 'vwv_link_route', FILTER_UNSAFE_RAW );
+		if ( ( null !== $link && ! is_string( $link ) ) || ( null !== $token && ! is_string( $token ) ) || ( null !== $link_route && ( ! is_string( $link_route ) || null === $link || '' === $link ) ) ) {
 			return self::vwv_package_error( 'credentials', 400 );
 		}
-		$link  = self::vwv_native_input( 'vwv_grant', FILTER_UNSAFE_RAW );
-		$token = self::vwv_native_input( 'vwv_token', FILTER_UNSAFE_RAW );
-		if ( ( null !== $link && ! is_string( $link ) ) || ( null !== $token && ! is_string( $token ) ) ) {
-			return self::vwv_package_error( 'credentials', 400 );
-		}
-		$access = self::vwv_package_contexts( $id, $files, $credentials, $link ?? '', $token ?? '' );
+		$access = self::vwv_package_contexts( $id, $files, $credentials, $link ?? '', $token ?? '', $link_route );
 		if ( is_wp_error( $access ) ) {
 			return $access;
 		}
@@ -1930,6 +3040,36 @@ final class VWV_Delivery {
 				return is_wp_error( $archive ) ? $archive : VWV_Packages::vwv_with_delivery( $archive, $actor, $consume );
 			}
 		);
+	}
+
+	/**
+	 * Uses the existing verified raw hold before opening the selected member.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Current native package.
+	 * @param string $revision Current package definition revision.
+	 * @param string $entry Exact raw entry selected by the native route.
+	 * @param string $method Validated native transport method.
+	 * @param mixed  $provider Current configured provider selection.
+	 * @param bool   $started Whether the native attachment response has started.
+	 * @return mixed Native transfer outcome.
+	 */
+	private static function vwv_package_raw_selected_route( int $package, string $revision, string $entry, string $method, mixed $provider, bool &$started ): mixed {
+		if ( ! in_array( $provider, array( 'turnstile', 'recaptcha' ), true ) || 'get' !== $method || headers_sent() || isset( $_SERVER['HTTP_RANGE'] ) || isset( $_SERVER['HTTP_IF_RANGE'] ) || null !== self::vwv_native_input( 'vwv_inline', FILTER_UNSAFE_RAW ) ) {
+			self::vwv_download_gate_denied( $method );
+		}
+
+		$browser = VWV_Access_UI::vwv_download_attempt();
+		$status  = VWV_Gate_Runtime::vwv_package_raw_hold_status( $package, $revision, $entry, $browser );
+		if ( ! is_array( $status ) || 'ready' !== $status['status'] ) {
+			self::vwv_download_gate_denied( $method );
+		}
+
+		$result = VWV_Gate_Runtime::vwv_package_raw_hold_transfer( $package, $revision, $entry, $browser, $started );
+		if ( is_wp_error( $result ) && ! $started ) {
+			self::vwv_download_gate_denied( $method );
+		}
+		return $result;
 	}
 
 	/**
@@ -2487,6 +3627,9 @@ final class VWV_Delivery {
 		if ( ! is_ssl() || is_wp_error( $subject ) || is_wp_error( $state ) || $file < 1 || $link < 1 ) {
 			return self::vwv_payment_error( 'entry' );
 		}
+		if ( 'none' !== self::vwv_download_route_selection( $state, $file ) ) {
+			return self::vwv_download_gate_error();
+		}
 		$grant = self::vwv_package_grant( $state, $file, $subject['user'], (string) $link, $token );
 		$proof = VWV_PayPal::vwv_payment_evidence( $state, $link );
 		if ( is_wp_error( $grant ) || is_wp_error( $proof ) || 'recipient' !== $grant['mode'] || $proof['user'] !== $subject['user'] ) {
@@ -2533,7 +3676,8 @@ final class VWV_Delivery {
 					'bearer'   => false,
 				),
 				$gates
-			)
+			),
+			VWV_Policy::vwv_fingerprint( $grant )
 		);
 		$allowed = is_wp_error( $context ) ? $context : VWV_Policy::vwv_check( $file, $subject['user'], $context );
 		if ( true !== $allowed || VWV_Commerce_Runtime::vwv_subject() !== $subject ) {
@@ -2593,6 +3737,9 @@ final class VWV_Delivery {
 		}
 		$entry = null === self::$vwv_private_entry ? self::vwv_payment_request( $input ) : self::vwv_payment_error( 'nested' );
 		if ( is_wp_error( $entry ) ) {
+			if ( 'vwv_download_verification' === $entry->get_error_code() ) {
+				self::vwv_download_gate_denied( 'get' );
+			}
 			self::vwv_deny( 0, $entry );
 		}
 		self::$vwv_private_entry = $entry;
@@ -2601,5 +3748,549 @@ final class VWV_Delivery {
 		} finally {
 			self::$vwv_private_entry = null;
 		}
+	}
+
+	/**
+	 * Reads the native Download selection before preparing any effects.
+	 *
+	 * @since 1.0.0
+	 * @param array|WP_Error $state Current authoritative Admission read.
+	 * @param int            $id Actual file or package.
+	 * @param array          $children Exact selected package members, when applicable.
+	 * @return string|WP_Error Current provider, Off, or unavailable configuration.
+	 */
+	private static function vwv_download_route_selection( array|WP_Error $state, int $id, array $children = array() ): string|WP_Error {
+		$selection = is_wp_error( $state ) ? $state : VWV_Gate_Configuration::vwv_selection( $state, $id, $children );
+		if ( 'none' !== $selection && ! is_wp_error( $selection ) && ( ! is_callable( array( 'VWV_Gate_Runtime', 'vwv_native_ready' ) ) || ! VWV_Gate_Runtime::vwv_native_ready( 'download' ) ) ) {
+			return self::vwv_download_gate_error();
+		}
+		return $selection;
+	}
+
+	/**
+	 * Evaluates a selected ordinary native delivery without preparing providers.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current authoritative Admission snapshot.
+	 * @param int    $id Actual eligible file.
+	 * @param int    $actor Current native user or zero for a bearer link.
+	 * @param string $method Native GET or HEAD.
+	 * @return void
+	 */
+	private static function vwv_download_selected_route( array $state, int $id, int $actor, string $method ): void {
+		if ( null !== self::$vwv_private_entry || ! is_ssl() || headers_sent() || '1' === self::vwv_native_input( 'vwv_viewer', FILTER_UNSAFE_RAW ) || '1' === self::vwv_native_input( 'vwv_inline', FILTER_UNSAFE_RAW ) ) {
+			self::vwv_download_gate_denied( $method );
+		}
+
+		$version = self::vwv_native_input( 'vwv_version', FILTER_UNSAFE_RAW ) ?? '';
+		$member  = self::vwv_native_input( 'vwv_member', FILTER_UNSAFE_RAW ) ?? '';
+		foreach ( array( $version, $member ) as $identifier ) {
+			if ( ! is_string( $identifier ) || ( '' !== $identifier && ! preg_match( '/^[a-f0-9]{24}$/D', $identifier ) ) ) {
+				self::vwv_download_gate_denied( $method );
+			}
+		}
+
+		$native_id  = self::vwv_native_input( 'vwv_grant', FILTER_VALIDATE_INT );
+		$token      = self::vwv_native_input( 'vwv_token', FILTER_UNSAFE_RAW );
+		$link_route = self::vwv_native_input( 'vwv_link_route', FILTER_UNSAFE_RAW );
+		$grant_id   = (string) ( $native_id ?? '' );
+		$grant      = array();
+		$claims     = array();
+		if ( null !== $native_id ) {
+			$row = $state['grants'][ $grant_id ] ?? null;
+			if ( ! is_array( $row ) || ! is_string( $token ) || ! in_array( $row['mode'] ?? null, array( 'bearer', 'recipient' ), true ) || array_key_exists( 'paypal', $row ) || '' !== ( $row['password_id'] ?? null ) ) {
+				self::vwv_download_gate_denied( $method );
+			}
+			$grant = self::vwv_package_grant( $state, $id, $actor, $grant_id, $token );
+			if ( is_wp_error( $grant ) ) {
+				self::vwv_download_gate_denied( $method );
+			}
+			$claims = array(
+				'grant_id' => $grant_id,
+				'bearer'   => 'bearer' === $grant['mode'],
+			);
+		} elseif ( 1 > $actor || null !== $token ) {
+			self::vwv_download_gate_denied( $method );
+		}
+		if ( ( $grant['link_route'] ?? null ) !== $link_route ) {
+			self::vwv_download_gate_denied( $method );
+		}
+
+		$delivery = array(
+			'method'   => $method,
+			'grant_id' => $grant_id,
+			'grant'    => $grant,
+			'member'   => '' === $member ? null : $member,
+			'viewer'   => false,
+			'inline'   => false,
+		);
+		$context  = null;
+		$gate     = VWV_Policy::vwv_download_observe(
+			$state,
+			$id,
+			static function () use ( $state, $id, $actor, $version, $member, $claims, $delivery, $token, &$context ) {
+				$gates   = VWV_Access_UI::vwv_claims( $id, $actor, $delivery['grant_id'] );
+				$context = is_wp_error( $gates ) ? $gates : VWV_Policy::vwv_context( $id, $actor, array_merge( $claims, $gates ), $delivery['grant'] ? VWV_Policy::vwv_fingerprint( $delivery['grant'] ) : null );
+				if ( is_wp_error( $context ) || true !== VWV_Policy::vwv_check_state( $state, $id, $actor, $context ) ) {
+					return self::vwv_download_gate_error();
+				}
+				return self::vwv_download_gate_request( $state, $id, $version, $member, $context, $delivery, $token ?? '' );
+			}
+		);
+		if ( true === $gate ) {
+			return;
+		}
+		if ( ! is_array( $gate ) || ! is_array( $context ) ) {
+			self::vwv_download_gate_denied( $method );
+		}
+
+		$delivery['download_gate'] = $gate;
+		self::vwv_download_route_stream( $id, $version, $member, $context, $delivery );
+	}
+
+	/**
+	 * Sends the original native stream after normal preparation or selected proof.
+	 *
+	 * @since 1.0.0
+	 * @param int    $id Actual file.
+	 * @param string $version Requested version or current.
+	 * @param string $member Requested member or primary.
+	 * @param array  $context Original current native Policy context.
+	 * @param array  $delivery Ordinary transport facts.
+	 * @return void
+	 */
+	private static function vwv_download_route_stream( int $id, string $version, string $member, array $context, array $delivery ): void {
+		$started = false;
+		try {
+			if ( isset( $delivery['download_gate'] ) ) {
+				$state  = VWV_Admission::vwv_read();
+				$result = is_wp_error( $state ) ? $state : VWV_Policy::vwv_download_observe(
+					$state,
+					$id,
+					static function () use ( $id, $version, $member, $context, $delivery, &$started ) {
+						return self::vwv_stream_file( $id, $version, $member, $context, $delivery, $started );
+					}
+				);
+			} else {
+				$result = self::vwv_stream_file( $id, $version, $member, $context, $delivery, $started );
+			}
+		} finally {
+			if ( isset( $delivery['download_gate'] ) ) {
+				VWV_Gate_Runtime::vwv_forget( $delivery['download_gate']['head'] );
+				VWV_Policy::vwv_bot_forget( $delivery['download_gate']['scope'] );
+			}
+		}
+		if ( is_wp_error( $result ) && ! $started ) {
+			if ( isset( $delivery['download_gate'] ) ) {
+				self::vwv_download_gate_denied( $delivery['method'] );
+			}
+			self::vwv_deny( $id, $result );
+		}
+	}
+
+	/**
+	 * Prepares selected evidence before any regular-file response metadata.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current authoritative Admission snapshot.
+	 * @param int    $id Actual eligible file.
+	 * @param string $version Requested version or current.
+	 * @param string $member Requested member or primary.
+	 * @param array  $context Original current native Policy context.
+	 * @param array  $delivery Ordinary transport facts.
+	 * @param string $token Original validated native link token or empty.
+	 * @return array|true|WP_Error Verified gate preparation, challenge redirect, or denial.
+	 */
+	private static function vwv_download_gate_request( array $state, int $id, string $version, string $member, array $context, array $delivery, string $token ): array|true|WP_Error {
+		$selection = array(
+			'kind'    => 'file',
+			'entries' => array(),
+			'access'  => '' === $delivery['grant_id'] ? array() : array(
+				$id => array(
+					'grant' => $delivery['grant_id'],
+					'token' => $token,
+				),
+			),
+		);
+		$browser   = VWV_Access_UI::vwv_download_attempt();
+		if ( '' !== $browser ) {
+			$scope = VWV_Policy::vwv_bot_scope( $id, $version, $member, $context, $selection, $browser );
+			if ( is_wp_error( $scope ) ) {
+				return $scope;
+			}
+			$head   = VWV_Gate_Runtime::vwv_download_hold_head( $scope, $browser );
+			$intent = VWV_Policy::vwv_download_intent( $state, $scope );
+			if ( is_string( $head ) && is_array( $intent ) ) {
+				return array(
+					'scope'     => $scope,
+					'head'      => $head,
+					'browser'   => $browser,
+					'target'    => $intent['target'],
+					'namespace' => $state['gate_configuration'] ?? null,
+				);
+			}
+			if ( is_string( $head ) ) {
+				VWV_Gate_Runtime::vwv_forget( $head );
+			}
+			VWV_Policy::vwv_bot_forget( $scope );
+		}
+		$unavailable = self::vwv_download_gate_error();
+		if ( 'head' === $delivery['method'] || ! is_ssl() || headers_sent() ) {
+			return $unavailable;
+		}
+		$attempt = bin2hex( random_bytes( 32 ) );
+		$scope   = VWV_Policy::vwv_bot_scope( $id, $version, $member, $context, $selection, $attempt );
+		if ( is_wp_error( $scope ) ) {
+			return $scope;
+		}
+		try {
+			$widget = VWV_Gate_Runtime::vwv_download_hold_begin( $scope, $attempt );
+			return is_array( $widget ) && VWV_Access_UI::vwv_download_redirect( $attempt ) ? true : $unavailable;
+		} finally {
+			VWV_Policy::vwv_bot_forget( $scope );
+		}
+	}
+
+	/**
+	 * Returns the fixed selected-download refusal.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Internal private refusal.
+	 */
+	private static function vwv_download_gate_error(): WP_Error {
+		return new WP_Error( 'vwv_download_verification', __( 'This protected file is unavailable or access was denied.', 'vaultweave' ) );
+	}
+
+	/**
+	 * Refuses a selected request without writing an event or revealing metadata.
+	 *
+	 * @since 1.0.0
+	 * @param string $method Native GET or HEAD.
+	 * @return never
+	 */
+	private static function vwv_download_gate_denied( string $method ): never {
+		self::vwv_download_gate_headers();
+		status_header( 403 );
+		if ( 'head' !== $method ) {
+			header( 'Content-Type: text/plain; charset=UTF-8' );
+			echo esc_html__( 'This protected file is unavailable or access was denied.', 'vaultweave' );
+		}
+		exit;
+	}
+
+	/**
+	 * Marks a selected Download response private without representation metadata.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	private static function vwv_download_gate_headers(): void {
+		nocache_headers();
+		header( 'Cache-Control: private, no-store, max-age=0' );
+		header( 'Referrer-Policy: no-referrer' );
+		header( 'X-Content-Type-Options: nosniff' );
+	}
+
+	/**
+	 * Reads the bounded native package credential header.
+	 *
+	 * @since 1.0.0
+	 * @param int[] $files Exact parent and member file IDs.
+	 * @return array|WP_Error Native credentials or refusal.
+	 */
+	private static function vwv_package_request_credentials( array $files ): array|WP_Error {
+		if ( isset( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) && ! is_string( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) ) {
+			return self::vwv_package_error( 'credentials', 400 );
+		}
+		// Validate the exact once-unslashed value; password bytes must not be sanitized as text.
+		$credentials = isset( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ) ? filter_var(
+			wp_unslash( $_SERVER['HTTP_X_VAULTWEAVE_PACKAGE_ACCESS'] ),
+			FILTER_CALLBACK,
+			array(
+				'options' => static function ( $value ) use ( $files ) {
+					return self::vwv_package_credentials( $value, $files );
+				},
+			)
+		) : array();
+		return is_array( $credentials ) ? $credentials : self::vwv_package_error( 'credentials', 400 );
+	}
+
+	/**
+	 * Prepares a selected signed-in raw package intent for a trusted controller.
+	 *
+	 * The controller owns same-origin POST and nonce validation. This internal
+	 * preparation creates no provider proof, archive, plaintext or reservation.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Protected package parent from the native component.
+	 * @param string $revision Exact package definition presented by that component.
+	 * @param string $entry Explicitly selected raw-member entry.
+	 * @param string $browser Private first-party attempt identifier.
+	 * @param bool   $grant_free Whether this controller can reopen only unlinked holds.
+	 * @return array|WP_Error Pathless internal raw intent or refusal.
+	 */
+	public static function vwv_package_raw_intent( int $package, string $revision, string $entry, string $browser, bool $grant_free = false ): array|WP_Error {
+		return self::vwv_with_package_raw_intent( $package, $revision, $entry, $browser, static fn ( array $intent ) => $intent, $grant_free );
+	}
+
+	/**
+	 * Supplies the authorized logical intent and native contexts in their owning frame.
+	 *
+	 * @since 1.0.0
+	 * @param int      $package Native package parent.
+	 * @param string   $revision Exact definition revision.
+	 * @param string   $entry Exact raw member selection.
+	 * @param string   $browser Private first-party attempt.
+	 * @param callable $consume Synchronous private consumer of intent and context.
+	 * @param bool     $grant_free Whether a native recipient or bearer grant must be absent.
+	 * @return mixed Scoped result or safe refusal.
+	 */
+	private static function vwv_with_package_raw_intent( int $package, string $revision, string $entry, string $browser, callable $consume, bool $grant_free = false ): mixed {
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		if ( $actor < 1 || '' === $session || ! is_ssl() || isset( $_SERVER['HTTP_REFERER'] ) || null !== self::$vwv_private_entry || $package < 1 || ! preg_match( '/^[a-f0-9]{64}$/D', $browser ) ) {
+			return self::vwv_package_error( 'raw_intent' );
+		}
+
+		foreach ( array( 'grant', 'token', 'link_route', 'entries', 'version', 'member', 'viewer', 'inline' ) as $field ) {
+			if ( null !== self::vwv_native_input( 'vwv_' . $field, FILTER_UNSAFE_RAW ) ) {
+				return self::vwv_package_error( 'raw_intent' );
+			}
+		}
+
+		$definition = self::vwv_package_record( $package );
+		if ( ! is_array( $definition ) || $revision !== $definition['revision'] ) {
+			return self::vwv_package_error( 'raw_intent' );
+		}
+		$selection = self::vwv_package_selection( $definition, array( 'entry' => $entry ) );
+		if ( is_wp_error( $selection ) || '' === $selection['entry'] || array( $entry ) !== $selection['selection'] || 1 !== count( $selection['files'] ) || in_array( $package, $selection['files'], true ) ) {
+			return self::vwv_package_error( 'raw_intent' );
+		}
+		$files       = array_merge( array( $package ), $selection['files'] );
+		$credentials = self::vwv_package_request_credentials( $files );
+		if ( is_wp_error( $credentials ) ) {
+			return self::vwv_package_error( 'raw_intent' );
+		}
+		foreach ( $credentials as $row ) {
+			if ( ! empty( $row['passwords'] ) ) {
+				return self::vwv_package_error( 'raw_intent' );
+			}
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) || ! in_array( VWV_Gate_Configuration::vwv_selection( $state, $package, $selection['files'] ), array( 'turnstile', 'recaptcha' ), true ) ) {
+			return self::vwv_package_error( 'raw_intent' );
+		}
+		foreach ( $files as $file ) {
+			if ( is_wp_error( VWV_Packages::vwv_zip_intent_rules( $state, $file ) ) ) {
+				return self::vwv_package_error( 'raw_intent' );
+			}
+		}
+
+		return VWV_Entitlements::vwv_with_observation(
+			$state,
+			array(),
+			static function () use ( $state, $package, $files, $credentials, $revision, $entry, $browser, $actor, $session, $consume, $grant_free ) {
+				$contexts = array();
+				$grants   = array();
+				$one_use  = false;
+				foreach ( $files as $file ) {
+					$row   = $credentials[ $file ] ?? array();
+					$link  = isset( $row['grant'] ) ? (string) $row['grant'] : '';
+					$grant = self::vwv_package_grant( $state, $file, $actor, $link, $row['token'] ?? '' );
+					if ( is_wp_error( $grant ) || array_key_exists( 'paypal', $grant ) || ( $grant_free && $grant ) ) {
+						return self::vwv_package_error( 'raw_intent' );
+					}
+					$gates = VWV_Access_UI::vwv_claims( $file, $actor, $link );
+					if ( is_wp_error( $gates ) ) {
+						return self::vwv_package_error( 'raw_intent' );
+					}
+					$claims  = $grant ? array(
+						'grant_id' => $link,
+						'bearer'   => 'bearer' === $grant['mode'],
+					) : array();
+					$context = VWV_Policy::vwv_context( $file, $actor, array_merge( $claims, $gates ), $grant ? VWV_Policy::vwv_fingerprint( $grant ) : null );
+					if ( is_wp_error( $context ) || ! VWV_Policy::vwv_visible_state( $state, $file, $actor ) || true !== VWV_Policy::vwv_check_state( $state, $file, $actor, $context ) ) {
+						return self::vwv_package_error( 'raw_intent' );
+					}
+					$contexts[ $file ] = $context;
+					$grants[ $file ]   = $grant;
+					$one_use           = $one_use || ( $grant && 1 === ( $grant['shared_use']['max_uses'] ?? $grant['max_uses'] ) );
+				}
+				if ( get_current_user_id() !== $actor || wp_get_session_token() !== $session || VWV_Admission::vwv_read() !== $state ) {
+					return self::vwv_package_error( 'raw_intent' );
+				}
+				return VWV_Package_Host::vwv_with_request(
+					$package,
+					array( $entry ),
+					$contexts,
+					static function () use ( $state, $package, $revision, $entry, $browser, $contexts, $grants, $one_use, $consume ) {
+						$intent = VWV_Packages::vwv_raw_download_intent( $package, $revision, $entry, $browser );
+						if ( VWV_Admission::vwv_read() !== $state ) {
+							return self::vwv_package_error( 'raw_intent' );
+						}
+						return is_wp_error( $intent ) ? $intent : $consume( $intent, $contexts, $grants[ $package ], $one_use );
+					}
+				);
+			}
+		);
+	}
+
+	/**
+	 * Runs the native raw member transfer for a verified internal hold caller.
+	 *
+	 * @since 1.0.0
+	 * @param int      $package Protected package parent.
+	 * @param string   $revision Exact definition revision held by the caller.
+	 * @param string   $entry Exact raw entry held by the caller.
+	 * @param string   $browser Private first-party attempt.
+	 * @param string   $challenge Verified provider challenge from the exact raw hold.
+	 * @param bool     $started Whether the native attachment response has started.
+	 * @param int|null $hold_expires Outer first-party hold deadline, when applicable.
+	 * @return mixed Native response or safe refusal.
+	 */
+	public static function vwv_package_raw_transfer( int $package, string $revision, string $entry, string $browser, string $challenge, bool &$started, ?int $hold_expires = null ): mixed {
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '';
+		if ( 'GET' !== $method || $started || headers_sent() || isset( $_SERVER['HTTP_RANGE'] ) || isset( $_SERVER['HTTP_IF_RANGE'] ) || ( null !== $hold_expires && time() >= $hold_expires ) ) {
+			return self::vwv_package_error( 'raw_intent' );
+		}
+		return self::vwv_with_package_raw_intent(
+			$package,
+			$revision,
+			$entry,
+			$browser,
+			static function ( array $intent, array $contexts, array $grant, bool $one_use ) use ( $package, $entry, $browser, $challenge, &$started, $hold_expires ) {
+				return VWV_Gate_Runtime::vwv_with_package_raw_permission(
+					$intent,
+					$browser,
+					$challenge,
+					static function ( object $raw ) use ( $package, $entry, $contexts, $grant, $one_use, &$started ) {
+						$generation = self::vwv_package_generation();
+						if ( is_wp_error( $generation ) ) {
+							return $generation;
+						}
+						return VWV_Packages::vwv_with_member(
+							$package,
+							$entry,
+							get_current_user_id(),
+							static function ( array $bytes, array $proof ) use ( $package, $entry, $contexts, $grant, $one_use, $raw, &$started ) {
+								$delivery = array(
+									'method'      => 'get',
+									'grant_id'    => $contexts[ $package ]['claims']['grant_id'],
+									'grant'       => $grant,
+									'member'      => $entry,
+									'viewer'      => false,
+									'inline'      => false,
+									'one_use'     => $one_use,
+									'package'     => $proof,
+									'package_raw' => $raw,
+								);
+								return self::vwv_stream( $package, $bytes, $contexts[ $package ], $delivery, $started );
+							}
+						);
+					},
+					$hold_expires
+				);
+			}
+		);
+	}
+
+	/**
+	 * Prepares a bounded full or subset ZIP intent for a trusted controller.
+	 *
+	 * The caller checks the exact first-party operation and nonce. This code
+	 * reads native eligibility and metadata before any delivery or byte effect.
+	 *
+	 * @since 1.0.0
+	 * @param int    $package Actual selected package ID.
+	 * @param string $revision Exact presented definition revision.
+	 * @param string $mode Explicit full_zip or subset_zip operation.
+	 * @param string $entries Empty for full or exact ordered native subset IDs.
+	 * @param string $browser Private first-party attempt identifier.
+	 * @return array|WP_Error Pathless internal ZIP intent or refusal.
+	 */
+	public static function vwv_package_zip_intent( int $package, string $revision, string $mode, string $entries, string $browser ): array|WP_Error {
+		return self::vwv_with_package_zip_intent( $package, $revision, $mode, $entries, $browser, static fn ( array $intent ): array => $intent );
+	}
+
+	/**
+	 * Revalidates an exact ZIP inside its native logical package frame.
+	 *
+	 * @since 1.0.0
+	 * @param int      $package Native package ID.
+	 * @param string   $revision Exact manifest revision.
+	 * @param string   $mode Native full_zip or subset_zip operation.
+	 * @param string   $entries Canonical wire entries.
+	 * @param string   $browser Current first-party browser attempt.
+	 * @param callable $consume Current scoped intent observer or verified archive callback.
+	 * @return mixed Observer or native callback result, or safe refusal.
+	 */
+	private static function vwv_with_package_zip_intent( int $package, string $revision, string $mode, string $entries, string $browser, callable $consume ): mixed {
+		$actor   = get_current_user_id();
+		$session = wp_get_session_token();
+		if ( $actor < 1 || '' === $session || ! is_ssl() || isset( $_SERVER['HTTP_REFERER'] ) || null !== self::$vwv_private_entry || $package < 1 || ! preg_match( '/^[a-f0-9]{32}$/D', $revision ) || ! preg_match( '/^[a-f0-9]{64}$/D', $browser ) || ! in_array( $mode, array( 'full_zip', 'subset_zip' ), true ) || ( 'full_zip' === $mode ) !== ( '' === $entries ) ) {
+			return self::vwv_package_error( 'zip_intent' );
+		}
+		foreach ( array( 'grant', 'token', 'link_route', 'entry', 'version', 'member', 'viewer', 'inline' ) as $field ) {
+			if ( null !== self::vwv_native_input( 'vwv_' . $field, FILTER_UNSAFE_RAW ) ) {
+				return self::vwv_package_error( 'zip_intent' );
+			}
+		}
+
+		$definition = self::vwv_package_record( $package );
+		if ( ! is_array( $definition ) || $revision !== $definition['revision'] ) {
+			return self::vwv_package_error( 'zip_intent' );
+		}
+		$selection = self::vwv_package_selection( $definition, array( 'entries' => 'full_zip' === $mode ? null : $entries ) );
+		if ( is_wp_error( $selection ) || ( 'subset_zip' === $mode && explode( ',', $entries ) !== $selection['selection'] ) || in_array( $package, $selection['files'], true ) ) {
+			return self::vwv_package_error( 'zip_intent' );
+		}
+
+		$files       = array_merge( array( $package ), $selection['files'] );
+		$credentials = self::vwv_package_request_credentials( $files );
+		if ( is_wp_error( $credentials ) ) {
+			return self::vwv_package_error( 'zip_intent' );
+		}
+		foreach ( $credentials as $row ) {
+			if ( isset( $row['grant'] ) || $row['passwords'] ) {
+				return self::vwv_package_error( 'zip_intent' );
+			}
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_wp_error( $state ) || ! in_array( VWV_Gate_Configuration::vwv_selection( $state, $package, $selection['files'] ), array( 'turnstile', 'recaptcha' ), true ) ) {
+			return self::vwv_package_error( 'zip_intent' );
+		}
+		foreach ( $files as $file ) {
+			if ( is_wp_error( VWV_Packages::vwv_zip_intent_rules( $state, $file ) ) ) {
+				return self::vwv_package_error( 'zip_intent' );
+			}
+		}
+
+		return VWV_Entitlements::vwv_with_observation(
+			$state,
+			array(),
+			static function () use ( $state, $package, $files, $actor, $session, $selection, $revision, $mode, $browser, $consume ) {
+				$contexts = array();
+				foreach ( $files as $file ) {
+					$gates   = VWV_Access_UI::vwv_claims( $file, $actor );
+					$context = is_wp_error( $gates ) ? $gates : VWV_Policy::vwv_context( $file, $actor, $gates );
+					if ( is_wp_error( $context ) || ! VWV_Policy::vwv_visible_state( $state, $file, $actor ) || true !== VWV_Policy::vwv_check_state( $state, $file, $actor, $context ) ) {
+						return self::vwv_package_error( 'zip_intent' );
+					}
+					$contexts[ $file ] = $context;
+				}
+				if ( get_current_user_id() !== $actor || wp_get_session_token() !== $session ) {
+					return self::vwv_package_error( 'zip_intent' );
+				}
+				return VWV_Package_Host::vwv_with_request(
+					$package,
+					$selection['selection'],
+					$contexts,
+					static function () use ( $package, $revision, $mode, $selection, $browser, $contexts, $state, $consume ) {
+						$intent = VWV_Packages::vwv_zip_download_intent( $package, $revision, $mode, $selection['selection'], $browser );
+						return is_wp_error( $intent ) ? $intent : $consume( $intent, $contexts, $state );
+					}
+				);
+			}
+		);
 	}
 }

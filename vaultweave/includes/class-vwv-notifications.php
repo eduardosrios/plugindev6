@@ -120,31 +120,32 @@ final class VWV_Notifications {
 	 * Builds a localized plain-text summary from actual retained totals.
 	 *
 	 * @since 1.0.0
-	 * @param array $data Current private report mail data.
+	 * @param array $data      Current private report data.
+	 * @param bool  $for_email Include the message heading and dashboard guidance. Default true.
 	 * @return string Plain text without individual activity or private source paths.
 	 */
-	private static function vwv_summary_text( array $data ) {
+	public static function vwv_summary_text( array $data, bool $for_email = true ): string {
 		$zone   = new DateTimeZone( $data['report']['interval']['timezone'] );
 		$from   = wp_date( 'Y-m-d', $data['report']['interval']['from'], $zone );
 		$to     = wp_date( 'Y-m-d', $data['report']['interval']['to'] - 1, $zone );
 		$report = $data['report'];
-		return implode(
-			"\n",
-			array(
-				__( 'VaultWeave activity summary', 'vaultweave' ),
-				/* translators: 1: first local date, 2: last local date, 3: time zone. */
-				sprintf( __( 'Period: %1$s through %2$s (%3$s)', 'vaultweave' ), $from, $to, $zone->getName() ),
-				/* translators: %d: actual completed download count. */
-				sprintf( __( 'Downloads: %d', 'vaultweave' ), $report['downloads'] ),
-				/* translators: %s: transferred bytes formatted for display. */
-				sprintf( __( 'Transferred: %s', 'vaultweave' ), size_format( $report['bytes'], 2 ) ),
-				/* translators: %d: actual denied access count. */
-				sprintf( __( 'Denied access: %d', 'vaultweave' ), $report['denied'] ),
-				/* translators: %d: actual recorded error count. */
-				sprintf( __( 'Errors: %d', 'vaultweave' ), $report['errors'] ),
-				__( 'Only retained activity is included. Open Reports in your WordPress dashboard for the detailed results.', 'vaultweave' ),
-			)
+		$lines  = array(
+			/* translators: 1: first local date, 2: last local date, 3: time zone. */
+			sprintf( __( 'Period: %1$s through %2$s (%3$s)', 'vaultweave' ), $from, $to, $zone->getName() ),
+			/* translators: %d: actual completed download count. */
+			sprintf( __( 'Downloads: %d', 'vaultweave' ), $report['downloads'] ),
+			/* translators: %s: transferred bytes formatted for display. */
+			sprintf( __( 'Transferred: %s', 'vaultweave' ), size_format( $report['bytes'], 2 ) ),
+			/* translators: %d: actual denied access count. */
+			sprintf( __( 'Denied access: %d', 'vaultweave' ), $report['denied'] ),
+			/* translators: %d: actual recorded error count. */
+			sprintf( __( 'Errors: %d', 'vaultweave' ), $report['errors'] ),
 		);
+		if ( $for_email ) {
+			array_unshift( $lines, __( 'VaultWeave activity summary', 'vaultweave' ) );
+			$lines[] = __( 'Only retained activity is included. Open Reports in your WordPress dashboard for the detailed results.', 'vaultweave' );
+		}
+		return implode( "\n", $lines );
 	}
 
 	/**

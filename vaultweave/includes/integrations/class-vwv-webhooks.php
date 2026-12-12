@@ -12,6 +12,14 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Webhooks {
 
 	/**
+	 * Routine background jobs whose effect has started in this PHP request.
+	 *
+	 * @since 1.0.0
+	 * @var array<int, bool>
+	 */
+	private static array $vwv_dispatched_jobs = array();
+
+	/**
 	 * Returns independent disabled provider defaults.
 	 *
 	 * @since 1.0.0
@@ -243,6 +251,49 @@ final class VWV_Webhooks {
 	 * @return array|WP_Error Safe transport receipt; never downstream completion.
 	 */
 	public static function vwv_send( $provider, $kind, $file, array $metadata, $delivery_id ) {
+		return self::vwv_deliver( $provider, $kind, $file, $metadata, $delivery_id );
+	}
+
+	/**
+	 * Sends one routine event under its durable, non-retryable native job claim.
+	 *
+	 * @since 1.0.0
+	 * @param int   $id Exact claimed native job ID.
+	 * @param array $payload The job's immutable private input.
+	 * @return array|WP_Error Safe transport result.
+	 */
+	public static function vwv_send_job( int $id, array $payload ) {
+		if ( ! in_array( $payload['kind'] ?? null, array( 'download', 'lead' ), true ) || ! is_array( $payload['metadata'] ?? null ) || ! VWV_Jobs::vwv_is_executing_identity( 'operator_webhook', $id, $payload ) ) {
+			return self::vwv_error( 'job' );
+		}
+		$start_job = static function () use ( $id, $payload ): bool {
+			if ( isset( self::$vwv_dispatched_jobs[ $id ] ) || ! VWV_Jobs::vwv_is_executing_identity( 'operator_webhook', $id, $payload ) || is_wp_error( VWV_Operator_UI::vwv_prepare( $payload, $id ) ) || ! VWV_Jobs::vwv_is_executing_identity( 'operator_webhook', $id, $payload ) ) {
+				return false;
+			}
+			$job = VWV_Jobs::vwv_status( $id, 'operator_webhook', $payload );
+			if ( is_wp_error( $job ) || 1 !== $job['attempts'] || ! VWV_Jobs::vwv_is_executing_identity( 'operator_webhook', $id, $payload ) ) {
+				return false;
+			}
+
+			self::$vwv_dispatched_jobs[ $id ] = true;
+			return true;
+		};
+		return self::vwv_deliver( $payload['provider'] ?? null, $payload['kind'], $payload['file'] ?? null, $payload['metadata'], $payload['delivery'] ?? null, $start_job );
+	}
+
+	/**
+	 * Builds and sends the same scoped payload for manual and native-job events.
+	 *
+	 * @since 1.0.0
+	 * @param int           $provider Approved provider number.
+	 * @param string        $kind Download, lead or authorized test.
+	 * @param int           $file Exact file ID.
+	 * @param array         $metadata Fixed safe metadata.
+	 * @param string        $delivery_id Durable caller-owned delivery ID.
+	 * @param callable|null $start_job Optional. Current exclusive job effect, or null for legacy receipts.
+	 * @return array|WP_Error Safe transport result.
+	 */
+	private static function vwv_deliver( $provider, $kind, $file, array $metadata, $delivery_id, ?callable $start_job = null ) {
 		$config = self::vwv_configuration( $provider );
 		if ( is_wp_error( $config ) ) {
 			return $config;
@@ -302,16 +353,23 @@ final class VWV_Webhooks {
 			'outcome'                => 'pending',
 			'status'                 => null,
 		);
-		$claimed = self::vwv_claim( $id, $receipt );
-		if ( is_wp_error( $claimed ) ) {
-			return $claimed;
+		if ( null === $start_job ) {
+			$claimed = self::vwv_claim( $id, $receipt );
+			if ( is_wp_error( $claimed ) ) {
+				return $claimed;
+			}
 		}
 		$fresh = self::vwv_configuration( $provider );
 		$proof = is_wp_error( $fresh ) ? $fresh : self::vwv_authorize( $fresh, $file, $kind );
 		if ( is_wp_error( $fresh ) || $fresh !== $config || is_wp_error( $proof ) || ( $proof['policies'] ?? null ) !== ( $state['policies'] ?? null ) || self::vwv_credentials( $provider ) !== $credentials ) {
 			$receipt['outcome'] = 'cancelled';
-			self::vwv_finish( $id, $receipt );
+			if ( null === $start_job ) {
+				self::vwv_finish( $id, $receipt );
+			}
 			return self::vwv_error( 'stale' );
+		}
+		if ( null !== $start_job && ! $start_job() ) {
+			return self::vwv_error( 'job' );
 		}
 		$receipt['policy_revision'] = $proof['revision'];
 		try {
@@ -335,6 +393,9 @@ final class VWV_Webhooks {
 			$receipt['outcome'] = $status >= 200 && $status < 300 ? 'received' : ( $status >= 400 && $status < 500 ? 'rejected' : 'uncertain' );
 		} catch ( Throwable $exception ) {
 			$receipt['outcome'] = 'uncertain';
+		}
+		if ( null !== $start_job ) {
+			return $receipt;
 		}
 		$result = self::vwv_finish( $id, $receipt );
 		return is_wp_error( $result ) ? self::vwv_error( 'receipt_uncertain' ) : $receipt;

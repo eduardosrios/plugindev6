@@ -265,6 +265,12 @@ final class VWV_Maintenance {
 					return $packages;
 				}
 			}
+			if ( class_exists( 'VWV_Uploads', false ) ) {
+				$uploads = VWV_Uploads::vwv_prune( $id, $payload );
+				if ( is_wp_error( $uploads ) ) {
+					return $uploads;
+				}
+			}
 			return self::vwv_retention_executor() ? true : new WP_Error( 'vwv_maintenance_claim', __( 'The maintenance claim is no longer current.', 'vaultweave' ) );
 		} finally {
 			self::$vwv_execution = array();

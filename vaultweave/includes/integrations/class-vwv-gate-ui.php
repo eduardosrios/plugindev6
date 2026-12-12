@@ -390,6 +390,166 @@ final class VWV_Gate_UI {
 	}
 
 	/**
+	 * Projects an authorized Cloudflare action onto the manager feedback fields.
+	 *
+	 * @since 1.0.0
+	 * @param array          $input Parsed native manager action.
+	 * @param array|WP_Error $result Existing action result.
+	 * @return array Safe feedback or an empty result for other gate actions.
+	 */
+	private static function vwv_cloudflare_feedback( array $input, array|WP_Error $result ): array {
+		$operation = $input['operation'];
+		if ( 'save' === $operation ? 'cloudflare' !== ( $input['input']['provider'] ?? '' ) : ! in_array( $operation, array( 'inspect', 'apply', 'remove', 'purge' ), true ) ) {
+			return array();
+		}
+
+		$count  = 0;
+		$status = 'review_required';
+		if ( $result instanceof WP_Error ) {
+			$status = match ( $result->get_error_code() ) {
+				'vwv_gate_setup_required', 'vwv_gate_ui_setup_required' => 'setup_required',
+				'vwv_gate_ui_route_mapping', 'vwv_gate_ui_scope_capacity' => 'route_mapping',
+				'vwv_gate_stale', 'vwv_gate_ui_stale' => 'stale',
+				'vwv_gate_ui_remote_inspect_required' => 'inspect' === $operation && 'idle' === ( $result->get_error_data()['operation']['status'] ?? null ) ? 'inspection_unavailable' : 'review_required',
+				'vwv_gate_remote_busy', 'vwv_gate_ui_changed_after_transport', 'vwv_gate_ui_operation_status_unavailable' => 'review_required',
+				default => 'not_completed',
+			};
+		} elseif ( 'save' === $operation ) {
+			$saved  = $result['providers']['cloudflare']['state'] ?? '';
+			$status = in_array( $saved, array( 'disabled', 'configured_unverified', 'setup_required', 'credentials_unreadable' ), true ) ? $saved : 'not_completed';
+		} elseif ( 'idle' === ( $result['operation']['status'] ?? null ) ) {
+			$allowed = match ( $operation ) {
+				'inspect' => array( 'rule_missing', 'rule_configuration_verified', 'rule_conflict' ),
+				'apply'   => array( 'rule_configuration_verified' ),
+				'remove'  => array( 'rule_missing' ),
+				'purge'   => array( 'purge_acknowledged' ),
+			};
+			if ( in_array( $result['status'] ?? '', $allowed, true ) ) {
+				$status = $result['status'];
+				if ( 'purge_acknowledged' === $status ) {
+					$count  = $result['url_count'] ?? 0;
+					$status = is_int( $count ) && 1 <= $count && 30 >= $count ? $status : 'review_required';
+				}
+			}
+		}
+
+		return array(
+			'operation' => $operation,
+			'status'    => $status,
+			'count'     => 'purge_acknowledged' === $status ? $count : 0,
+		);
+	}
+
+	/**
+	 * Uses the same session-bound feedback pattern as other native manager actions.
+	 *
+	 * @since 1.0.0
+	 * @param string $reference Opaque identifier for this response.
+	 * @return string Private transient key.
+	 */
+	private static function vwv_cloudflare_feedback_key( string $reference ): string {
+		return 'vwv_cloudflare_feedback_' . get_current_user_id() . '_' . hash( 'sha256', wp_get_session_token() . ':' . $reference );
+	}
+
+	/**
+	 * Stores only the bounded outcome for a native manager redirect.
+	 *
+	 * @since 1.0.0
+	 * @param array|WP_Error $input Parsed native manager action.
+	 * @param array|WP_Error $result Existing action result.
+	 * @return string Same-session response reference or an empty value.
+	 */
+	private static function vwv_cloudflare_feedback_save( array|WP_Error $input, array|WP_Error $result ): string {
+		if ( ! is_array( $input ) || ! current_user_can( 'manage_vwv' ) || '' === wp_get_session_token() ) {
+			return '';
+		}
+		$feedback = self::vwv_cloudflare_feedback( $input, $result );
+		if ( ! $feedback ) {
+			return '';
+		}
+		$reference = wp_generate_uuid4();
+		return set_transient( self::vwv_cloudflare_feedback_key( $reference ), $feedback, 2 * MINUTE_IN_SECONDS ) ? $reference : '';
+	}
+
+	/**
+	 * Consumes the native redirect feedback only for its authenticated manager.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $reference Opaque identifier from the Integrations URL.
+	 * @return array The original safe outcome or an empty result.
+	 */
+	private static function vwv_cloudflare_feedback_read( $reference ): array {
+		if ( ! is_string( $reference ) || ! wp_is_uuid( $reference, 4 ) || ! current_user_can( 'manage_vwv' ) || '' === wp_get_session_token() ) {
+			return array();
+		}
+		$key      = self::vwv_cloudflare_feedback_key( $reference );
+		$feedback = get_transient( $key );
+		return is_array( $feedback ) && delete_transient( $key ) ? $feedback : array();
+	}
+
+	/**
+	 * Prints safe action outcomes without exposing provider data or private URLs.
+	 *
+	 * @since 1.0.0
+	 * @param array $feedback Current manager's consumed outcome.
+	 * @return void
+	 */
+	private static function vwv_cloudflare_feedback_render( array $feedback ): void {
+		$labels = array(
+			'save'    => __( 'Save Cloudflare connection', 'vaultweave' ),
+			'inspect' => __( 'Inspect zone and rule', 'vaultweave' ),
+			'apply'   => __( 'Apply or update owned bypass', 'vaultweave' ),
+			'remove'  => __( 'Remove owned bypass', 'vaultweave' ),
+			'purge'   => __( 'Purge selected canonical file URLs', 'vaultweave' ),
+		);
+		if ( ! isset( $labels[ $feedback['operation'] ?? '' ] ) ) {
+			return;
+		}
+		$count   = $feedback['count'] ?? 0;
+		$message = match ( $feedback['status'] ?? '' ) {
+			'disabled'                    => __( 'Cloudflare is Off. Existing rules remain in Cloudflare.', 'vaultweave' ),
+			'configured_unverified'       => __( 'Cloudflare settings saved. Live cache behavior still needs manual verification.', 'vaultweave' ),
+			'setup_required'               => __( 'A valid Cloudflare zone ID and scoped API token are required to enable the connection and use its rule actions.', 'vaultweave' ),
+			'credentials_unreadable'      => __( 'The stored Cloudflare token could not be read. Replace it in the Cloudflare connection settings.', 'vaultweave' ),
+			'route_mapping'               => __( 'Review the selected WordPress page URLs and protected routes in these settings.', 'vaultweave' ),
+			'stale'                       => __( 'Cloudflare settings changed. Review the current settings before submitting another action.', 'vaultweave' ),
+			'rule_missing'                => __( 'No owned bypass rule was found in the Cloudflare zone.', 'vaultweave' ),
+			'rule_conflict'               => __( 'The owned bypass rule differs from the current protected-route settings. Review the rule before applying an update.', 'vaultweave' ),
+			'rule_configuration_verified' => __( 'The owned bypass rule matches the current protected routes. Verify live cache behavior manually.', 'vaultweave' ),
+			'purge_acknowledged'          => sprintf(
+				/* translators: %d: Number of selected canonical URLs acknowledged by Cloudflare. */
+				_n( 'Cloudflare acknowledged the purge for %d canonical URL. Verify the edge cache separately.', 'Cloudflare acknowledged the purge for %d canonical URLs. Verify the edge cache separately.', $count, 'vaultweave' ),
+				$count
+			),
+			'inspection_unavailable'      => __( 'Cloudflare zone or rule status could not be read. Check the connection and zone permissions.', 'vaultweave' ),
+			'review_required'              => __( 'The Cloudflare outcome needs review. Inspect the zone before trying another action.', 'vaultweave' ),
+			'not_completed'                => __( 'Cloudflare could not complete this action. Review the connection or selected files.', 'vaultweave' ),
+			default                        => '',
+		};
+		if ( '' !== $message ) {
+			echo '<p role="status"><strong>' . esc_html( $labels[ $feedback['operation'] ] ) . '</strong> ' . esc_html( $message ) . '</p>';
+		}
+	}
+
+	/**
+	 * Describes the saved Cloudflare setup separately from edge verification.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Safe Cloudflare setup status.
+	 * @return string Customer-facing status.
+	 */
+	private static function vwv_cloudflare_setup( array $row ): string {
+		return match ( $row['state'] ) {
+			'configured_unverified'  => __( 'Cloudflare is configured. Verify live protected-route cache behavior manually.', 'vaultweave' ),
+			'setup_required'         => __( 'Cloudflare needs a valid zone ID and scoped API token. Verify live protected-route cache behavior after setup.', 'vaultweave' ),
+			'credentials_unreadable' => __( 'The stored Cloudflare token could not be read. Replace it, then verify live protected-route cache behavior.', 'vaultweave' ),
+			default                  => $row['credentials_stored'] && '' !== $row['options']['zone_id']
+				? __( 'Cloudflare is Off. Existing rules remain in Cloudflare.', 'vaultweave' )
+				: __( 'Cloudflare is Off. To use protected-route cache bypass, enter a zone ID and scoped API token, then verify live cache behavior.', 'vaultweave' ),
+		};
+	}
+
+	/**
 	 * Handles the native protected manager form without retaining submitted secrets.
 	 *
 	 * @since 1.0.0
@@ -397,17 +557,21 @@ final class VWV_Gate_UI {
 	 */
 	public static function vwv_handle(): void {
 		check_admin_referer( 'vwv_gates' );
-		$raw    = filter_input_array( INPUT_POST, FILTER_UNSAFE_RAW );
-		$input  = is_array( $raw ) ? self::vwv_parse( wp_unslash( $raw ) ) : self::vwv_error( 'input' );
-		$result = $input instanceof WP_Error ? $input : self::vwv_action( $input['operation'], $input['input'], $input['nonce'], $input['revision'] );
-		$url    = add_query_arg(
-			array(
-				'page'            => 'vwv-integrations',
-				'vwv_gate_result' => $result instanceof WP_Error ? 'not_applied' : 'observed',
-			),
-			admin_url( 'admin.php' )
+		$raw       = filter_input_array( INPUT_POST, FILTER_UNSAFE_RAW );
+		$input     = is_array( $raw ) ? self::vwv_parse( wp_unslash( $raw ) ) : self::vwv_error( 'input' );
+		$result    = $input instanceof WP_Error ? $input : self::vwv_action( $input['operation'], $input['input'], $input['nonce'], $input['revision'] );
+		$args      = array(
+			'page'            => 'vwv-integrations',
+			'vwv_gate_result' => $result instanceof WP_Error ? 'not_applied' : 'observed',
 		);
-		wp_safe_redirect( $url );
+		$fragment  = '';
+		$reference = self::vwv_cloudflare_feedback_save( $input, $result );
+		if ( '' !== $reference ) {
+			unset( $args['vwv_gate_result'] );
+			$args['vwv_cloudflare_feedback'] = $reference;
+			$fragment                        = 'save' === $input['operation'] ? '#vwv-cloudflare' : '#vwv-cloudflare-actions';
+		}
+		wp_safe_redirect( add_query_arg( $args, admin_url( 'admin.php' ) ) . $fragment );
 		exit;
 	}
 
@@ -442,12 +606,19 @@ final class VWV_Gate_UI {
 		$warn   = $status instanceof WP_Error;
 		if ( ! $warn ) {
 			foreach ( $status['providers'] as $provider => $row ) {
-				$warn = $warn || $row['options']['enabled'];
+				$warn = $warn || ( 'cloudflare' !== $provider && $row['options']['enabled'] );
 			}
 			$warn = $warn || 'off' !== $status['selection']['downloads'] || count( array_diff( $status['selection']['surfaces'], array( 'none' ) ) );
 		}
 		if ( $warn ) {
-			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'VaultWeave gate setup needs review. Saved selections do not prove active protection. Review each surface current wiring and provider setup; shared protected-effect adapters and native recovery acceptance may still be unavailable. Cloudflare setup needs actual zone/rule and cache validation. Review Integrations; do not rely on these settings as access permission or verified cache protection.', 'vaultweave' ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Review gate setup', 'vaultweave' ) . '</a></p></div>';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'VaultWeave gate setup needs review. Saved selections do not prove active protection. Review each surface current wiring and provider setup; shared protected-effect adapters and native recovery acceptance may still be unavailable. Review Integrations before relying on these settings.', 'vaultweave' ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Review gate setup', 'vaultweave' ) . '</a></p></div>';
+		}
+		$screen = get_current_screen();
+		if ( ! $status instanceof WP_Error && $screen && 'dashboard' === $screen->id ) {
+			$cloudflare = $status['providers']['cloudflare'];
+			if ( 'disabled' !== $cloudflare['state'] || ! $cloudflare['credentials_stored'] || '' === $cloudflare['options']['zone_id'] ) {
+				echo '<div class="notice notice-warning is-dismissible"><p><strong>' . esc_html__( 'VaultWeave Cloudflare cache protection', 'vaultweave' ) . '</strong> ' . esc_html( self::vwv_cloudflare_setup( $cloudflare ) ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) . '#vwv-cloudflare' ) . '">' . esc_html__( 'Review Cloudflare setup', 'vaultweave' ) . '</a></p></div>';
+			}
 		}
 	}
 
@@ -568,7 +739,8 @@ final class VWV_Gate_UI {
 			)
 		);
 		echo '<section class="vwv-panel vwv-gates"><h2>' . esc_html__( 'Bot gates and cache protection', 'vaultweave' ) . '</h2><p class="vwv-notice vwv-notice-warning">' . esc_html__( 'Saved selections are requested only until their actual runtime is connected and verified. Bot verification never grants file permission. Shared protected-effect adapters and actual native acceptance remain separate requirements.', 'vaultweave' ) . '</p>';
-		$feedback = filter_input( INPUT_GET, 'vwv_gate_result', FILTER_SANITIZE_FULL_SPECIAL_CHARS );
+		$cloudflare_feedback = self::vwv_cloudflare_feedback_read( filter_input( INPUT_GET, 'vwv_cloudflare_feedback', FILTER_UNSAFE_RAW ) );
+		$feedback            = filter_input( INPUT_GET, 'vwv_gate_result', FILTER_SANITIZE_FULL_SPECIAL_CHARS );
 		if ( in_array( $feedback, array( 'observed', 'not_applied' ), true ) ) {
 			echo '<p role="status">' . esc_html( 'observed' === $feedback ? __( 'The request completed. Review current configuration; real runtime and edge validation remain required.', 'vaultweave' ) : __( 'The request was not completed. Reload current setup and inspect before retrying a changed or uncertain action.', 'vaultweave' ) ) . '</p>';
 		}
@@ -577,8 +749,16 @@ final class VWV_Gate_UI {
 			'recaptcha'  => __( 'Google reCAPTCHA', 'vaultweave' ),
 			'cloudflare' => __( 'Cloudflare cache bypass', 'vaultweave' ),
 		) as $provider => $title ) {
-			$row = $status['providers'][ $provider ];
-			echo '<h3>' . esc_html( $title ) . '</h3><p>' . esc_html( $row['state'] ) . '. ' . esc_html( $row['credentials_stored'] ? __( 'Encrypted credentials are stored. Blank fields preserve them.', 'vaultweave' ) : __( 'No credentials stored.', 'vaultweave' ) ) . '</p>';
+			$row         = $status['providers'][ $provider ];
+			$credentials = $row['credentials_stored'] ? __( 'Encrypted credentials are stored. Blank fields preserve them.', 'vaultweave' ) : __( 'No credentials stored.', 'vaultweave' );
+			if ( 'cloudflare' === $provider ) {
+				echo '<h3 id="vwv-cloudflare">' . esc_html( $title ) . '</h3><p>' . esc_html( self::vwv_cloudflare_setup( $row ) ) . '</p><p>' . esc_html( $credentials ) . '</p>';
+				if ( 'save' === ( $cloudflare_feedback['operation'] ?? '' ) ) {
+					self::vwv_cloudflare_feedback_render( $cloudflare_feedback );
+				}
+			} else {
+				echo '<h3>' . esc_html( $title ) . '</h3><p>' . esc_html( $row['state'] ) . '. ' . esc_html( $credentials ) . '</p>';
+			}
 			self::vwv_form( 'save_provider', $status['revision'] );
 			echo '<input type="hidden" name="provider" value="' . esc_attr( $provider ) . '"><div class="vwv-gate-fields">';
 			foreach ( $row['options'] as $key => $value ) {
@@ -596,7 +776,13 @@ final class VWV_Gate_UI {
 			foreach ( $secrets as $key => $label ) {
 				echo '<label for="vwv-gate-' . esc_attr( $provider . '-' . $key ) . '">' . esc_html( $label ) . '</label><div><input id="vwv-gate-' . esc_attr( $provider . '-' . $key ) . '" type="password" autocomplete="new-password" name="' . esc_attr( $key ) . '" value="" maxlength="8192"><label><input type="checkbox" name="clear_secrets[]" value="' . esc_attr( $key ) . '"> ' . esc_html__( 'Explicitly clear stored value', 'vaultweave' ) . '</label></div>';
 			}
-			echo '</div><p>' . esc_html__( 'Hostname comes from this WordPress site. Enabling requires complete protocol credentials. Enterprise needs exactly one API key or unexpired bearer; no automatic bearer refresh is provided. Changed WordPress secrets can make old encrypted values unreadable; fully replace the relevant values or disable the connection. Lost keys cannot be reconstructed.', 'vaultweave' ) . '</p><button class="button button-primary" type="submit">' . esc_html__( 'Save connection', 'vaultweave' ) . '</button></form>';
+			echo '</div>';
+			if ( 'cloudflare' === $provider ) {
+				echo '<p>' . esc_html__( 'Use the active Cloudflare zone for this site. Grant the API token only the permissions needed to read the zone and manage its cache rules. Add purge permission only if you use the purge action.', 'vaultweave' ) . '</p>';
+			} else {
+				echo '<p>' . esc_html__( 'Hostname comes from this WordPress site. Enabling requires complete protocol credentials. Enterprise needs exactly one API key or unexpired bearer; no automatic bearer refresh is provided. Changed WordPress secrets can make old encrypted values unreadable; fully replace the relevant values or disable the connection. Lost keys cannot be reconstructed.', 'vaultweave' ) . '</p>';
+			}
+			echo '<button class="button button-primary" type="submit">' . esc_html__( 'Save connection', 'vaultweave' ) . '</button></form>';
 		}
 		echo '<p id="vwv-gate-protocol-help" data-vwv-protocol-status></p>';
 		echo '<h3>' . esc_html__( 'Requested bot surfaces', 'vaultweave' ) . '</h3>';
@@ -638,7 +824,10 @@ final class VWV_Gate_UI {
 		self::vwv_catalog( 'files', $status['selection']['files'] );
 		echo '<h4>' . esc_html__( 'Selected WordPress pages and cache bypass', 'vaultweave' ) . '</h4><p>' . esc_html__( 'Choose native pages only. Page bot verification requires the explicit Selected WordPress pages provider above; cache selection alone does not enable it. At most 20 exact paths, including the derived login path, can be applied. Home requests with any query also bypass cache; this covers controlled downloads and query-name normalization.', 'vaultweave' ) . '</p>';
 		self::vwv_catalog( 'pages', $status['selection']['private_pages'] );
-		echo '<button type="submit" class="button button-primary">' . esc_html__( 'Save requested selections', 'vaultweave' ) . '</button></form><h3>' . esc_html__( 'Cloudflare rule actions', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Saving or enabling never applies a rule. Inspect before retrying an uncertain action. Remove the owned rule while still enabled before disabling if removal is intended. Disabling leaves remote rules intact. Removal withdraws that cache boundary; unrelated rules remain. A provider acknowledgement never proves real guest cache isolation or propagation.', 'vaultweave' ) . '</p>';
+		echo '<button type="submit" class="button button-primary">' . esc_html__( 'Save requested selections', 'vaultweave' ) . '</button></form><h3 id="vwv-cloudflare-actions">' . esc_html__( 'Cloudflare rule actions', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Saving or enabling never applies a rule. Inspect before retrying an uncertain action. Remove the owned rule while still enabled before disabling if removal is intended. Disabling leaves remote rules intact. Removal withdraws that cache boundary; unrelated rules remain. A provider acknowledgement never proves real guest cache isolation or propagation.', 'vaultweave' ) . '</p>';
+		if ( 'save' !== ( $cloudflare_feedback['operation'] ?? '' ) ) {
+			self::vwv_cloudflare_feedback_render( $cloudflare_feedback );
+		}
 		foreach ( array(
 			'inspect' => __( 'Inspect zone and rule', 'vaultweave' ),
 			'apply'   => __( 'Apply or update owned bypass', 'vaultweave' ),

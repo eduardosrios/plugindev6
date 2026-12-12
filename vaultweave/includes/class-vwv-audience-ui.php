@@ -422,8 +422,13 @@ final class VWV_Audience_UI {
 		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Audience and social connections', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Save setup separately from connecting an account. Saved credentials are encrypted and never displayed. A configured connection has not been verified live.', 'vaultweave' ) . '</p>';
 		foreach ( $read['providers'] as $family => $providers ) {
 			foreach ( $providers as $provider => $row ) {
-				$config = $row['configuration'] ?? array();
-				echo '<details class="vwv-panel"><summary>' . esc_html( self::vwv_name( $provider ) ) . ' — ' . esc_html( $row['enabled'] ? __( 'Enabled', 'vaultweave' ) : __( 'Disabled', 'vaultweave' ) ) . '</summary>';
+				$config   = $row['configuration'] ?? array();
+				$csv_only = 'audience' === $family && 'mailerlite' === $provider;
+				$status   = $row['enabled'] ? __( 'Enabled', 'vaultweave' ) : __( 'Disabled', 'vaultweave' );
+				if ( $csv_only && $row['enabled'] ) {
+					$status = __( 'CSV export enabled', 'vaultweave' );
+				}
+				echo '<details class="vwv-panel"><summary>' . esc_html( self::vwv_name( $provider ) ) . ' — ' . esc_html( $status ) . '</summary>';
 				self::vwv_form(
 					'save',
 					array(
@@ -433,6 +438,14 @@ final class VWV_Audience_UI {
 						'expected' => self::vwv_hash( $row['configuration'] ),
 					)
 				);
+				if ( $csv_only ) {
+					self::vwv_check( 'enabled', __( 'Enable CSV export', 'vaultweave' ), $row['enabled'] );
+					self::vwv_field( 'account', __( 'Export setup ID', 'vaultweave' ), $config['account'] ?? '' );
+					echo '<input type="hidden" name="secrets" value="preserve">';
+					self::vwv_submit( __( 'Save CSV export settings', 'vaultweave' ) );
+					echo '<p>' . esc_html__( 'Export contacts with active consent from the selected file or package. MailerLite export uses no API credentials.', 'vaultweave' ) . '</p></details>';
+					continue;
+				}
 				self::vwv_check( 'enabled', __( 'Enable this connection', 'vaultweave' ), $row['enabled'] );
 				if ( 'audience' === $family ) {
 					self::vwv_field( 'account', __( 'Service account ID', 'vaultweave' ), $config['account'] ?? '' );
@@ -518,9 +531,9 @@ final class VWV_Audience_UI {
 		foreach ( $read['warnings'] as $warning ) {
 			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $warning ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p></div>';
 		}
-		foreach ( $read['providers'] as $providers ) {
+		foreach ( $read['providers'] as $family => $providers ) {
 			foreach ( $providers as $provider => $row ) {
-				if ( $row['enabled'] ) {
+				if ( $row['enabled'] && ! ( 'audience' === $family && 'mailerlite' === $provider ) ) {
 					echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( self::vwv_name( $provider ) ) . ': ' . esc_html__( 'Live account, callback and permission validation is required before relying on this enabled connection. Missing setup cannot grant access.', 'vaultweave' ) . '</p><p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations' ) ) . '">' . esc_html__( 'Configure integrations', 'vaultweave' ) . '</a></p></div>';
 				}
 			}
@@ -669,7 +682,12 @@ final class VWV_Audience_UI {
 			return;
 		}
 		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Connected social accounts', 'vaultweave' ) . '</h3>';
+		$intents = array( 'link' );
 		if ( 0 === get_current_user_id() ) {
+			$intents = array( 'login' );
+			if ( VWV_Audience_Runtime::vwv_registration_available() ) {
+				$intents[] = 'register';
+			}
 			self::vwv_form( 'guest' );
 			self::vwv_submit( __( 'Start secure sign-in session', 'vaultweave' ) );
 		}
@@ -678,7 +696,7 @@ final class VWV_Audience_UI {
 			if ( ! is_array( $config ) ) {
 				continue;
 			}
-			foreach ( true === $config['enabled'] ? ( get_current_user_id() ? array( 'link' ) : array( 'login', 'register' ) ) : array() as $intent ) {
+			foreach ( true === $config['enabled'] ? $intents : array() as $intent ) {
 				self::vwv_form(
 					'social_begin',
 					array(

@@ -47,56 +47,7 @@ final class VWV_Bots {
 	 * @return array|WP_Error Private handle, continuation and original expiry or denial.
 	 */
 	public static function vwv_prepare( string $provider, string $challenge, string $action, string $subject, array $config, array $binding, string $guest_session = '', string $continuation = '' ): array|WP_Error {
-		self::$vwv_candidate_message = __( 'Bot verification could not be completed. Refresh the challenge and try again. Protected access remains subject to its normal rules.', 'vaultweave' );
-		$input_config                = $config;
-		if ( ! self::vwv_scalars( $config ) || ! self::vwv_binding( $binding ) || 16 <= count( self::$vwv_preparations ) ) {
-			return self::vwv_error( 'preparation' );
-		}
-		$config = self::vwv_config( $provider, $config );
-		if ( is_wp_error( $config ) || ! $config['enabled'] ) {
-			return is_wp_error( $config ) ? $config : self::vwv_error( 'disabled' );
-		}
-		$entry = self::vwv_entry( $provider, $challenge, $config, $guest_session );
-		$user  = wp_get_current_user();
-		$actor = self::vwv_actor( $guest_session );
-		if ( is_wp_error( $entry ) || is_wp_error( $actor ) || ! $user instanceof WP_User || ( $GLOBALS['current_user'] ?? null ) !== $user || $user->ID !== $actor['actor'] || $action !== $entry['action'] || $subject !== $entry['subject'] || time() + 60 < $entry['expires'] ) {
-			return self::vwv_error( 'preparation' );
-		}
-		$cookie = self::vwv_cookie();
-		if ( is_wp_error( $cookie ) ) {
-			return $cookie;
-		}
-		$continuing = '' !== $continuation;
-		if ( $continuing ) {
-			if ( 'download' !== $action || 'consumed' !== $entry['phase'] || ! self::vwv_hex( $continuation, 64 ) || ! self::vwv_transfer( $entry, $binding, hash( 'sha256', $continuation ) ) ) {
-				return self::vwv_error( 'continuation' );
-			}
-		} elseif ( 'verified' !== $entry['phase'] || isset( $entry['transfer'] ) ) {
-			return self::vwv_error( 'replay' );
-		} elseif ( 'download' === $action ) {
-			$continuation = bin2hex( random_bytes( 32 ) );
-		}
-		$handle = bin2hex( random_bytes( 16 ) );
-
-		self::$vwv_preparations[ $handle ] = array(
-			'provider'   => $provider,
-			'key'        => hash( 'sha256', $challenge ),
-			'entry'      => $entry,
-			'config'     => $input_config,
-			'binding'    => $binding,
-			'user'       => $user,
-			'actor'      => $actor,
-			'cookie'     => $cookie,
-			'salt'       => wp_salt( 'auth' ),
-			'continuing' => $continuing,
-			'digest'     => '' === $continuation ? '' : hash( 'sha256', $continuation ),
-		);
-		return array(
-			'handle'                  => $handle,
-			'continuation'            => $continuation,
-			'expires'                 => $entry['expires'],
-			'requires_current_policy' => true,
-		);
+		return self::vwv_prepare_entry( $provider, $challenge, $action, $subject, $config, $binding, $guest_session, $continuation, false );
 	}
 
 	/**
@@ -170,11 +121,12 @@ final class VWV_Bots {
 	 * @param array  $binding Current trusted logical operation digests.
 	 * @param string $guest_session Current genuine guest context or empty.
 	 * @param bool   $continuing Whether only consumed transfer evidence is intended.
+	 * @param bool   $read_only Whether this is the non-consuming HEAD check.
 	 * @return array|WP_Error Private matched preparation or denial.
 	 */
-	private static function vwv_candidate( array $state, string $handle, array $config, array $binding, string $guest_session, bool $continuing ): array|WP_Error {
+	private static function vwv_candidate( array $state, string $handle, array $config, array $binding, string $guest_session, bool $continuing, bool $read_only = false ): array|WP_Error {
 		$prepared = self::$vwv_preparations[ $handle ] ?? null;
-		if ( ! is_array( $prepared ) || ( array_key_exists( 'bots', $state ) && null !== ReflectionReference::fromArrayElement( $state, 'bots' ) ) || ! self::vwv_binding( $binding ) || ! self::vwv_scalars( $config ) || ! self::vwv_namespace( $state['bots'] ?? null ) || $continuing !== $prepared['continuing'] ) {
+		if ( ! is_array( $prepared ) || ( array_key_exists( 'bots', $state ) && null !== ReflectionReference::fromArrayElement( $state, 'bots' ) ) || ! self::vwv_binding( $binding ) || ! self::vwv_scalars( $config ) || ! self::vwv_namespace( $state['bots'] ?? null ) || $continuing !== $prepared['continuing'] || $read_only !== $prepared['read_only'] ) {
 			return self::vwv_candidate_error( 'preparation' );
 		}
 		$user   = $GLOBALS['current_user'] ?? null;
@@ -480,9 +432,10 @@ final class VWV_Bots {
 	 * @param string $token Untrusted widget response, never persisted raw.
 	 * @param array  $config Trusted current configuration and secrets.
 	 * @param string $guest_session Optional main-owned guest context, default empty.
+	 * @param array  $expected Optional exact native action and subject.
 	 * @return array|WP_Error Scoped evidence only, never a file grant.
 	 */
-	public static function vwv_verify( string $provider, string $challenge, string $token, array $config, string $guest_session = '' ): array|WP_Error {
+	public static function vwv_verify( string $provider, string $challenge, string $token, array $config, string $guest_session = '', array $expected = array() ): array|WP_Error {
 		$config = self::vwv_config( $provider, $config );
 		if ( is_wp_error( $config ) || ! $config['enabled'] ) {
 			return is_wp_error( $config ) ? $config : self::vwv_disabled( $provider );
@@ -490,6 +443,9 @@ final class VWV_Bots {
 		$entry = self::vwv_entry( $provider, $challenge, $config, $guest_session );
 		if ( is_wp_error( $entry ) || ! self::vwv_text( $token, 'turnstile' === $provider ? 2048 : 16384 ) || 'issued' !== $entry['phase'] ) {
 			return is_wp_error( $entry ) ? $entry : self::vwv_error( 'token' );
+		}
+		if ( $expected && ( array_keys( $expected ) !== array( 'action', 'subject' ) || $entry['action'] !== $expected['action'] || $entry['subject'] !== $expected['subject'] ) ) {
+			return self::vwv_error( 'stale' );
 		}
 		$key       = hash( 'sha256', $challenge );
 		$token_key = hash_hmac( 'sha256', $provider . ':' . $token, wp_salt( 'auth' ) );
@@ -910,5 +866,159 @@ final class VWV_Bots {
 			}
 		}
 		return $entry;
+	}
+
+	/**
+	 * Prepares already verified evidence for a non-consuming download HEAD.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Current provider.
+	 * @param string $challenge Exact held challenge.
+	 * @param string $subject Exact current subject.
+	 * @param array  $config Trusted current provider configuration.
+	 * @param array  $binding Exact native scope, source and selection digests.
+	 * @param string $guest_session Current native guest continuity, when applicable.
+	 * @return string|WP_Error Request-local read-only handle or denial.
+	 */
+	public static function vwv_prepare_head( string $provider, string $challenge, string $subject, array $config, array $binding, string $guest_session = '' ): string|WP_Error {
+		$prepared = self::vwv_prepare_entry( $provider, $challenge, 'download', $subject, $config, $binding, $guest_session, '', true );
+		return $prepared instanceof WP_Error ? $prepared : $prepared['handle'];
+	}
+
+	/**
+	 * Captures the exact verified entry for the requested operation mode.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Approved provider.
+	 * @param string $challenge Existing verified or consumed challenge.
+	 * @param string $action Current native action.
+	 * @param string $subject Current native subject.
+	 * @param array  $config Trusted current provider configuration.
+	 * @param array  $binding Exact native scope, source and selection digests.
+	 * @param string $guest_session Current native guest continuity, when applicable.
+	 * @param string $continuation Existing secret for an ordinary continuing transfer.
+	 * @param bool   $read_only Whether this handle is restricted to download HEAD.
+	 * @return array|WP_Error Request-local preparation or denial.
+	 */
+	private static function vwv_prepare_entry( string $provider, string $challenge, string $action, string $subject, array $config, array $binding, string $guest_session, string $continuation, bool $read_only ): array|WP_Error {
+		self::$vwv_candidate_message = __( 'Bot verification could not be completed. Refresh the challenge and try again. Protected access remains subject to its normal rules.', 'vaultweave' );
+		$input_config                = $config;
+		if ( ! self::vwv_scalars( $config ) || ! self::vwv_binding( $binding ) || 16 <= count( self::$vwv_preparations ) ) {
+			return self::vwv_error( 'preparation' );
+		}
+		$config = self::vwv_config( $provider, $config );
+		if ( is_wp_error( $config ) || ! $config['enabled'] ) {
+			return is_wp_error( $config ) ? $config : self::vwv_error( 'disabled' );
+		}
+		$entry = self::vwv_entry( $provider, $challenge, $config, $guest_session );
+		$user  = wp_get_current_user();
+		$actor = self::vwv_actor( $guest_session );
+		if ( is_wp_error( $entry ) || is_wp_error( $actor ) || ! $user instanceof WP_User || ( $GLOBALS['current_user'] ?? null ) !== $user || $user->ID !== $actor['actor'] || $action !== $entry['action'] || $subject !== $entry['subject'] || time() + 60 < $entry['expires'] ) {
+			return self::vwv_error( 'preparation' );
+		}
+		$cookie = self::vwv_cookie();
+		if ( is_wp_error( $cookie ) ) {
+			return $cookie;
+		}
+		$continuing = '' !== $continuation;
+		if ( $continuing ) {
+			if ( 'download' !== $action || 'consumed' !== $entry['phase'] || ! self::vwv_hex( $continuation, 64 ) || ! self::vwv_transfer( $entry, $binding, hash( 'sha256', $continuation ) ) ) {
+				return self::vwv_error( 'continuation' );
+			}
+		} elseif ( 'verified' !== $entry['phase'] || isset( $entry['transfer'] ) ) {
+			return self::vwv_error( 'replay' );
+		} elseif ( 'download' === $action && ! $read_only ) {
+			$continuation = bin2hex( random_bytes( 32 ) );
+		}
+		$handle = bin2hex( random_bytes( 16 ) );
+
+		self::$vwv_preparations[ $handle ] = array(
+			'provider'   => $provider,
+			'key'        => hash( 'sha256', $challenge ),
+			'entry'      => $entry,
+			'config'     => $input_config,
+			'binding'    => $binding,
+			'user'       => $user,
+			'actor'      => $actor,
+			'cookie'     => $cookie,
+			'salt'       => wp_salt( 'auth' ),
+			'continuing' => $continuing,
+			'read_only'  => $read_only,
+			'digest'     => '' === $continuation ? '' : hash( 'sha256', $continuation ),
+		);
+		return array(
+			'handle'                  => $handle,
+			'continuation'            => $continuation,
+			'expires'                 => $entry['expires'],
+			'requires_current_policy' => true,
+		);
+	}
+
+	/**
+	 * Checks verified download HEAD evidence against the supplied Admission state.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current Admission snapshot.
+	 * @param string $handle Exact request-local HEAD preparation.
+	 * @param array  $config Current trusted provider configuration.
+	 * @param array  $binding Current native scope, source and selection digests.
+	 * @param string $guest_session Current native guest continuity, when applicable.
+	 * @return true|WP_Error Current evidence or denial. No state is proposed.
+	 */
+	public static function vwv_verified_state( array $state, string $handle, array $config, array $binding, string $guest_session = '' ): true|WP_Error {
+		$prepared = self::vwv_candidate( $state, $handle, $config, $binding, $guest_session, false, true );
+		return $prepared instanceof WP_Error ? $prepared : true;
+	}
+
+	/**
+	 * Observes one exact signed-in Download challenge without provider or state writes.
+	 *
+	 * @since 1.0.0
+	 * @param array  $state Current Admission state.
+	 * @param string $provider Current native provider.
+	 * @param string $challenge Exact held native challenge.
+	 * @param string $subject Exact server-owned Download subject.
+	 * @param array  $config Current trusted provider configuration.
+	 * @return array|WP_Error Pending or ready until native expiry, with public widget only when pending.
+	 */
+	public static function vwv_download_observe_state( array $state, string $provider, string $challenge, string $subject, array $config ): array|WP_Error {
+		$config = self::vwv_config( $provider, $config );
+		$actor  = self::vwv_actor( '' );
+		$bots   = $state['bots'] ?? null;
+		if ( $config instanceof WP_Error || ! $config['enabled'] || $actor instanceof WP_Error || 0 >= $actor['actor'] || ! self::vwv_hex( $challenge, 64 ) || ! self::vwv_namespace( $bots ) ) {
+			return self::vwv_candidate_error( 'session' );
+		}
+		$entry = self::vwv_checked_entry( $bots, hash( 'sha256', $challenge ), $provider, $actor, self::vwv_fingerprint( $provider, $config ) );
+		if ( $entry instanceof WP_Error || 'download' !== $entry['action'] || $subject !== $entry['subject'] || ! in_array( $entry['phase'], array( 'issued', 'verified' ), true ) ) {
+			return self::vwv_candidate_error( 'session' );
+		}
+		$pending = 'issued' === $entry['phase'];
+		return array(
+			'status'  => $pending ? 'pending' : 'ready',
+			'expires' => $entry['expires'],
+			'widget'  => $pending ? self::vwv_widget( $provider, 'download', $challenge, $config ) : null,
+		);
+	}
+
+	/**
+	 * Projects only the public fields for an existing native provider widget.
+	 *
+	 * @since 1.0.0
+	 * @param string $provider Exact provider.
+	 * @param string $action Exact native action.
+	 * @param string $challenge Exact native challenge.
+	 * @param array  $config Checked provider configuration.
+	 * @return array Exact public widget fields.
+	 */
+	private static function vwv_widget( string $provider, string $action, string $challenge, array $config ): array {
+		$action_supported = 'turnstile' === $provider || ( 'enterprise' === $config['mode'] && 'score' === $config['key_type'] );
+		return array(
+			'provider' => $provider,
+			'site_key' => $config['site_key'],
+			'mode'     => $config['mode'],
+			'key_type' => $config['key_type'],
+			'action'   => $action_supported ? 'vwv_' . $action : '',
+			'cdata'    => 'turnstile' === $provider ? $challenge : '',
+		);
 	}
 }

@@ -555,7 +555,26 @@ final class VWV_Vault {
 				return new WP_Error( 'vwv_upload_publication', __( 'The private upload publication is no longer authorized.', 'vaultweave' ) );
 			}
 		}
-		return is_wp_error( $saved ) ? $saved : $id;
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+		$published = VWV_Store::vwv_record( $id );
+		if ( is_array( $published ) && 'pending_review' === ( $published['status'] ?? null ) ) {
+			return $id;
+		}
+		$state = VWV_Admission::vwv_read();
+		if ( is_array( $state ) && ( empty( $state['file_services']['encryption'] ) || empty( $state['file_services']['auto_encrypt'] ) ) ) {
+			return $id;
+		}
+		$selection = array();
+		foreach ( $record['versions'][ $version ]['members'] as $member ) {
+			$selection[] = array(
+				'version' => $version,
+				'member'  => $member['id'],
+			);
+		}
+		$encrypted = VWV_File_Runtime::vwv_automatic( $id, $selection );
+		return is_wp_error( $encrypted ) ? new WP_Error( 'vwv_automatic_encryption_review', __( 'The file was saved. Automatic encryption needs review; do not repeat the import.', 'vaultweave' ), array( 'file' => $id ) ) : $id;
 	}
 
 
@@ -881,8 +900,9 @@ final class VWV_Vault {
 		if ( is_wp_error( $filesystem ) ) {
 			return $filesystem;
 		}
-		foreach ( $request['sources'] as $source ) {
-			$authority = VWV_Source_Runtime::vwv_verify_import( $proof );
+		// Verify the complete inventory again before publication, and each member immediately before its copy.
+		foreach ( $request['sources'] as $source_index => $source ) {
+			$authority = VWV_Source_Runtime::vwv_verify_import( $proof, $source_index );
 			$version   = $manifest['integration']['import']['versions'][ $source['version'] ];
 			$member    = $manifest['integration']['import']['members'][ $source['version'] ][ $source['member'] ];
 			$path      = self::vwv_root() . '/' . $version . '/' . $member . '.bin';
@@ -980,35 +1000,40 @@ final class VWV_Vault {
 		}
 		$manifest['status']                            = $request['review'] ? 'pending' : 'protected';
 		$manifest['integration']['import']['complete'] = true;
-		$saved = VWV_Store::vwv_notice_record(
-			$id,
-			static function ( $candidate ) use ( $initial, $manifest, $proof, $id, $existing, $request ) {
-				$state = VWV_Admission::vwv_read();
-				if ( $candidate !== $initial || is_wp_error( $state ) || is_wp_error( VWV_Source_Runtime::vwv_import_authority( $proof, $state, $id ) ) || ( $state['policies'][ $id ] ?? null ) !== $request['row']['policy']['file'] ) {
-					return new WP_Error( 'vwv_document_changed', __( 'The source, policy or pending file changed before publication.', 'vaultweave' ) );
-				}
-				if ( $existing ) {
-					$integration = $candidate['integration'];
-					unset( $integration['import_pending'] );
-					$integration['import'] = $manifest['integration']['import'];
-					return array(
-						'versions'    => $manifest['versions'],
-						'current'     => $manifest['current'],
-						'integration' => $integration,
-					);
-				}
+		$transition                                    = static function ( $candidate ) use ( $initial, $manifest, $proof, $id, $existing, $request ) {
+			$state = VWV_Admission::vwv_read();
+			if ( $candidate !== $initial || is_wp_error( $state ) || is_wp_error( VWV_Source_Runtime::vwv_import_authority( $proof, $state, $id ) ) || ( $state['policies'][ $id ] ?? null ) !== $request['row']['policy']['file'] ) {
+				return new WP_Error( 'vwv_document_changed', __( 'The source, policy or pending file changed before publication.', 'vaultweave' ) );
+			}
+			if ( $existing ) {
+				$integration = $candidate['integration'];
+				unset( $integration['import_pending'] );
+				$integration['import'] = $manifest['integration']['import'];
 				return array(
-					'status'      => $manifest['status'],
-					'integration' => $manifest['integration'],
+					'versions'    => $manifest['versions'],
+					'current'     => $manifest['current'],
+					'integration' => $integration,
 				);
-			},
-			array(
-				'kind'      => $existing ? 'edit' : 'upload',
-				'operation' => 'import:' . $request['operation'],
-				'first'     => ! $existing,
-				'proof'     => $proof,
-			)
-		);
+			}
+			return array(
+				'status'      => $manifest['status'],
+				'integration' => $manifest['integration'],
+			);
+		};
+		if ( ! $existing && 'package' === $request['row']['kind'] && array() === $manifest['versions'] && '' === $manifest['current'] && is_array( $manifest['integration']['package'] ?? null ) && ! is_wp_error( VWV_Packages::vwv_validate( $manifest['integration']['package'] ) ) ) {
+			$saved = VWV_Store::vwv_mutate_record( $id, $transition );
+		} else {
+			$saved = VWV_Store::vwv_notice_record(
+				$id,
+				$transition,
+				array(
+					'kind'      => $existing ? 'edit' : 'upload',
+					'operation' => 'import:' . $request['operation'],
+					'first'     => ! $existing,
+					'proof'     => $proof,
+				)
+			);
+		}
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
 		}
@@ -1475,5 +1500,409 @@ final class VWV_Vault {
 		}
 		$fields = array( 'file', 'user', 'mode', 'token_digest', 'revoked', 'starts', 'expires', 'max_uses', 'password_id' );
 		return hash( 'sha256', wp_json_encode( array_intersect_key( $grant, array_flip( $fields ) ) ) ) === $forms['fingerprint'];
+	}
+
+	/**
+	 * Accounts for every native payload and physical entry without changing it.
+	 *
+	 * Known encrypted members retain their original ciphertext and key envelopes;
+	 * the existing read-only storage resolver validates them without decrypting.
+	 * This observation grants no authority and requires the caller's live fence.
+	 *
+	 * @since 1.0.0
+	 * @param array $inventory Complete Store publication inventory, never browser data.
+	 * @param array $context Exact original Runtime request context.
+	 * @param float $deadline Original absolute microtime deadline, never renewed.
+	 * @return true|WP_Error Complete physical reference closure or safe refusal.
+	 */
+	public static function vwv_import_artifact_inventory( array $inventory, array $context, $deadline ) {
+		set_error_handler(
+			static function () {
+				throw new RuntimeException( 'Incomplete publication observation.' );
+			}
+		);
+		try {
+			if ( array_keys( $inventory ) !== array( 'schema', 'operation', 'records', 'selected', 'append' ) || 1 !== $inventory['schema'] || ! is_string( $inventory['operation'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $inventory['operation'] ) || ! is_array( $inventory['records'] ) || ! array_is_list( $inventory['records'] ) || count( $inventory['records'] ) > 5000 || ! is_array( $inventory['selected'] ) || ! array_is_list( $inventory['selected'] ) || ! self::vwv_import_artifact_time( $deadline ) || ( ( array_key_exists( 'target', $context ) && array() !== $context['target'] ) ? ( ! is_array( $inventory['append'] ) || ( $inventory['append']['target'] ?? null ) !== $context['target'] ) : null !== $inventory['append'] ) ) {
+				return self::vwv_import_artifact_error();
+			}
+			$root = realpath( self::vwv_root() );
+			if ( false === $root || is_link( self::vwv_root() ) || ! is_dir( $root ) || wp_normalize_path( $root ) !== untrailingslashit( wp_normalize_path( self::vwv_root() ) ) ) {
+				return self::vwv_import_artifact_error();
+			}
+			$root        = wp_normalize_path( $root );
+			$references  = array();
+			$directories = array(
+				''                        => true,
+				'encrypted'               => true,
+				'incoming'                => true,
+				'packages'                => true,
+				'file-services-workspace' => true,
+			);
+			$ids         = array();
+			foreach ( $inventory['records'] as $entry ) {
+				if ( ! is_array( $entry ) || array_keys( $entry ) !== array( 'post', 'record' ) || ! is_array( $entry['post'] ) || array_keys( $entry['post'] ) !== array( 'id', 'type', 'status', 'name', 'author', 'title', 'content' ) || ! is_int( $entry['post']['id'] ) || $entry['post']['id'] < 1 || isset( $ids[ $entry['post']['id'] ] ) || 'vwv_file' !== $entry['post']['type'] || ! is_array( $entry['record'] ) ) {
+					return self::vwv_import_artifact_error();
+				}
+				$ids[ $entry['post']['id'] ] = true;
+				$result                      = self::vwv_import_artifact_references( $entry['post']['id'], $entry['record'], $references, $directories, $root, $deadline );
+				if ( is_wp_error( $result ) ) {
+					return $result;
+				}
+				$pending = $entry['record']['integration']['import_pending'] ?? null;
+				if ( null !== $pending ) {
+					if ( ! is_array( $pending ) || ! is_array( $pending['manifest'] ?? null ) ) {
+						return self::vwv_import_artifact_error();
+					}
+					$result = self::vwv_import_artifact_references( $entry['post']['id'], $pending['manifest'], $references, $directories, $root, $deadline );
+					if ( is_wp_error( $result ) ) {
+						return $result;
+					}
+				}
+			}
+			foreach ( $inventory['selected'] as $id ) {
+				if ( ! is_int( $id ) || ! isset( $ids[ $id ] ) ) {
+					return self::vwv_import_artifact_error();
+				}
+			}
+			if ( null !== $inventory['append'] && ( ! is_array( $inventory['append']['entry'] ?? null ) || ! in_array( $inventory['append']['entry'], $inventory['records'], true ) ) ) {
+				return self::vwv_import_artifact_error();
+			}
+			$before = self::vwv_import_artifact_tree( $root, $directories, $deadline );
+			if ( is_wp_error( $before ) ) {
+				return $before;
+			}
+			$observed = array();
+			foreach ( $before as $relative => $identity ) {
+				if ( 'directory' === $identity['type'] ) {
+					continue;
+				}
+				if ( isset( $references[ $relative ] ) ) {
+					$reference = $references[ $relative ];
+					$hash      = self::vwv_import_artifact_hash( $root . '/' . $relative, $root, $reference['size'], $deadline );
+					if ( ! is_string( $hash ) || ! hash_equals( $reference['sha256'], $hash ) ) {
+						return self::vwv_import_artifact_error();
+					}
+					$observed[ $relative ] = true;
+				} elseif ( ! self::vwv_import_artifact_boundary( $root, $relative, $deadline ) && ! self::vwv_import_artifact_unrelated( $relative ) ) {
+					return self::vwv_import_artifact_error();
+				}
+			}
+			if ( count( $observed ) !== count( $references ) || array_diff_key( $references, $observed ) ) {
+				return self::vwv_import_artifact_error();
+			}
+			$after = self::vwv_import_artifact_tree( $root, $directories, $deadline );
+			return ! is_wp_error( $after ) && $before === $after && self::vwv_import_artifact_time( $deadline ) ? true : self::vwv_import_artifact_error();
+		} catch ( Throwable $error ) {
+			return self::vwv_import_artifact_error();
+		} finally {
+			restore_error_handler();
+		}
+	}
+
+	/**
+	 * Maps immutable native and pending identities to unique physical storage.
+	 *
+	 * @since 1.0.0
+	 * @param int    $file Native file identity.
+	 * @param array  $record Complete validated native or explicitly pending manifest.
+	 * @param array  $references Shared exact physical reference map.
+	 * @param array  $directories Shared set of supported physical directory identities.
+	 * @param string $root Canonical private root.
+	 * @param float  $deadline Original absolute deadline.
+	 * @return true|WP_Error Complete member map or unsupported storage state.
+	 */
+	private static function vwv_import_artifact_references( $file, array $record, array &$references, array &$directories, $root, $deadline ) {
+		if ( 1 !== ( $record['schema'] ?? null ) || ! is_array( $record['versions'] ?? null ) || ! is_string( $record['status'] ?? null ) || ( isset( $record['integration'] ) && ! is_array( $record['integration'] ) ) ) {
+			return self::vwv_import_artifact_error();
+		}
+		$services = $record['integration']['file_services'] ?? array();
+		if ( ! is_array( $services ) || ( array_key_exists( 'storage', $services ) && ! is_array( $services['storage'] ) ) ) {
+			return self::vwv_import_artifact_error();
+		}
+		$storage = $services['storage'] ?? array();
+		$used    = array();
+		foreach ( $record['versions'] as $version => $definition ) {
+			if ( ! is_string( $version ) || ! preg_match( '/^[a-f0-9]{24}$/D', $version ) || ! is_array( $definition ) || ( $definition['id'] ?? null ) !== $version || ! is_array( $definition['members'] ?? null ) || ! array_is_list( $definition['members'] ) || ! $definition['members'] ) {
+				return self::vwv_import_artifact_error();
+			}
+			$directories[ $version ] = true;
+			foreach ( $definition['members'] as $member ) {
+				if ( ! self::vwv_valid_member( $member ) || ! str_starts_with( $member['path'], $version . '/' ) || $member['size'] > 17179869184 || ! self::vwv_import_artifact_time( $deadline ) ) {
+					return self::vwv_import_artifact_error();
+				}
+				$key      = $version . ':' . $member['id'];
+				$relative = $member['path'];
+				$size     = $member['size'];
+				$hash     = $member['sha256'];
+				$stored   = array_key_exists( $key, $storage ) ? $storage[ $key ] : null;
+				if ( array_key_exists( $key, $storage ) && null === $stored ) {
+					return self::vwv_import_artifact_error();
+				}
+				if ( null !== $stored ) {
+					if ( 'protected' !== $record['status'] || ! class_exists( 'VWV_File_Services' ) ) {
+						return self::vwv_import_artifact_error();
+					}
+					$source = VWV_File_Services::vwv_storage( $file, $version, $member['id'] );
+					if ( is_wp_error( $source ) || ! is_array( $source ) || $source['file'] !== $file || $source['version'] !== $version || $source['member'] !== $member || $source['storage'] !== $stored || ! is_array( $stored ) || ! is_string( $stored['path'] ?? null ) || ! preg_match( '#^encrypted/[a-f0-9]{24}/[a-f0-9]{24}\.bin$#D', $stored['path'] ) || ! is_int( $stored['size'] ?? null ) || $stored['size'] < 57 || $stored['size'] > 17179869184 || ! is_string( $stored['sha256'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $stored['sha256'] ) || $source['path'] !== $root . '/' . $stored['path'] || ! self::vwv_import_artifact_time( $deadline ) ) {
+						return self::vwv_import_artifact_error();
+					}
+					$relative                            = $stored['path'];
+					$size                                = $stored['size'];
+					$hash                                = $stored['sha256'];
+					$used[ $key ]                        = true;
+					$directories[ dirname( $relative ) ] = true;
+				}
+				$reference = array(
+					'owner'  => array( $file, $version, $member['id'] ),
+					'size'   => $size,
+					'sha256' => $hash,
+				);
+				if ( isset( $references[ $relative ] ) && $references[ $relative ] !== $reference ) {
+					return self::vwv_import_artifact_error();
+				}
+				$references[ $relative ] = $reference;
+				if ( count( $references ) > 20000 ) {
+					return self::vwv_import_artifact_error();
+				}
+			}
+		}
+		if ( array_diff_key( $storage, $used ) ) {
+			return self::vwv_import_artifact_error();
+		}
+		if ( array_key_exists( 'publication', $services ) ) {
+			$receipt = $services['publication'];
+			if ( ! is_array( $receipt ) || array_keys( $receipt ) !== array( 'schema', 'claim', 'revision', 'operation', 'version', 'member', 'binding', 'target', 'size', 'sha256', 'phase' ) || 1 !== $receipt['schema'] || 'complete' !== $receipt['phase'] || ! is_string( $receipt['claim'] ) || ! preg_match( '/^[a-f0-9]{32}$/D', $receipt['claim'] ) || ! is_int( $receipt['revision'] ) || $receipt['revision'] < 1 || ! in_array( $receipt['operation'], array( 'encrypt', 'restore', 'rewrap' ), true ) || ! is_string( $receipt['version'] ) || ! is_string( $receipt['member'] ) || ! is_string( $receipt['target'] ) || ! isset( $references[ $receipt['target'] ] ) || array( $file, $receipt['version'], $receipt['member'] ) !== $references[ $receipt['target'] ]['owner'] || $references[ $receipt['target'] ]['size'] !== $receipt['size'] || $references[ $receipt['target'] ]['sha256'] !== $receipt['sha256'] ) {
+				return self::vwv_import_artifact_error();
+			}
+			$member = null;
+			foreach ( $record['versions'][ $receipt['version'] ]['members'] ?? array() as $candidate ) {
+				if ( $candidate['id'] === $receipt['member'] ) {
+					$member = $candidate;
+				}
+			}
+			if ( ! is_array( $member ) || hash( 'sha256', wp_json_encode( array( $file, $receipt['version'], $member['id'], $member['size'], $member['sha256'] ) ) ) !== $receipt['binding'] ) {
+				return self::vwv_import_artifact_error();
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Enumerates every physical entry, refusing aliases and unknown directories.
+	 *
+	 * @since 1.0.0
+	 * @param string $root Canonical private root.
+	 * @param array  $directories Exact supported directory set from native references.
+	 * @param float  $deadline Original absolute deadline.
+	 * @return array|WP_Error Sorted full path/stat inventory or incomplete traversal.
+	 */
+	private static function vwv_import_artifact_tree( $root, array $directories, $deadline ) {
+		$pending = array( '' );
+		$result  = array();
+		clearstatcache( true, $root );
+		$root_stat = lstat( $root );
+		if ( ! is_array( $root_stat ) ) {
+			return self::vwv_import_artifact_error();
+		}
+		$result[''] = array( 'type' => 'directory' );
+		foreach ( array( 'dev', 'ino', 'mode', 'nlink', 'size', 'mtime', 'ctime' ) as $field ) {
+			$result[''][ $field ] = $root_stat[ $field ];
+		}
+		try {
+			while ( $pending ) {
+				$relative = array_pop( $pending );
+				$path     = '' === $relative ? $root : $root . '/' . $relative;
+				if ( ! self::vwv_import_artifact_time( $deadline ) || ( ! isset( $directories[ $relative ] ) && ! self::vwv_import_artifact_unrelated( $relative, true ) ) || ! is_dir( $path ) || is_link( $path ) || wp_normalize_path( realpath( $path ) ) !== $path ) {
+					return self::vwv_import_artifact_error();
+				}
+				$iterator = new DirectoryIterator( $path );
+				foreach ( $iterator as $entry ) {
+					if ( $entry->isDot() ) {
+						continue;
+					}
+					$name  = $entry->getFilename();
+					$child = '' === $relative ? $name : $relative . '/' . $name;
+					$full  = $root . '/' . $child;
+					if ( count( $result ) >= 20000 || strlen( $child ) > 512 || ! self::vwv_import_artifact_time( $deadline ) || $entry->isLink() || wp_normalize_path( realpath( $full ) ) !== $full ) {
+						return self::vwv_import_artifact_error();
+					}
+					clearstatcache( true, $full );
+					$stat = lstat( $full );
+					if ( ! is_array( $stat ) || ( ! $entry->isFile() && ! $entry->isDir() ) || ( $entry->isFile() && ( 1 !== $stat['nlink'] || ! self::vwv_contained( $full, $root ) ) ) ) {
+						return self::vwv_import_artifact_error();
+					}
+					$identity = array( 'type' => $entry->isDir() ? 'directory' : 'file' );
+					foreach ( array( 'dev', 'ino', 'mode', 'nlink', 'size', 'mtime', 'ctime' ) as $field ) {
+						$identity[ $field ] = $stat[ $field ];
+					}
+					$result[ $child ] = $identity;
+					if ( $entry->isDir() ) {
+						if ( ! isset( $directories[ $child ] ) && ! self::vwv_import_artifact_unrelated( $child, true ) ) {
+							return self::vwv_import_artifact_error();
+						}
+						$pending[] = $child;
+					}
+				}
+			}
+		} catch ( Throwable $error ) {
+			return self::vwv_import_artifact_error();
+		}
+		ksort( $result, SORT_STRING );
+		return $result;
+	}
+
+	/**
+	 * Hashes one exact regular payload with a deadline check between each chunk.
+	 *
+	 * @since 1.0.0
+	 * @param string $path Exact contained physical path.
+	 * @param string $root Canonical private root.
+	 * @param int    $size Expected complete byte count, at most sixteen GiB.
+	 * @param float  $deadline Original absolute deadline.
+	 * @return string|false Exact SHA-256 digest or incomplete observation.
+	 */
+	private static function vwv_import_artifact_hash( $path, $root, $size, $deadline ) {
+		if ( ! is_int( $size ) || $size < 0 || $size > 17179869184 || ! self::vwv_contained( $path, $root ) || ! self::vwv_import_artifact_time( $deadline ) ) {
+			return false;
+		}
+		try {
+			$reader = new SplFileObject( $path, 'rb' );
+			$before = $reader->fstat();
+			if ( ! is_array( $before ) || 1 !== $before['nlink'] || $before['size'] !== $size ) {
+				return false;
+			}
+			$hash  = hash_init( 'sha256' );
+			$bytes = 0;
+			while ( ! $reader->eof() ) {
+				if ( ! self::vwv_import_artifact_time( $deadline ) ) {
+					return false;
+				}
+				$chunk = $reader->fread( 1048576 );
+				if ( ! is_string( $chunk ) || ( '' === $chunk && ! $reader->eof() ) ) {
+					return false;
+				}
+				$bytes += strlen( $chunk );
+				if ( $bytes > $size ) {
+					return false;
+				}
+				hash_update( $hash, $chunk );
+			}
+			$after = $reader->fstat();
+			clearstatcache( true, $path );
+			$named = lstat( $path );
+			foreach ( array( 'dev', 'ino', 'mode', 'nlink', 'size', 'mtime', 'ctime' ) as $field ) {
+				if ( ! is_array( $after ) || ! is_array( $named ) || $before[ $field ] !== $after[ $field ] || $after[ $field ] !== $named[ $field ] ) {
+					return false;
+				}
+			}
+			return $bytes === $size && self::vwv_contained( $path, $root ) && self::vwv_import_artifact_time( $deadline ) ? hash_final( $hash ) : false;
+		} catch ( Throwable $error ) {
+			return false;
+		}
+	}
+
+	/**
+	 * Recognizes only exact original nonpayload boundary and workspace artifacts.
+	 *
+	 * @since 1.0.0
+	 * @param string $root Canonical private root.
+	 * @param string $relative Complete observed relative file path.
+	 * @param float  $deadline Original absolute deadline.
+	 * @return bool Whether the bounded unchanged artifact belongs to this protocol.
+	 */
+	private static function vwv_import_artifact_boundary( $root, $relative, $deadline ) {
+		$rules = array( '.htaccess', 'incoming/.htaccess', 'packages/.htaccess', 'file-services-workspace/.htaccess' );
+		$limit = in_array( $relative, $rules, true ) ? 65536 : 4096;
+		if ( ! in_array( $relative, array_merge( $rules, array( '.vwv-source-fence', 'vwv-boundary.txt', 'file-services-workspace/.vwv-workspace' ) ), true ) || ! self::vwv_contained( $root . '/' . $relative, $root ) || filesize( $root . '/' . $relative ) > $limit || ! self::vwv_import_artifact_time( $deadline ) ) {
+			return false;
+		}
+		try {
+			$reader = new SplFileObject( $root . '/' . $relative, 'rb' );
+			$value  = $reader->fread( $limit + 1 );
+			if ( ! is_string( $value ) || strlen( $value ) > $limit || ! self::vwv_import_artifact_time( $deadline ) ) {
+				return false;
+			}
+			if ( in_array( $relative, $rules, true ) ) {
+				return true;
+			}
+			if ( 'vwv-boundary.txt' === $relative ) {
+				return 'VaultWeave nonsecret boundary probe' === $value;
+			}
+			if ( '.vwv-source-fence' === $relative ) {
+				$binding = array(
+					'schema' => 1,
+					'site'   => home_url( '/' ),
+					'path'   => $root . '/.vwv-source-fence',
+				);
+				return wp_json_encode(
+					array(
+						'binding'   => $binding,
+						'signature' => hash_hmac( 'sha256', VWV_Source_Runtime::vwv_digest( $binding ), wp_salt( 'auth' ) ),
+					)
+				) . "\n" === $value;
+			}
+			$marker  = json_decode( $value, true );
+			$options = wp_load_alloptions( true );
+			$site    = is_array( $options ) && is_string( $options['home'] ?? null ) ? $options['home'] : null;
+			$site    = '' === $site ? ( $options['siteurl'] ?? null ) : $site;
+			if ( ! is_string( $site ) || ! is_array( $marker ) || array_keys( $marker ) !== array( 'schema', 'binding', 'nonce', 'mac' ) || 1 !== $marker['schema'] || ! is_string( $marker['nonce'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $marker['nonce'] ) || ! is_string( $marker['mac'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $marker['mac'] ) || hash( 'sha256', wp_json_encode( array( $root, $root . '/file-services-workspace', untrailingslashit( $site ) . '/' ) ) ) !== $marker['binding'] ) {
+				return false;
+			}
+			$mac = $marker['mac'];
+			unset( $marker['mac'] );
+			return hash_equals( hash_hmac( 'sha256', wp_json_encode( $marker ), wp_salt( 'auth' ) ), $mac ) && self::vwv_import_artifact_time( $deadline );
+		} catch ( Throwable $error ) {
+			return false;
+		}
+	}
+
+	/**
+	 * Classifies nonpayload paths while preserving complete tree observation.
+	 *
+	 * Source document copies use only generated version/member binary paths.
+	 * Intake and package artifacts still receive the complete bounded tree and
+	 * identity checks, but their bytes cannot establish Source publication.
+	 * Exact workspace child directories remain fully traversed; their descendants
+	 * are not classified here, so both complete sorted trees must still match.
+	 * Known boundary markers always retain their separate validation.
+	 *
+	 * @since 1.0.0
+	 * @param string $relative Complete observed path relative to the private root.
+	 * @param bool   $directory Whether the observed entry is a directory.
+	 * @return bool Whether this path is disjoint from Source publication payloads.
+	 */
+	private static function vwv_import_artifact_unrelated( $relative, $directory = false ) {
+		$markers = array( '.htaccess', 'incoming/.htaccess', 'packages/.htaccess', 'file-services-workspace/.htaccess', '.vwv-source-fence', 'vwv-boundary.txt' );
+		if ( in_array( $relative, $markers, true ) ) {
+			return false;
+		}
+		if ( true === $directory && preg_match( '#^file-services-workspace/vwv-[a-f0-9]{32}$#D', $relative ) ) {
+			return true;
+		}
+		if ( str_starts_with( $relative, 'incoming/' ) || str_starts_with( $relative, 'packages/' ) ) {
+			return true;
+		}
+		return ! $directory && ! str_contains( $relative, '/' );
+	}
+
+	/**
+	 * Checks the unchanged finite absolute observation deadline.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $deadline Original absolute microtime boundary.
+	 * @return bool Whether another read may begin.
+	 */
+	private static function vwv_import_artifact_time( $deadline ) {
+		return ( is_float( $deadline ) || is_int( $deadline ) ) && is_finite( (float) $deadline ) && microtime( true ) < $deadline;
+	}
+
+	/**
+	 * Creates a fixed error without exporting paths, envelopes or private values.
+	 *
+	 * @since 1.0.0
+	 * @return WP_Error Complete physical publication closure remains unproved.
+	 */
+	private static function vwv_import_artifact_error() {
+		return new WP_Error( 'vwv_import_artifacts_unknown', __( 'The complete private publication artifacts could not be verified. Existing files and recovery history were retained.', 'vaultweave' ) );
 	}
 }

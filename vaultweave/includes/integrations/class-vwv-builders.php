@@ -36,7 +36,87 @@ final class VWV_Builders {
 		$data = get_post_meta( get_queried_object_id(), '_elementor_data', true );
 		if ( is_string( $data ) && 1 === preg_match( '/"widgetType"\s*:\s*"vwv-(?:library|portal|file|upload|my-files)"/', $data ) ) {
 			nocache_headers();
+			return;
 		}
+		if ( ! is_string( $data ) || '' === $data ) {
+			return;
+		}
+		$mount = get_queried_object();
+		if ( $mount instanceof WP_Post && self::vwv_elementor_saved_mode( $mount ) && self::vwv_elementor_has_widget( $data, 'vwv-search' ) ) {
+			nocache_headers();
+		}
+	}
+
+	/**
+	 * Checks a published native Elementor Portal for the frontend intake gate.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Post $mount Current queried published post.
+	 * @return bool Whether the compatible, enabled adapter saved a Portal here.
+	 */
+	public static function vwv_elementor_portal_mount( WP_Post $mount ): bool {
+		return self::vwv_elementor_saved_mode( $mount ) && self::vwv_elementor_has_widget( get_post_meta( $mount->ID, '_elementor_data', true ), 'vwv-portal' );
+	}
+
+	/**
+	 * Checks that the supplied post can use enabled native Elementor rendering.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Post $mount Current queried post.
+	 * @return bool Whether to inspect the saved native widget tree.
+	 */
+	private static function vwv_elementor_saved_mode( WP_Post $mount ): bool {
+		if ( $mount->ID < 1 || 'publish' !== $mount->post_status || '' !== $mount->post_password ) {
+			return false;
+		}
+		$status = self::vwv_status();
+		return $status['enabled'] && $status['provider'] && $status['renderer'] && 'builder' === get_post_meta( $mount->ID, '_elementor_edit_mode', true );
+	}
+
+	/**
+	 * Finds an exact widget in a bounded, directly saved native element tree.
+	 *
+	 * @since 1.0.0
+	 * @param mixed  $data Exact saved post metadata.
+	 * @param string $widget Trusted registered widget name.
+	 * @return bool Whether the complete validated tree contains the widget.
+	 */
+	private static function vwv_elementor_has_widget( mixed $data, string $widget ): bool {
+		if ( ! is_string( $data ) || '' === $data || strlen( $data ) > 2097152 ) {
+			return false;
+		}
+		$pending = json_decode( $data, false, 64 );
+		if ( ! is_array( $pending ) || count( $pending ) > 4096 ) {
+			return false;
+		}
+		$count = count( $pending );
+		$found = false;
+		while ( $pending ) {
+			$node     = array_pop( $pending );
+			$element  = $node instanceof stdClass ? get_object_vars( $node ) : array();
+			$id       = $element['id'] ?? null;
+			$type     = $element['elType'] ?? null;
+			$settings = $element['settings'] ?? null;
+			$children = $element['elements'] ?? null;
+			if ( ! is_string( $id ) || '' === $id || ! is_string( $type ) || '' === $type || ( ! $settings instanceof stdClass && array() !== $settings ) || ! is_array( $children ) ) {
+				return false;
+			}
+			$count += count( $children );
+			if ( $count > 4096 ) {
+				return false;
+			}
+			if ( 'widget' === $type ) {
+				$name = $element['widgetType'] ?? null;
+				if ( ! is_string( $name ) || '' === $name ) {
+					return false;
+				}
+				$found = $found || $widget === $name;
+			}
+			foreach ( $children as $child ) {
+				$pending[] = $child;
+			}
+		}
+		return $found;
 	}
 
 	/**
@@ -82,10 +162,14 @@ final class VWV_Builders {
 	 */
 	public static function vwv_render( $view, array $attributes = array() ) {
 		$views = self::vwv_views();
-		if ( ! is_string( $view ) || ! isset( $views[ $view ] ) || ! is_callable( array( 'VWV_Frontend', 'vwv_render' ) ) ) {
+		if ( ! is_string( $view ) || ( 'search' !== $view && ! isset( $views[ $view ] ) ) || ! is_callable( array( 'VWV_Frontend', 'vwv_render' ) ) ) {
 			return '<p class="vwv-public">' . esc_html__( 'This VaultWeave view is unavailable.', 'vaultweave' ) . '</p>';
 		}
-		$html = VWV_Frontend::vwv_render( $view, self::vwv_attributes( $attributes ) );
+		$display = self::vwv_attributes( $attributes );
+		if ( 'search' === $view && isset( $attributes['category'] ) ) {
+			$display['category'] = $attributes['category'];
+		}
+		$html = VWV_Frontend::vwv_render( $view, $display );
 		return is_string( $html ) ? $html : '<p class="vwv-public">' . esc_html__( 'This VaultWeave view is unavailable.', 'vaultweave' ) . '</p>';
 	}
 
@@ -97,7 +181,14 @@ final class VWV_Builders {
 	public static function vwv_blocks() {
 		wp_register_script( 'vwv-builders', VWV_URL . 'assets/js/builders.js', array( 'wp-blocks', 'wp-element', 'wp-components', 'wp-block-editor', 'wp-i18n', 'wp-server-side-render' ), VWV_VERSION, true );
 		wp_set_script_translations( 'vwv-builders', 'vaultweave', VWV_PATH . 'languages' );
-		foreach ( self::vwv_views() as $view => $label ) {
+		$views         = self::vwv_views() + array( 'search' => __( 'Search files', 'vaultweave' ) );
+		$search_schema = array(
+			'category' => array(
+				'type'    => 'string',
+				'default' => '0',
+			),
+		);
+		foreach ( $views as $view => $label ) {
 			register_block_type(
 				'vaultweave/' . str_replace( '_', '-', $view ),
 				array(
@@ -124,13 +215,18 @@ final class VWV_Builders {
 							'enum'    => array( 'list', 'grid', 'tree', 'table' ),
 							'default' => 'list',
 						),
-					),
+					) + ( 'search' === $view ? $search_schema : array() ),
 					'supports'        => array(
 						'html'            => false,
 						'customClassName' => false,
 					),
-					'render_callback' => static function ( $attributes ) use ( $view ) {
-						return self::vwv_render( $view, is_array( $attributes ) ? $attributes : array() );
+					'render_callback' => static function ( $attributes, $content = '', $block = null ) use ( $view ) {
+						$attributes = is_array( $attributes ) ? $attributes : array();
+						// Let Frontend validate a saved scope before core's attribute defaults can widen it.
+						if ( 'search' === $view && isset( $block->parsed_block['attrs']['category'] ) ) {
+							$attributes['category'] = $block->parsed_block['attrs']['category'];
+						}
+						return self::vwv_render( $view, $attributes );
 					},
 				)
 			);
@@ -151,6 +247,16 @@ final class VWV_Builders {
 	}
 
 	/**
+	 * Returns the display labels for native Elementor widget types.
+	 *
+	 * @since 1.0.0
+	 * @return array<string,string> Native Elementor widget labels.
+	 */
+	public static function vwv_elementor_views(): array {
+		return self::vwv_views() + array( 'search' => __( 'Search files', 'vaultweave' ) );
+	}
+
+	/**
 	 * Register current native widgets only when explicitly enabled.
 	 *
 	 * @param object $manager Native Elementor widgets manager.
@@ -161,7 +267,7 @@ final class VWV_Builders {
 		if ( ! $status['enabled'] || ! $status['provider'] || ! is_object( $manager ) || ! is_callable( array( $manager, 'register' ) ) ) {
 			return;
 		}
-		foreach ( array_keys( self::vwv_views() ) as $view ) {
+		foreach ( array_keys( self::vwv_elementor_views() ) as $view ) {
 			$manager->register( self::vwv_widget( $view ) );
 		}
 	}
@@ -189,7 +295,7 @@ final class VWV_Builders {
 			 * @param array|null $args Native registered type arguments.
 			 */
 			public function __construct( $data = array(), $args = null ) {
-				$views          = VWV_Builders::vwv_views();
+				$views          = VWV_Builders::vwv_elementor_views();
 				$this->vwv_view = is_array( $args ) && isset( $args['vwv_view'] ) && is_string( $args['vwv_view'] ) && isset( $views[ $args['vwv_view'] ] ) ? $args['vwv_view'] : 'library';
 				parent::__construct( $data, $args );
 			}
@@ -209,7 +315,7 @@ final class VWV_Builders {
 			 * @return string Translated label.
 			 */
 			public function get_title() {
-				$views = VWV_Builders::vwv_views();
+				$views = VWV_Builders::vwv_elementor_views();
 				return 'VaultWeave: ' . $views[ $this->vwv_view ];
 			}
 
@@ -292,7 +398,20 @@ final class VWV_Builders {
 						)
 					);
 				}
-				if ( in_array( $this->vwv_view, array( 'library', 'portal', 'my_files' ), true ) ) {
+				if ( 'search' === $this->vwv_view ) {
+					$this->add_control(
+						'category',
+						array(
+							'label'       => __( 'Category ID', 'vaultweave' ),
+							'description' => __( 'Enter 0 to search all available categories.', 'vaultweave' ),
+							'type'        => \Elementor\Controls_Manager::NUMBER,
+							'min'         => 0,
+							'step'        => 1,
+							'default'     => 0,
+						)
+					);
+				}
+				if ( in_array( $this->vwv_view, array( 'library', 'portal', 'my_files', 'search' ), true ) ) {
 					$this->add_control(
 						'per_page',
 						array(
@@ -333,7 +452,11 @@ final class VWV_Builders {
 					return;
 				}
 				$settings = $this->get_settings_for_display();
-				echo wp_kses( VWV_Builders::vwv_render( $this->vwv_view, is_array( $settings ) ? $settings : array() ), VWV_Frontend::vwv_allowed_html() );
+				$settings = is_array( $settings ) ? $settings : array();
+				if ( 'search' === $this->vwv_view && array_key_exists( 'category', $settings ) && null === $settings['category'] ) {
+					$settings['category'] = '';
+				}
+				echo wp_kses( VWV_Builders::vwv_render( $this->vwv_view, $settings ), VWV_Frontend::vwv_allowed_html() );
 			}
 		};
 	}

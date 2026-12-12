@@ -60,6 +60,20 @@
 			return reader.cancel().then(function () { reader.releaseLock(); throw error; }, function () { reader.releaseLock(); throw error; });
 		});
 	}
+	function vwvDownloadVerification(value, members) {
+		var post, index = {}, entries = {}, previous = -1, i, entry;
+		if (!value || Object.keys(value).length !== 4 || typeof value.post !== 'string' || typeof value.nonce !== 'string' || !/^[a-f0-9]{10}$/.test(value.nonce) || typeof value.parent !== 'boolean' || !Array.isArray(value.entries) || value.entries.length > members.length) { throw new Error('verification'); }
+		post = vwvURL(value.post);
+		if (post.href !== value.post || /[?#]/.test(value.post) || !/\/wp-admin\/admin-post\.php$/.test(post.pathname)) { throw new Error('verification'); }
+		members.forEach(function (row, position) { index[row.entry] = position; });
+		for (i = 0; i < value.entries.length; i += 1) {
+			entry = value.entries[i];
+			if (typeof entry !== 'string' || !/^[a-f0-9]{24}$/.test(entry) || typeof index[entry] !== 'number' || index[entry] <= previous) { throw new Error('verification'); }
+			previous = index[entry];
+			entries[entry] = true;
+		}
+		return {post: post.href, nonce: value.nonce, parent: value.parent, entries: entries};
+	}
 	function vwvManifest(root) {
 		var value = root.getAttribute('data-vwv-package'), manifest, entries = {}, files = {}, i, row;
 		if (!value || vwvUTF8(value) > 131072) { throw new Error('manifest'); }
@@ -73,8 +87,8 @@
 				if (typeof scope !== 'string' || !/^(global|(file|category|folder):[1-9][0-9]*)$/.test(scope) || scopes[scope]) { throw new Error('scope'); }
 				scopes[scope] = true;
 			}
-			if (files[item.file] && JSON.stringify(files[item.file]) !== JSON.stringify({title: item.title, scopes: item.scopes, nonce: item.nonce})) { throw new Error('subject'); }
-			files[item.file] = {title: item.title, scopes: item.scopes, nonce: item.nonce};
+			if (files[item.file] && JSON.stringify(files[item.file]) !== JSON.stringify({scopes: item.scopes, nonce: item.nonce})) { throw new Error('subject'); }
+			files[item.file] = {scopes: item.scopes, nonce: item.nonce};
 		}
 		subject(manifest.parent);
 		if (manifest.parent.file !== manifest.id) { throw new Error('parent'); }
@@ -86,11 +100,24 @@
 		}
 		vwvURL(manifest.url);
 		vwvURL(manifest.access);
+		if (Object.prototype.hasOwnProperty.call(manifest, 'downloadVerification')) {
+			try { manifest.downloadVerification = vwvDownloadVerification(manifest.downloadVerification, manifest.members); }
+			catch (error) { manifest.downloadVerification = false; }
+		}
 		return manifest;
 	}
 	function vwvComponent(root) {
 		var manifest, groups = {}, busy = false, serial = 0, controller = null, writer = null, objectURL = '', output = root.querySelector('[data-vwv-package-status]'), save = root.querySelector('[data-vwv-package-save]'), holder = root.querySelector('[data-vwv-package-credentials]'), instance = root.id + '-client-' + (++vwvSequence), texts = vwvPackages;
-		function status(message) { output.textContent = message; output.focus(); }
+		var verification = null, verifyingTransfer = false;
+		function status(message, focus) { output.textContent = message; if (focus !== false) { output.focus(); } }
+		function clearVerification() {
+			var prior = verification;
+			verification = null;
+			if (!prior) { return; }
+			if (prior.request) { prior.request.abort(); }
+			window.clearTimeout(prior.expiryTimer);
+			if (prior.link) { prior.link.remove(); }
+		}
 		function revoke() {
 			if (objectURL) { window.URL.revokeObjectURL(objectURL); objectURL = ''; }
 			save.removeAttribute('href'); save.hidden = true;
@@ -114,7 +141,7 @@
 		}
 		function cancel() {
 			var canceled;
-			serial += 1; canceled = serial;
+			serial += 1; canceled = serial; clearVerification(); verifyingTransfer = false;
 			if (controller) { controller.abort(); controller = null; }
 			if (writer) { writer.abort().catch(function () { if (canceled === serial) { status(texts.failed); } }); writer = null; }
 			busy = false; clearSecrets(); revoke(); controls(); status(texts.canceled);
@@ -132,6 +159,8 @@
 			input.type = type; input.id = id; input.name = name; input.autocomplete = 'off'; input.maxLength = name === 'token' ? 64 : (type === 'password' ? 4096 : 15);
 			caption.htmlFor = id; caption.textContent = label;
 			input.addEventListener('input', function () {
+				if (verifyingTransfer) { cancel(); }
+				if (verification) { clearVerification(); status(texts.ready, false); }
 				group.values[name] = input.value;
 				if (name === 'grant' || name === 'token') { group.generation += 1; group.gates.textContent = ''; }
 			});
@@ -158,12 +187,13 @@
 			}
 			return result;
 		}
-		function options(method, header) {
-			return {method: method, headers: {'X-VaultWeave-Package-Access': header}, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal};
+		function options(method, header, request) {
+			return {method: method, headers: {'X-VaultWeave-Package-Access': header}, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: (request || controller).signal};
 		}
 		function gate(group, form) {
 			var body, credentials, generation, ticket, responseFile = group.row.file;
 			if (busy) { return; }
+			clearVerification();
 			try {
 				credentials = capture(group, false); generation = group.generation;
 				body = form ? new window.FormData(form) : new window.FormData();
@@ -188,9 +218,9 @@
 				if (ticket === serial) { busy = false; controller = null; controls(); }
 			});
 		}
-		function groupFor(row, parent) {
-			var group = {row: row, node: document.createElement('fieldset'), inputs: [], values: {}, gates: document.createElement('div'), generation: 0}, legend = document.createElement('legend'), button = document.createElement('button');
-			legend.textContent = (parent ? texts.parent : texts.file) + ': ' + row.title; group.node.appendChild(legend);
+		function groupFor(row) {
+			var group = {row: row, node: document.createElement('fieldset'), legend: document.createElement('legend'), inputs: [], values: {}, gates: document.createElement('div'), generation: 0}, button = document.createElement('button');
+			group.node.appendChild(group.legend);
 			field(group, 'grant', texts.link, 'text'); field(group, 'token', texts.token, 'password');
 			row.scopes.forEach(function (scope) { field(group, 'password:' + scope, texts.password + ' ' + scope, 'password'); });
 			button.type = 'button'; button.textContent = texts.checks; button.addEventListener('click', function () { gate(group, null); });
@@ -208,12 +238,117 @@
 			selected().forEach(function (row) { if (!files[row.file] && row.file !== manifest.id) { files[row.file] = true; rows.push(row); } });
 			files[manifest.id] = true;
 			Object.keys(groups).forEach(function (key) { if (!files[key]) { groups[key].values = {}; groups[key].node.remove(); delete groups[key]; } });
-			rows.forEach(function (row) { if (!groups[row.file]) { groups[row.file] = groupFor(row, row.file === manifest.id); holder.appendChild(groups[row.file].node); } });
+			rows.forEach(function (row) {
+				var group = groups[row.file];
+				if (!group) {
+					group = groupFor(row);
+					groups[row.file] = group;
+					holder.appendChild(group.node);
+				}
+				group.legend.textContent = (row.file === manifest.id ? texts.parent : texts.file) + ': ' + row.title;
+			});
 			controls();
 		}
+		function expiry(flow, seconds) {
+			var now = Date.now(), deadline = now + seconds * 1000;
+			if (!vwvInteger(seconds, 120) || seconds < 1 || (flow.deadline && now >= flow.deadline)) { throw new Error('verification'); }
+			window.clearTimeout(flow.expiryTimer);
+			flow.deadline = flow.deadline ? Math.min(flow.deadline, deadline) : deadline;
+			flow.expiryTimer = window.setTimeout(function () {
+				if (verification === flow) { clearVerification(); clearSecrets(); status(texts.failed, false); }
+			}, flow.deadline - now);
+		}
+		function exchangeVerification(flow, operation, focus) {
+			var hint = manifest.downloadVerification, url, request, settings, timeout;
+			if (verification !== flow || flow.request || (flow.deadline && Date.now() >= flow.deadline)) { return; }
+			url = vwvURL(hint.post);
+			url.searchParams.set('action', 'vwv_download_package_intent');
+			request = new window.AbortController();
+			flow.request = request;
+			settings = options('POST', flow.header, request);
+			settings.headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+			settings.body = new window.URLSearchParams();
+			settings.body.set('operation', operation);
+			settings.body.set('package', String(manifest.id));
+			settings.body.set('revision', manifest.revision);
+			settings.body.set('mode', flow.mode === 'raw' ? 'raw' : (flow.mode === 'all' ? 'full_zip' : 'subset_zip'));
+			settings.body.set('entries', flow.mode === 'all' ? '' : flow.entries);
+			settings.body.set('_wpnonce', hint.nonce);
+			if (focus) { status(texts.working); }
+			timeout = window.setTimeout(function () {
+				if (verification === flow) { clearVerification(); clearSecrets(); controls(); status(texts.failed, false); }
+			}, 10000);
+			window.fetch(url.href, settings).then(function (response) {
+				var bytes = new window.Uint8Array(4096), size = 0;
+				if (response.status !== 200 || response.type !== 'basic' || response.redirected || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type') || '')) { throw new Error('verification'); }
+				return vwvRead(response, bytes.length, function (chunk) { bytes.set(chunk, size); size += chunk.byteLength; }).then(function () {
+					return JSON.parse(new window.TextDecoder('utf-8', {fatal: true}).decode(bytes.subarray(0, size)));
+				});
+			}).then(function (response) {
+				var state, challenge;
+				if (verification !== flow || request.signal.aborted) { return; }
+				if (!response || typeof response !== 'object' || Object.keys(response).length !== 2 || response.success !== true || !response.data || typeof response.data !== 'object' || Object.keys(response.data).length !== 2) { throw new Error('verification'); }
+				state = response.data.state;
+				if (state !== 'pending' && (operation === 'start' || state !== 'ready')) { throw new Error('verification'); }
+				expiry(flow, response.data.ttl);
+				if (state === 'ready') {
+					flow.ready = true; flow.checkOnReturn = false;
+					flow.link.remove(); flow.link = null;
+					status(texts.downloadVerified, focus);
+				} else {
+					if (!flow.link) {
+						challenge = vwvURL(hint.post);
+						challenge.searchParams.set('action', 'vwv_download_gate_challenge');
+						verificationLink(flow, challenge.href);
+					}
+					status('', false);
+					if (focus) { flow.link.focus(); }
+				}
+			}).catch(function () {
+				if (verification === flow) { clearVerification(); clearSecrets(); controls(); status(texts.failed, focus); }
+			}).then(function () {
+				window.clearTimeout(timeout);
+				if (verification === flow) { flow.request = null; }
+			});
+		}
+		function verificationLink(flow, url) {
+			var link = document.createElement('a');
+			link.href = url;
+			link.target = '_blank';
+			link.rel = 'noopener noreferrer';
+			link.textContent = texts.downloadVerify;
+			link.addEventListener('click', function () {
+				if (verification === flow) { flow.checkOnReturn = true; }
+			});
+			output.insertAdjacentElement('afterend', link);
+			flow.link = link;
+		}
+		function verificationOnReturn() {
+			if (verification && verification.link && verification.checkOnReturn && !verification.request && document.visibilityState !== 'hidden') {
+				verification.checkOnReturn = false;
+				exchangeVerification(verification, 'status', false);
+			}
+		}
+		function downloadVerification(mode, rows, header) {
+			var entries = rows.map(function (row) { return row.entry; }).join(','), flow = verification;
+			if (flow && flow.mode === mode && flow.entries === entries && flow.header === header) {
+				if (flow.deadline && Date.now() >= flow.deadline) {
+					clearVerification(); status(texts.failed); return null;
+				}
+				if (flow.ready) { clearVerification(); return flow.deadline; }
+				if (flow.link) { exchangeVerification(flow, 'status', true); }
+				return null;
+			}
+			clearVerification();
+			flow = {mode: mode, entries: entries, header: header, ready: false};
+			verification = flow;
+			exchangeVerification(flow, 'start', true);
+			return null;
+		}
 		function download(mode, entry) {
-			var rows, url, header, credentials = [], files = {}, ticket, picker, requestController, transferWriter = null, maximum = mode === 'raw' ? 67108864 : 269484032, nativeSave = typeof window.showSaveFilePicker === 'function', filename = mode === 'raw' ? 'vaultweave-file' : 'vaultweave-package.zip';
+			var rows, url, header, credentials = [], files = {}, ticket, picker, requestController, transferWriter = null, verificationDeadline = 0, hint = manifest.downloadVerification, requiresVerification, maximum = mode === 'raw' ? 67108864 : 269484032, nativeSave = typeof window.showSaveFilePicker === 'function', filename = mode === 'raw' ? 'vaultweave-file' : 'vaultweave-package.zip';
 			if (busy) { return; }
+			if (verification && verification.mode !== mode) { clearVerification(); }
 			try {
 				if (mode === 'all' && !manifest.full) { throw new Error('selection'); }
 				if (mode === 'all' || mode === 'raw') {
@@ -221,20 +356,33 @@
 					refresh();
 				}
 				rows = selected(); if (!rows.length || (mode === 'raw' && (rows.length !== 1 || rows[0].entry !== entry))) { throw new Error('selection'); }
+				if (hint === false) { clearVerification(); revoke(); controls(); status(texts.failed); return; }
+				requiresVerification = hint && (hint.parent || rows.some(function (row) { return hint.entries[row.entry] === true; }));
+				if (requiresVerification && mode !== 'raw' && !nativeSave) { clearVerification(); revoke(); controls(); status(texts.downloadUnsupported); return; }
+				if (!requiresVerification) { clearVerification(); }
 				credentials.push(capture(groups[manifest.id], true)); files[manifest.id] = true;
 				rows.forEach(function (row) { if (!files[row.file]) { credentials.push(capture(groups[row.file], true)); files[row.file] = true; } });
 				header = vwvHeader(credentials); url = vwvURL(manifest.url);
 				if (mode === 'raw') { url.searchParams.set('vwv_entry', entry); }
 				else if (mode !== 'all') { url.searchParams.set('vwv_entries', rows.map(function (row) { return row.entry; }).join(',')); }
+				if (requiresVerification) {
+					revoke(); controls();
+					verificationDeadline = downloadVerification(mode, rows, header);
+					if (!verificationDeadline) { return; }
+					verifyingTransfer = true;
+				}
 				revoke(); controller = new window.AbortController(); requestController = controller; ticket = ++serial; busy = true; controls(); status(texts.working);
 				picker = nativeSave ? window.showSaveFilePicker({suggestedName: filename}) : window.Promise.resolve(null);
-			} catch (error) { if (controller) { controller.abort(); controller = null; } busy = false; clearSecrets(); controls(); status(texts.failed); return; }
+			} catch (error) { if (controller) { controller.abort(); controller = null; } busy = false; verifyingTransfer = false; clearVerification(); clearSecrets(); controls(); status(texts.failed); return; }
 			window.Promise.resolve(picker).then(function (handle) {
 				if (ticket !== serial) { throw new Error('canceled'); }
+				if (verificationDeadline && ((nativeSave && !handle) || Date.now() >= verificationDeadline)) { throw new Error('verification'); }
+				if (verificationDeadline && !handle) { return null; }
 				return handle ? handle.createWritable() : window.fetch(url.href, options('HEAD', header)).then(function (response) { if (vwvLength(response, 269484032) > 67108864) { throw new Error('unsupported'); } return null; });
 			}).then(function (writable) {
 				if (ticket !== serial) { if (writable) { return writable.abort().then(function () { throw new Error('canceled'); }); } throw new Error('canceled'); }
 				transferWriter = writable; writer = writable;
+				if (verificationDeadline && ((nativeSave && !writable) || Date.now() >= verificationDeadline)) { throw new Error('verification'); }
 				return window.fetch(url.href, options('GET', header));
 			}).then(function (response) {
 				if (ticket !== serial) { throw new Error('canceled'); }
@@ -255,7 +403,7 @@
 				requestController.abort();
 				if (ticket === serial) { status(error.message === 'unsupported' ? texts.unsupported : (error.name === 'AbortError' ? texts.canceled : texts.failed)); }
 				return activeWriter ? activeWriter.abort().catch(function () { if (ticket === serial) { status(texts.failed); } }) : null;
-			}).then(function () { if (ticket === serial) { busy = false; controller = null; clearSecrets(); controls(); } });
+			}).then(function () { if (ticket === serial) { busy = false; controller = null; verifyingTransfer = false; clearSecrets(); controls(); } });
 		}
 		try {
 			if (window.isSecureContext !== true || !window.fetch || !window.Promise || !window.URL || !window.AbortController || !window.TextEncoder || !window.TextDecoder || !window.Blob || !window.URL.createObjectURL || window.location.protocol !== 'https:') { throw new Error('support'); }
@@ -265,8 +413,12 @@
 		root.querySelector('[data-vwv-package-selected]').addEventListener('click', function () { download('selected', ''); });
 		root.querySelector('[data-vwv-package-cancel]').addEventListener('click', cancel);
 		root.querySelectorAll('[data-vwv-package-raw]').forEach(function (button) { button.addEventListener('click', function () { download('raw', button.getAttribute('data-vwv-package-raw')); }); });
-		root.querySelectorAll('input[name="vwv_package_entry"]').forEach(function (input) { input.addEventListener('change', function () { if (busy) { cancel(); } refresh(); }); });
+		root.querySelectorAll('input[name="vwv_package_entry"]').forEach(function (input) { input.addEventListener('change', function () { if (busy) { cancel(); } if (verification) { clearVerification(); status(texts.ready, false); } refresh(); }); });
 		save.addEventListener('click', function () { var previous = objectURL; window.setTimeout(function () { if (previous === objectURL) { revoke(); controls(); } }, 1000); });
+		if (manifest.downloadVerification) {
+			window.addEventListener('focus', verificationOnReturn);
+			document.addEventListener('visibilitychange', verificationOnReturn);
+		}
 		window.addEventListener('pagehide', cancel); status(texts.ready);
 	}
 	function vwvReady() {

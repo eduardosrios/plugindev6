@@ -12,6 +12,18 @@ defined( 'ABSPATH' ) || exit;
 final class VWV_Operator_UI {
 
 	/**
+	 * Approved outbound provider labels.
+	 *
+	 * @since 1.0.0
+	 * @var array
+	 */
+	private const VWV_WEBHOOK_NAMES = array(
+		13  => 'Slack',
+		202 => 'Zapier',
+		203 => 'Make',
+	);
+
+	/**
 	 * Request-local verified key principal.
 	 *
 	 * @var array|null
@@ -40,24 +52,57 @@ final class VWV_Operator_UI {
 	private static $vwv_failure = null;
 
 	/**
+	 * Keeps the private transfer plan outside the REST response data.
+	 *
+	 * @var WeakMap|null
+	 */
+	private static $vwv_downloads = null;
+
+	/**
 	 * Registers exact native boundaries and private configuration readers.
 	 *
 	 * @return void
 	 */
 	public static function vwv_register() {
-		add_filter( 'vwv_api_configuration', array( __CLASS__, 'vwv_api_configuration' ) );
+		add_filter( 'vwv_api_configuration', array( __CLASS__, 'vwv_api_configuration' ), 10, 2 );
 		add_filter( 'vwv_webhook_configuration', array( __CLASS__, 'vwv_webhook_configuration' ), 10, 2 );
 		add_filter( 'vwv_webhook_credentials', array( __CLASS__, 'vwv_credentials' ), 10, 2 );
 		add_filter( 'determine_current_user', array( __CLASS__, 'vwv_determine_user' ), 30 );
 		add_filter( 'rest_authentication_errors', array( __CLASS__, 'vwv_authentication' ), 110 );
 		add_action( 'rest_api_init', array( __CLASS__, 'vwv_routes' ) );
+		add_filter( 'rest_pre_serve_request', array( __CLASS__, 'vwv_serve_download' ), 100, 4 );
 		add_action( 'admin_post_vwv_operator', array( __CLASS__, 'vwv_handle' ) );
 		add_action( 'admin_post_vwv_operator_keys', array( __CLASS__, 'vwv_keys_page' ) );
 		add_action( 'show_user_profile', array( __CLASS__, 'vwv_profile' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'vwv_admin_assets' ) );
 		add_action( 'vwv_admin_integrations', array( __CLASS__, 'vwv_panel' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'vwv_webhook_notice' ) );
 		if ( class_exists( 'VWV_Jobs' ) ) {
 			VWV_Jobs::vwv_register_handler( 'operator_webhook', array( __CLASS__, 'vwv_prepare' ), array( __CLASS__, 'vwv_send' ), false );
+		}
+	}
+
+	/**
+	 * Shows setup requirements for enabled outgoing webhooks on the Dashboard.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_webhook_notice(): void {
+		$screen = get_current_screen();
+		if ( ! $screen || 'dashboard' !== $screen->base || ! current_user_can( 'manage_vwv' ) ) {
+			return;
+		}
+
+		foreach ( self::VWV_WEBHOOK_NAMES as $provider => $label ) {
+			$status = VWV_Webhooks::vwv_status( $provider );
+			if ( is_wp_error( $status ) || ! $status['enabled'] || $status['ready'] ) {
+				continue;
+			}
+
+			/* translators: %s: Webhook provider name. */
+			$heading = sprintf( __( '%s webhook needs setup.', 'vaultweave' ), $label );
+			echo '<div class="notice notice-warning"><p><strong>' . esc_html( $heading ) . '</strong> ' . esc_html( $status['warning'] ) . ' <a href="' . esc_url( VWV_Admin::vwv_url( 'integrations' ) . '#vwv-operator-webhooks' ) . '">' . esc_html__( 'Open webhook settings', 'vaultweave' ) . '</a></p></div>';
 		}
 	}
 
@@ -182,14 +227,15 @@ final class VWV_Operator_UI {
 	/**
 	 * Supplies the domain's complete current configuration, failing closed.
 	 *
-	 * @param array $defaults Native filter default.
+	 * @param array      $defaults Native filter default.
+	 * @param array|null $state Exact Admission candidate, when available.
 	 * @return array Typed settings or invalid empty configuration.
 	 */
-	public static function vwv_api_configuration( $defaults ) {
+	public static function vwv_api_configuration( $defaults, ?array $state = null ) {
 		if ( ! self::vwv_api_valid( $defaults ) ) {
 			return array();
 		}
-		$state = VWV_Admission::vwv_read();
+		$state = $state ?? VWV_Admission::vwv_read();
 		$owned = is_wp_error( $state ) ? $state : self::vwv_state( $state );
 		return is_wp_error( $owned ) ? array() : $owned['api'];
 	}
@@ -420,23 +466,36 @@ final class VWV_Operator_UI {
 	 * @return string Operation or empty.
 	 */
 	private static function vwv_route() {
-		$route     = '';
-		$uri       = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
-		$query     = wp_parse_url( $uri, PHP_URL_QUERY );
-		$arguments = array();
-		if ( is_string( $query ) ) {
-			wp_parse_str( $query, $arguments );
+		if ( ! isset( $_SERVER['REQUEST_URI'] ) || ! is_string( $_SERVER['REQUEST_URI'] ) ) {
+			return '';
 		}
-		if ( isset( $arguments['rest_route'] ) && is_string( $arguments['rest_route'] ) ) {
-			$route = $arguments['rest_route'];
-		} else {
-			$path = wp_parse_url( $uri, PHP_URL_PATH );
-			$base = wp_parse_url( rest_url( 'vaultweave/v1/operator/' ), PHP_URL_PATH );
-			if ( is_string( $path ) && is_string( $base ) && str_starts_with( $path, $base ) ) {
-				$route = '/vaultweave/v1/operator/' . substr( $path, strlen( $base ) );
+
+		// Preserve the original URL encoding until the single route value is identified.
+		$uri = sanitize_url( wp_unslash( $_SERVER['REQUEST_URI'] ) );
+		if ( ! is_string( $uri ) || ! hash_equals( $uri, wp_unslash( $_SERVER['REQUEST_URI'] ) ) || ! str_starts_with( $uri, '/' ) || str_starts_with( $uri, '//' ) || str_contains( $uri, '#' ) ) {
+			return '';
+		}
+
+		$parts = wp_parse_url( $uri );
+		$path  = $parts['path'] ?? '';
+		$query = $parts['query'] ?? '';
+		$base  = wp_parse_url( rest_url( 'vaultweave/v1/operator/' ) );
+		$mount = $base['path'] ?? '';
+		$route = '';
+		if ( '' !== $query ) {
+			$query_paths = array( wp_parse_url( home_url( '/' ), PHP_URL_PATH ), wp_parse_url( home_url( 'index.php' ), PHP_URL_PATH ) );
+			if ( 'rest_route=/vaultweave/v1/operator/' === rawurldecode( $base['query'] ?? '' ) ) {
+				$query_paths[] = $mount;
 			}
+			if ( ! in_array( $path, $query_paths, true ) || ! preg_match( '/^rest_route=([^&;]+)$/D', $query, $value ) ) {
+				return '';
+			}
+			$route = rawurldecode( $value[1] );
+		} elseif ( ! isset( $base['query'] ) && '' !== $mount && str_starts_with( $path, $mount ) ) {
+			$route = '/vaultweave/v1/operator/' . substr( $path, strlen( $mount ) );
 		}
-		return preg_match( '#^/vaultweave/v1/operator/([a-z]+)$#D', $route, $parts ) && in_array( $parts[1], self::vwv_operations(), true ) ? $parts[1] : '';
+
+		return preg_match( '#^/vaultweave/v1/operator/([a-z]+)$#D', $route, $operation ) && in_array( $operation[1], self::vwv_operations(), true ) ? $operation[1] : '';
 	}
 
 	/**
@@ -496,7 +555,7 @@ final class VWV_Operator_UI {
 	}
 
 	/**
-	 * Registers only explicit fixed-operation JSON routes.
+	 * Registers explicit fixed operations accepting JSON requests.
 	 *
 	 * @return void
 	 */
@@ -534,7 +593,7 @@ final class VWV_Operator_UI {
 	}
 
 	/**
-	 * Delegates safe JSON operations without serializing a byte-transport bridge.
+	 * Handles safe JSON operations and stages the private download response.
 	 *
 	 * @param WP_REST_Request $request Native request.
 	 * @return WP_REST_Response|WP_Error Safe response.
@@ -545,12 +604,24 @@ final class VWV_Operator_UI {
 			return $check;
 		}
 		$operation = $request->get_url_params()['operation'];
-		if ( in_array( $operation, array( 'download', 'zip' ), true ) ) {
-			return self::vwv_error( 'transport_unavailable', 503 );
-		}
-		$input = json_decode( $request->get_body(), true, 32 );
+		$input     = json_decode( $request->get_body(), true, 32 );
 		if ( ! is_array( $input ) || ! str_starts_with( ltrim( $request->get_body() ), '{' ) ) {
 			return self::vwv_error( 'input', 400 );
+		}
+		if ( in_array( $operation, array( 'download', 'zip' ), true ) ) {
+			if ( ! defined( 'REST_REQUEST' ) || ! REST_REQUEST || ! self::vwv_download_post() ) {
+				return self::vwv_error( 'transport_unavailable', 503 );
+			}
+			$plan = 'zip' === $operation ? VWV_API::vwv_zip_request( self::$vwv_principal, $input ) : VWV_API::vwv_download_request( self::$vwv_principal, $input );
+			if ( is_wp_error( $plan ) ) {
+				return 'vwv_api_input' === $plan->get_error_code() ? self::vwv_error( 'input', 400 ) : self::vwv_error( 'operation', 403 );
+			}
+			$response = new WP_REST_Response( null, 503 );
+			$response->header( 'Cache-Control', 'private, no-store, max-age=0' );
+			$response->header( 'Referrer-Policy', 'no-referrer' );
+			self::$vwv_downloads           ??= new WeakMap();
+			self::$vwv_downloads[ $request ] = array( $response, $plan, $operation );
+			return $response;
 		}
 		$result = VWV_API::vwv_execute( self::$vwv_principal, $operation, $input );
 		if ( is_wp_error( $result ) ) {
@@ -560,6 +631,54 @@ final class VWV_Operator_UI {
 		$response->header( 'Cache-Control', 'private, no-store, max-age=0' );
 		$response->header( 'Referrer-Policy', 'no-referrer' );
 		return $response;
+	}
+
+	/**
+	 * Accepts the actual HTTP method before any REST method override.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether the incoming request is a native POST.
+	 */
+	private static function vwv_download_post(): bool {
+		return isset( $_SERVER['REQUEST_METHOD'] ) && is_string( $_SERVER['REQUEST_METHOD'] ) && 'POST' === sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) );
+	}
+
+	/**
+	 * Serves solely the exact native request and its callback-owned response.
+	 *
+	 * @since 1.0.0
+	 * @param bool             $served Whether another handler already sent the response.
+	 * @param WP_HTTP_Response $response Final native REST response.
+	 * @param WP_REST_Request  $request Exact REST request.
+	 * @param WP_REST_Server   $server Native response server.
+	 * @return bool Whether REST must skip its standard JSON body.
+	 */
+	public static function vwv_serve_download( bool $served, WP_HTTP_Response $response, WP_REST_Request $request, WP_REST_Server $server ): bool {
+		$pending = self::$vwv_downloads[ $request ] ?? null;
+		if ( null === $pending || $pending[0] !== $response ) {
+			return $served;
+		}
+		unset( self::$vwv_downloads[ $request ] );
+		if ( $served || headers_sent() || '/vaultweave/v1/operator/' . $pending[2] !== $request->get_route() || 'POST' !== $request->get_method() || ! self::vwv_download_post() ) {
+			return $served;
+		}
+		$started = false;
+		if ( true === self::vwv_permission( $request ) ) {
+			if ( 'zip' === $pending[2] ) {
+				VWV_Delivery::vwv_operator_zip( $pending[1], $started );
+			} else {
+				VWV_Delivery::vwv_operator_download( $pending[1], $started );
+			}
+		}
+		if ( ! $started ) {
+			$error = rest_convert_error_to_response( self::vwv_error( 'operation', 403 ) );
+			status_header( $error->get_status() );
+			$server->send_header( 'Content-Type', 'application/json; charset=' . get_option( 'blog_charset' ) );
+			$server->send_header( 'Cache-Control', 'private, no-store, max-age=0' );
+			$server->send_header( 'Referrer-Policy', 'no-referrer' );
+			echo wp_json_encode( $server->response_to_data( $error, false ) );
+		}
+		return true;
 	}
 
 	/**
@@ -600,14 +719,142 @@ final class VWV_Operator_UI {
 	}
 
 	/**
-	 * Prepares an exact durable test under current actor/config/file authority.
+	 * Schedules best-effort notifications for one settled ordinary event.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Trusted download or lead event.
+	 * @param int    $file Exact configured native file.
+	 * @param string $delivery Opaque event identity from the settled producer.
+	 * @param array  $metadata Safe event facts.
+	 * @param string $lead_receipt Optional private lead receipt for current consent checks.
+	 * @return void
+	 */
+	public static function vwv_queue_event( string $kind, int $file, string $delivery, array $metadata, string $lead_receipt = '' ): void {
+		if ( $file < 1 || ! preg_match( '/^[a-f0-9]{64}$/D', $delivery ) || ! self::vwv_event_input( $kind, $metadata, $lead_receipt ) ) {
+			return;
+		}
+		foreach ( array( 13, 202, 203 ) as $provider ) {
+			try {
+				$config = self::vwv_event_configuration( $provider, $file, $kind );
+				if ( null === $config || ! self::vwv_event_current( $kind, $file, $lead_receipt ) ) {
+					continue;
+				}
+				$payload = array(
+					'provider'     => $provider,
+					'file'         => $file,
+					'revision'     => $config['revision'],
+					'delivery'     => $delivery,
+					'actor'        => $config['subject'],
+					'kind'         => $kind,
+					'metadata'     => $metadata,
+					'lead_receipt' => $lead_receipt,
+				);
+				VWV_Store::vwv_job( 'operator_webhook', $payload, $provider . ':' . $delivery );
+			} catch ( Throwable $exception ) {
+				// Keep this notification failure independent of the settled customer action.
+				continue;
+			}
+		}
+	}
+
+	/**
+	 * Validates the entire per-event payload without admitting extra fields.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Ordinary event kind.
+	 * @param array  $metadata Exact safe payload.
+	 * @param string $lead_receipt Private lead receipt or empty for downloads.
+	 * @return bool Whether the event input is complete and safe.
+	 */
+	private static function vwv_event_input( string $kind, array $metadata, string $lead_receipt ): bool {
+		if ( 2 !== count( $metadata ) ) {
+			return false;
+		}
+		if ( 'download' === $kind ) {
+			return '' === $lead_receipt && 'completed' === ( $metadata['outcome'] ?? null ) && is_int( $metadata['bytes'] ?? null ) && $metadata['bytes'] >= 0;
+		}
+		return 'lead' === $kind && 'verified' === ( $metadata['outcome'] ?? null ) && true === ( $metadata['consented'] ?? null ) && 1 === preg_match( '/^[a-f0-9]{64}$/D', $lead_receipt );
+	}
+
+	/**
+	 * Resolves one ready provider whose current manager may see the protected record.
+	 *
+	 * @since 1.0.0
+	 * @param int    $provider Approved provider.
+	 * @param int    $file Exact native file.
+	 * @param string $kind Ordinary event kind.
+	 * @return array|null Current configuration or unavailable.
+	 */
+	private static function vwv_event_configuration( int $provider, int $file, string $kind ): ?array {
+		$config = VWV_Webhooks::vwv_configuration( $provider );
+		if ( is_wp_error( $config ) || ! $config['enabled'] || ! in_array( $kind, $config['events'], true ) || ! in_array( $file, $config['files'], true ) ) {
+			return null;
+		}
+		$status  = VWV_Webhooks::vwv_status( $provider );
+		$subject = $config['subject'];
+		if ( is_wp_error( $status ) || ! $status['ready'] || ! get_userdata( $subject ) || ! user_can( $subject, 'manage_vwv' ) ) {
+			return null;
+		}
+		$record = VWV_Policy::vwv_public_record( $file, $subject );
+		return is_array( $record ) && 'protected' === ( $record['status'] ?? null ) ? $config : null;
+	}
+
+	/**
+	 * Rechecks current privacy or consent for one previously settled event.
+	 *
+	 * @since 1.0.0
+	 * @param string $kind Ordinary event kind.
+	 * @param int    $file Exact native file.
+	 * @param string $lead_receipt Private saved lead receipt.
+	 * @return bool Whether the event remains eligible.
+	 */
+	private static function vwv_event_current( string $kind, int $file, string $lead_receipt ): bool {
+		if ( 'lead' === $kind ) {
+			return is_callable( array( 'VWV_Audience', 'vwv_webhook_lead_current' ) ) && VWV_Audience::vwv_webhook_lead_current( $lead_receipt, $file );
+		}
+		return is_array( VWV_Reports::vwv_prepare_event( array( 'outcome' => 'success' ) ) );
+	}
+
+	/**
+	 * Prepares a saved ordinary event exclusively under its configured service manager.
+	 *
+	 * @since 1.0.0
+	 * @param array $payload Immutable native job input.
+	 * @param int   $id Actual native job ID.
+	 * @return array|WP_Error Current safe facts.
+	 */
+	private static function vwv_prepare_event_job( array $payload, $id ) {
+		$keys = array( 'provider', 'file', 'revision', 'delivery', 'actor', 'kind', 'metadata', 'lead_receipt' );
+		if ( count( $keys ) !== count( $payload ) || array_diff( array_keys( $payload ), $keys )
+			|| ! is_int( $payload['provider'] ) || ! in_array( $payload['provider'], array( 13, 202, 203 ), true )
+			|| ! is_int( $payload['file'] ) || $payload['file'] < 1 || ! is_int( $payload['revision'] ) || $payload['revision'] < 1
+			|| ! is_int( $payload['actor'] ) || $payload['actor'] < 1 || ! is_string( $payload['delivery'] ) || ! preg_match( '/^[a-f0-9]{64}$/D', $payload['delivery'] )
+			|| ! is_string( $payload['kind'] ) || ! is_array( $payload['metadata'] ) || ! is_string( $payload['lead_receipt'] )
+			|| ! self::vwv_event_input( $payload['kind'], $payload['metadata'], $payload['lead_receipt'] )
+		) {
+			return self::vwv_error( 'job' );
+		}
+		$job = VWV_Jobs::vwv_status( $id, 'operator_webhook', $payload );
+		if ( is_wp_error( $job ) || 'running' !== $job['status'] ) {
+			return self::vwv_error( 'job' );
+		}
+		$config = self::vwv_event_configuration( $payload['provider'], $payload['file'], $payload['kind'] );
+		return null === $config || $config['revision'] !== $payload['revision'] || $config['subject'] !== $payload['actor']
+			|| ! self::vwv_event_current( $payload['kind'], $payload['file'], $payload['lead_receipt'] ) ? self::vwv_error( 'job' ) : $payload;
+	}
+
+	/**
+	 * Prepares an exact durable event or legacy manager test under current actor/config/file authority.
 	 *
 	 * @param array $payload Immutable native job input.
 	 * @param int   $id Actual native job ID.
 	 * @return array|WP_Error Current safe facts.
 	 */
 	public static function vwv_prepare( array $payload, $id ) {
-		if ( count( $payload ) !== 5 || array_diff( array_keys( $payload ), array( 'provider', 'file', 'revision', 'delivery', 'actor' ) ) || ! is_int( $payload['provider'] ?? null ) || ! in_array( $payload['provider'], array( 13, 202, 203 ), true ) || ! is_int( $payload['file'] ?? null ) || $payload['file'] < 1 || ! is_int( $payload['actor'] ?? null ) || $payload['actor'] < 1 || ! is_int( $payload['revision'] ?? null ) || ! is_string( $payload['delivery'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $payload['delivery'] ) || ! get_userdata( $payload['actor'] ) || ! user_can( $payload['actor'], 'manage_vwv' ) || is_wp_error( VWV_Policy::vwv_public_record( $payload['file'], $payload['actor'] ) ) ) {
+		if ( 5 !== count( $payload ) ) {
+			return self::vwv_prepare_event_job( $payload, $id );
+		}
+		if ( array_diff( array_keys( $payload ), array( 'provider', 'file', 'revision', 'delivery', 'actor' ) ) || ! is_int( $payload['provider'] ?? null ) || ! in_array( $payload['provider'], array( 13, 202, 203 ), true ) || ! is_int( $payload['file'] ?? null ) || $payload['file'] < 1 || ! is_int( $payload['actor'] ?? null ) || $payload['actor'] < 1 || ! is_int( $payload['revision'] ?? null ) || ! is_string( $payload['delivery'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $payload['delivery'] ) || ! get_userdata( $payload['actor'] ) || ! user_can( $payload['actor'], 'manage_vwv' ) || is_wp_error( VWV_Policy::vwv_public_record( $payload['file'], $payload['actor'] ) ) ) {
 			return self::vwv_error( 'job' );
 		}
 		$job    = VWV_Jobs::vwv_status( $id, 'operator_webhook', $payload );
@@ -622,13 +869,15 @@ final class VWV_Operator_UI {
 	 * @param array $prepared Current safe facts.
 	 * @param array $payload Exact immutable input.
 	 * @param int   $id Native job ID.
-	 * @return bool Whether the provider actually received the test transport.
+	 * @return bool Whether the provider actually received the event transport.
 	 */
 	public static function vwv_send( array $prepared, array $payload, $id ) {
 		if ( $prepared !== $payload || ! VWV_Jobs::vwv_is_executing_identity( 'operator_webhook', $id, $payload ) || is_wp_error( self::vwv_prepare( $payload, $id ) ) || ! VWV_Jobs::vwv_is_executing_identity( 'operator_webhook', $id, $payload ) ) {
 			return false;
 		}
-		$result = VWV_Webhooks::vwv_send( $payload['provider'], 'test', $payload['file'], array( 'outcome' => 'test' ), $payload['delivery'] );
+		$result = isset( $payload['kind'] )
+			? VWV_Webhooks::vwv_send_job( $id, $payload )
+			: VWV_Webhooks::vwv_send( $payload['provider'], 'test', $payload['file'], array( 'outcome' => 'test' ), $payload['delivery'] );
 		return ! is_wp_error( $result ) && 'received' === $result['outcome'];
 	}
 
@@ -847,7 +1096,7 @@ final class VWV_Operator_UI {
 			return '<p>' . esc_html__( 'Sign in to manage your operator keys.', 'vaultweave' ) . '</p>';
 		}
 		self::vwv_assets();
-		$html = '<section class="vwv-operator"><h3>' . esc_html__( 'Operator access and webhooks', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Keep every channel disabled until you need it. Keys use the current account’s permissions and explicit files; they cannot bypass file access rules.', 'vaultweave' ) . '</p>';
+		$html = '<section id="vwv-operator-webhooks" class="vwv-operator"><h3>' . esc_html__( 'Operator access and webhooks', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Keep every channel disabled until you need it. Keys use the current account’s permissions and explicit files; they cannot bypass file access rules.', 'vaultweave' ) . '</p>';
 		if ( ! $keys_only && current_user_can( 'manage_vwv' ) ) {
 			$setup = self::vwv_read();
 			if ( is_wp_error( $setup ) ) {
@@ -876,12 +1125,8 @@ final class VWV_Operator_UI {
 			}
 			$html  .= '<button type="submit">' . esc_html__( 'Save operator settings', 'vaultweave' ) . '</button></form><p>' . esc_html__( 'Attempts share one account allowance across keys. Uncertain write or email effects remain charged; do not retry blindly.', 'vaultweave' ) . '</p>';
 			$status = VWV_API::vwv_status();
-			$html  .= '<p>' . esc_html( $status['abilities'] ? __( 'WordPress Abilities API is available.', 'vaultweave' ) : __( 'WordPress Abilities API is unavailable on this installation.', 'vaultweave' ) ) . '</p><p>' . esc_html( $status['mcp_adapter'] ? __( 'The MCP adapter class is present. External client exposure still requires an approved configured transport.', 'vaultweave' ) : __( 'The MCP adapter is unavailable. This switch does not install or expose a client.', 'vaultweave' ) ) . '</p><p>' . esc_html__( 'Native CLI: wp vaultweave operator <operation> --user=<your-account> --input=<bounded-json>. Import, export and email require their real delivery bridges.', 'vaultweave' ) . '</p><p class="vwv-operator-warning">' . esc_html__( 'REST download and ZIP transport are not connected. These byte operations remain unavailable; JSON responses do not represent file delivery.', 'vaultweave' ) . '</p></section>';
-			foreach ( array(
-				13  => 'Slack',
-				202 => 'Zapier',
-				203 => 'Make',
-			) as $provider => $label ) {
+			$html  .= '<p>' . esc_html( $status['abilities'] ? __( 'WordPress Abilities API is available.', 'vaultweave' ) : __( 'WordPress Abilities API is unavailable on this installation.', 'vaultweave' ) ) . '</p><p>' . esc_html( $status['mcp_adapter'] ? __( 'The MCP adapter class is present. External client exposure still requires an approved configured transport.', 'vaultweave' ) : __( 'The MCP adapter is unavailable. This switch does not install or expose a client.', 'vaultweave' ) ) . '</p><p>' . esc_html__( 'Native CLI: wp vaultweave operator <operation> --user=<your-account> --input=<bounded-json>. WP-CLI can export private JSON manifests. Import and non-CLI export require a delivery bridge. Local recipient email uses WordPress mail.', 'vaultweave' ) . '</p><p>' . esc_html__( 'REST can download one current protected file or export authorized current files in one ZIP attachment.', 'vaultweave' ) . '</p></section>';
+			foreach ( self::VWV_WEBHOOK_NAMES as $provider => $label ) {
 				$entry  = $setup['webhooks'][ $provider ];
 				$config = $entry['config'];
 				$html  .= '<section class="vwv-operator-card"><h4>' . esc_html( $label ) . '</h4>' . self::vwv_form(
@@ -971,6 +1216,8 @@ final class VWV_Operator_UI {
 				'tabindex' => true,
 			);
 		}
+		$allowed['section']['id'] = true;
+
 		$allowed['form']   = array(
 			'method' => true,
 			'action' => true,

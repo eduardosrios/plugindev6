@@ -53,7 +53,8 @@ final class VWV_Access_Runtime {
 			10,
 			3
 		);
-		foreach ( array( 'ingress', 'issuance', 'reconcile' ) as $kind ) {
+		add_filter( 'vwv_access_ingress', array( __CLASS__, 'vwv_ingress_callback' ) );
+		foreach ( array( 'issuance', 'reconcile' ) as $kind ) {
 			add_filter(
 				'vwv_access_' . $kind,
 				static function ( $callback ) use ( $kind ) {
@@ -61,6 +62,17 @@ final class VWV_Access_Runtime {
 				}
 			);
 		}
+	}
+
+	/**
+	 * Resolves the native intake effect without overriding an installed bridge.
+	 *
+	 * @since 1.0.0
+	 * @param mixed $callback Existing ingress bridge.
+	 * @return callable Existing bridge or the native ingress callback.
+	 */
+	public static function vwv_ingress_callback( $callback ): callable {
+		return is_callable( $callback ) ? $callback : array( __CLASS__, 'vwv_ingress' );
 	}
 
 	/**
@@ -286,6 +298,93 @@ final class VWV_Access_Runtime {
 	}
 
 	/**
+	 * Resolves the same pathless source name for Intake preparation and native upload.
+	 *
+	 * @since 1.0.0
+	 * @param string $name Once-normalized native basename.
+	 * @param int    $size Exact byte length.
+	 * @return array|WP_Error Pathless upload identity or invalid upload.
+	 */
+	public static function vwv_intake_descriptor( string $name, int $size ): array|WP_Error {
+		$settings = self::vwv_settings();
+		return is_wp_error( $settings ) ? $settings : self::vwv_upload_identity( $name, $size, $settings );
+	}
+
+	/**
+	 * Validates the existing native basename, size and extension rules.
+	 *
+	 * @since 1.0.0
+	 * @param string $name Native basename.
+	 * @param int    $size Native byte count.
+	 * @param array  $settings Resolved native settings.
+	 * @return array|WP_Error Pathless identity.
+	 */
+	private static function vwv_upload_identity( string $name, int $size, array $settings ): array|WP_Error {
+		if ( $size < 1 || $size > $settings['maximum'] || strlen( $name ) > 160 || '' === $name || str_contains( $name, '/' ) || str_contains( $name, '\\' ) || ! mb_check_encoding( $name, 'UTF-8' ) ) {
+			return self::vwv_error( 'upload' );
+		}
+		$name      = sanitize_file_name( $name );
+		$extension = strtolower( pathinfo( $name, PATHINFO_EXTENSION ) );
+		if ( ! in_array( $extension, $settings['extensions'], true ) || in_array( $extension, array( 'php', 'phtml', 'phar', 'cgi', 'exe', 'bat', 'cmd', 'ps1' ), true ) ) {
+			return self::vwv_error( 'upload' );
+		}
+		return array(
+			'name'   => $name,
+			'size'   => $size,
+			'config' => $settings['fingerprint'],
+		);
+	}
+
+	/**
+	 * Binds the actual PHP multipart bytes to the first-party selection.
+	 *
+	 * @since 1.0.0
+	 * @param array $upload Actual native multipart upload.
+	 * @return array|WP_Error Pathless descriptor with the exact chunk digest.
+	 */
+	public static function vwv_intake_upload( array $upload ): array|WP_Error {
+		$source = $upload['tmp_name'] ?? null;
+		$name   = $upload['name'] ?? null;
+		$size   = $upload['size'] ?? null;
+		if ( ! is_string( $source ) || ! is_string( $name ) || ! is_int( $size ) || UPLOAD_ERR_OK !== ( $upload['error'] ?? null ) || ! is_uploaded_file( $source ) || is_link( $source ) || filesize( $source ) !== $size ) {
+			return self::vwv_error( 'upload' );
+		}
+		$identity = self::vwv_intake_descriptor( $name, $size );
+		$digest   = is_wp_error( $identity ) ? null : self::vwv_intake_digest( $source, $size );
+		if ( null === $digest ) {
+			return self::vwv_error( 'upload' );
+		}
+		$identity['digest'] = $digest;
+		return $identity;
+	}
+
+	/**
+	 * Hashes ordered SHA-256 leaves of exact reads of up to one MiB.
+	 *
+	 * @since 1.0.0
+	 * @param string $source Already verified native multipart path.
+	 * @param int    $size Exact total length.
+	 * @return string|null Lowercase digest or unreadable/mismatched bytes.
+	 */
+	private static function vwv_intake_digest( string $source, int $size ): ?string {
+		try {
+			$input = new SplFileObject( $source, 'rb' );
+			$hash  = hash_init( 'sha256' );
+			for ( $left = $size; $left > 0; $left -= $length ) {
+				$length = min( $left, 1048576 );
+				$chunk  = $input->fread( $length );
+				if ( ! is_string( $chunk ) || strlen( $chunk ) !== $length ) {
+					return null;
+				}
+				hash_update( $hash, hash( 'sha256', $chunk, true ) );
+			}
+			return '' === $input->fread( 1 ) ? hash_final( $hash ) : null;
+		} catch ( RuntimeException $e ) {
+			return null;
+		}
+	}
+
+	/**
 	 * Validates genuine native upload provenance and current server file rules.
 	 *
 	 * @since 1.0.0
@@ -296,14 +395,16 @@ final class VWV_Access_Runtime {
 		$settings = self::vwv_settings();
 		$source   = $upload['tmp_name'] ?? null;
 		$name     = $upload['name'] ?? null;
-		if ( is_wp_error( $settings ) || ! is_string( $source ) || ! is_string( $name ) || strlen( $name ) > 160 || '' === $name || str_contains( $name, '/' ) || str_contains( $name, '\\' ) || ! mb_check_encoding( $name, 'UTF-8' ) || UPLOAD_ERR_OK !== ( $upload['error'] ?? null ) || ! is_int( $upload['size'] ?? null ) || $upload['size'] < 1 || $upload['size'] > $settings['maximum'] || ! is_uploaded_file( $source ) || is_link( $source ) || filesize( $source ) !== $upload['size'] ) {
+		$size     = $upload['size'] ?? null;
+		if ( is_wp_error( $settings ) || ! is_string( $source ) || ! is_string( $name ) || ! is_int( $size ) || UPLOAD_ERR_OK !== ( $upload['error'] ?? null ) || ! is_uploaded_file( $source ) || is_link( $source ) || filesize( $source ) !== $size ) {
 			return self::vwv_error( 'upload' );
 		}
-		$name      = sanitize_file_name( $name );
+		$identity = self::vwv_upload_identity( $name, $size, $settings );
+		if ( is_wp_error( $identity ) ) {
+			return $identity;
+		}
+		$name      = $identity['name'];
 		$extension = strtolower( pathinfo( $name, PATHINFO_EXTENSION ) );
-		if ( ! in_array( $extension, $settings['extensions'], true ) || in_array( $extension, array( 'php', 'phtml', 'phar', 'cgi', 'exe', 'bat', 'cmd', 'ps1' ), true ) ) {
-			return self::vwv_error( 'upload' );
-		}
 		if ( ! function_exists( 'wp_check_filetype_and_ext' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/file.php';
 		}

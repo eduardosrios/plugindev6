@@ -775,6 +775,30 @@ final class VWV_Forms {
 	}
 
 	/**
+	 * Checks one live, scoped WPForms continuation without consuming it.
+	 *
+	 * Native WPForms must still validate and complete the submitted form.
+	 *
+	 * @since 1.0.0
+	 * @param int    $form Saved native WPForms ID.
+	 * @param int    $file Requested protected file or zero.
+	 * @param string $secret Incoming continuation value.
+	 * @return bool
+	 */
+	public static function vwv_wpforms_submission_current( int $form, int $file, string $secret ): bool {
+		if ( $form < 1 || $file < 0 || ! self::vwv_hex( $secret, 64 ) ) {
+			return false;
+		}
+		$state   = VWV_Admission::vwv_read();
+		$forms   = is_wp_error( $state ) ? $state : self::vwv_namespace( $state );
+		$digest  = hash( 'sha256', $secret );
+		$context = is_wp_error( $forms ) ? null : ( $forms['contexts'][ $digest ] ?? null );
+		return is_array( $context ) && 'wpforms' === $context['adapter'] && $form === $context['form'] && $file === $context['file']
+			&& $context['expires'] > time() && ! isset( $forms['receipts'][ $digest ] )
+			&& ! is_wp_error( self::vwv_current( $state, $context ) );
+	}
+
+	/**
 	 * Reads saved ACF file fields and nested repeater rows on an authorized save.
 	 *
 	 * Bare programmatic acf/save_post calls have neither a native post-save stack
@@ -792,6 +816,72 @@ final class VWV_Forms {
 		}
 		unset( self::$vwv_acf_saves[ $id ] );
 		return self::vwv_acf_saved( $id );
+	}
+
+	/**
+	 * Resolves one configured ACF field-key chain and optional saved row path.
+	 *
+	 * Definitions and unformatted values come only from the active native API.
+	 * Row indexes never select siblings or replace the configured child keys.
+	 *
+	 * @since 1.0.0
+	 * @param string     $selector Exact scalar or dotted upload field selector.
+	 * @param int        $post Actual editable saved post ID.
+	 * @param array|null $rows Optional zero-based index for each repeater ancestor.
+	 * @return array|WP_Error Exact terminal native field and selected raw value.
+	 */
+	public static function vwv_acf_field( $selector, $post, $rows = null ) {
+		if ( ! self::vwv_selector( 'acf', $selector, true ) || ! is_int( $post ) || $post < 1 || ! self::vwv_loaded( 'acf' ) || ! current_user_can( 'edit_post', $post ) ) {
+			return self::vwv_error( 'field' );
+		}
+		$keys = explode( '.', $selector );
+		if ( null !== $rows && ( ! is_array( $rows ) || ! array_is_list( $rows ) || count( $rows ) !== count( $keys ) - 1 ) ) {
+			return self::vwv_error( 'field' );
+		}
+		foreach ( $rows ?? array() as $index ) {
+			if ( ! is_int( $index ) || $index < 0 || $index >= 100 ) {
+				return self::vwv_error( 'field' );
+			}
+		}
+		if ( count( $keys ) > 1 ) {
+			if ( ! function_exists( 'acf_is_pro' ) || ! acf_is_pro() || ! function_exists( 'acf_get_field_type' ) || ! class_exists( 'acf_field_repeater' ) || ! acf_get_field_type( 'repeater' ) instanceof acf_field_repeater ) {
+				return self::vwv_error( 'repeater_tool' );
+			}
+		}
+		$field = get_field_object( $keys[0], $post, false, null !== $rows );
+		if ( ! is_array( $field ) || ( $field['key'] ?? null ) !== $keys[0] ) {
+			return self::vwv_error( 'field' );
+		}
+		$value = $field['value'] ?? null;
+		foreach ( array_slice( $keys, 1 ) as $depth => $key ) {
+			if ( 'repeater' !== ( $field['type'] ?? null ) || ! is_array( $field['sub_fields'] ?? null ) ) {
+				return self::vwv_error( 'field' );
+			}
+			$child = null;
+			foreach ( $field['sub_fields'] as $candidate ) {
+				if ( is_array( $candidate ) && ( $candidate['key'] ?? null ) === $key ) {
+					$child = $candidate;
+					break;
+				}
+			}
+			if ( null === $child ) {
+				return self::vwv_error( 'field' );
+			}
+			if ( null !== $rows ) {
+				if ( ! is_array( $value ) || ! array_is_list( $value ) || count( $value ) > 100 || ! isset( $value[ $rows[ $depth ] ] ) || ! is_array( $value[ $rows[ $depth ] ] ) || ! array_key_exists( $key, $value[ $rows[ $depth ] ] ) ) {
+					return self::vwv_error( 'field' );
+				}
+				$value = $value[ $rows[ $depth ] ][ $key ];
+			}
+			$field = $child;
+		}
+		if ( count( $keys ) > 1 && ! in_array( $field['type'] ?? null, array( 'file', 'image' ), true ) ) {
+			return self::vwv_error( 'field' );
+		}
+		if ( null !== $rows ) {
+			$field['value'] = $value;
+		}
+		return $field;
 	}
 
 	/**

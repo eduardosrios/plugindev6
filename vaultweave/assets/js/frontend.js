@@ -26,6 +26,16 @@
         }
     }
 
+    function vwvClearExpired(key, handle, code) {
+        if (code !== 'vwv_upload_expired' || !handle || !handle.session || !handle.secret) {
+            return;
+        }
+        var current = vwvStored(key);
+        if (current && current.session === handle.session && current.secret === handle.secret) {
+            vwvStored(key, null);
+        }
+    }
+
     function vwvRequest(form, phase, handle, extra, blob) {
         var data = new FormData(form);
         data.delete('vwv_upload');
@@ -113,6 +123,9 @@
             }, function () {
                 status.textContent += ' ' + status.getAttribute('data-vwv-release');
             });
+        }).catch(function (error) {
+            vwvClearExpired(key, saved, error.code);
+            throw error;
         });
     }
 
@@ -135,11 +148,30 @@
             if (typeof form.requestSubmit === 'function') { form.requestSubmit(); }
             else { status.textContent = status.getAttribute('data-vwv-error'); }
         }).catch(function (error) {
+            vwvClearExpired(key, saved, error.code);
             gate.removeAttribute('data-vwv-gate-loading');
             status.textContent = error.message || status.getAttribute('data-vwv-error');
         });
         return true;
     }
+
+    document.addEventListener('click', function (event) {
+        var link = event.target instanceof window.Element && event.target.closest('.vwv-public [data-vwv-denial-help]');
+        var dialog = link && link.nextElementSibling;
+        var close = dialog && dialog.querySelector('[data-vwv-denial-close]');
+        if (!close || !dialog.hasAttribute('data-vwv-denial-dialog') || typeof dialog.showModal !== 'function' ||
+                event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) {
+            return;
+        }
+        try {
+            dialog.showModal();
+        } catch (error) {
+            return;
+        }
+        event.preventDefault();
+        close.onclick = function () { dialog.close(); };
+        dialog.addEventListener('close', function () { link.focus(); }, {once: true});
+    });
 
     document.addEventListener('submit', function (event) {
         var form = event.target;
