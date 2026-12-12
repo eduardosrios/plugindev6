@@ -819,6 +819,18 @@ final class VWV_Forms {
 	}
 
 	/**
+	 * Reports whether the installed ACF Pro Repeater API is available.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether ACF exposes the native Repeater field type.
+	 */
+	public static function vwv_acf_repeater_available(): bool {
+		return function_exists( 'acf_is_pro' ) && acf_is_pro()
+			&& function_exists( 'acf_get_field_type' ) && class_exists( 'acf_field_repeater' )
+			&& acf_get_field_type( 'repeater' ) instanceof acf_field_repeater;
+	}
+
+	/**
 	 * Resolves one configured ACF field-key chain and optional saved row path.
 	 *
 	 * Definitions and unformatted values come only from the active native API.
@@ -843,10 +855,8 @@ final class VWV_Forms {
 				return self::vwv_error( 'field' );
 			}
 		}
-		if ( count( $keys ) > 1 ) {
-			if ( ! function_exists( 'acf_is_pro' ) || ! acf_is_pro() || ! function_exists( 'acf_get_field_type' ) || ! class_exists( 'acf_field_repeater' ) || ! acf_get_field_type( 'repeater' ) instanceof acf_field_repeater ) {
-				return self::vwv_error( 'repeater_tool' );
-			}
+		if ( count( $keys ) > 1 && ! self::vwv_acf_repeater_available() ) {
+			return self::vwv_error( 'repeater_tool' );
 		}
 		$field = get_field_object( $keys[0], $post, false, null !== $rows );
 		if ( ! is_array( $field ) || ( $field['key'] ?? null ) !== $keys[0] ) {

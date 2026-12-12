@@ -341,6 +341,9 @@ final class VWV_Jobs {
 		} catch ( Throwable $exception ) {
 			return self::vwv_finish( $id, $token, 'uncertain', __( 'The worker stopped during execution. Verify the result before retrying.', 'vaultweave' ) );
 		}
+		if ( is_wp_error( $result ) && in_array( $job['type'], array( 'source_import', 'source_protection' ), true ) && 'vwv_source_runtime_job_encryption_review' === $result->get_error_code() ) {
+			return self::vwv_finish( $id, $token, 'error', __( 'Automatic encryption could not be confirmed. Check encryption status for the protected files before retrying.', 'vaultweave' ) );
+		}
 		return self::vwv_finish( $id, $token, true === $result ? 'complete' : 'error', true === $result ? '' : __( 'The effect did not confirm success. Verify its result before retrying.', 'vaultweave' ) );
 	}
 

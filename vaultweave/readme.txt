@@ -34,6 +34,10 @@ Enable the mapping, enter the Text field key in Native context field and choose 
 
 Place `[vaultweave_form adapter="acf" form="POST_ID" id="FILE_ID"]` on the page where the intended account will start, using the actual post and requested file IDs. Test the submission with an account that can edit the ACF post and meets the file’s other access rules. If the page shows that the connection is unavailable, review the provider and the saved mapping.
 
+= How do I protect uploads inside an ACF Repeater? =
+
+Install and activate ACF Pro with its Repeater field available. In VaultWeave > Integrations > Forms and protected uploads, enable the Advanced Custom Fields connection and open the mapping for the existing ACF post. In Native upload fields, enter the Repeater and nested File or Image field keys joined by a dot, such as `field_documents.field_file`. Save the mapping, then submit an upload on the actual ACF form. Verify that VaultWeave publishes the intended attachment and that the authorized account can download it. Verify that an unrelated account is denied. Review this workflow on your site after setup.
+
 = How do I move VaultWeave settings to another site? =
 
 Open VaultWeave > Export/Import and choose Download settings. VaultWeave saves `vaultweave-settings.json`. It uses the `vaultweave-settings` format and schema version `1`. The `settings` object contains the portable values. Credentials, private link secrets, and protected file contents stay on their original site.

@@ -1473,6 +1473,9 @@ final class VWV_Source_Runtime {
 			$result  = 'protection' === $payload['engine'] ? VWV_Protection::vwv_step( $batch, $payload['actor'], 10 ) : VWV_Imports::vwv_step( $batch, $payload['actor'], 10 );
 			$storage = self::vwv_storage_after( $execution, $batch, $result );
 			if ( is_wp_error( $storage ) ) {
+				if ( is_array( $result ) && ! empty( $result['complete'] ) && empty( $result['uncertain'] ) && empty( $result['processing'] ) && empty( $result['review'] ) && empty( $result['error'] ) ) {
+					return self::vwv_error( 'job_encryption_review' );
+				}
 				return $storage;
 			}
 			if ( is_wp_error( $result ) || ( $result['uncertain'] ?? 0 ) || ( $result['processing'] ?? 0 ) ) {

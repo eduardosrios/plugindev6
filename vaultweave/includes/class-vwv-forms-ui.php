@@ -48,6 +48,7 @@ final class VWV_Forms_UI {
 	 * @return void
 	 */
 	public static function vwv_register() {
+		add_action( 'admin_notices', array( __CLASS__, 'vwv_repeater_setup_notice' ) );
 		add_action( 'vwv_admin_integrations', array( __CLASS__, 'vwv_admin' ) );
 		add_action( 'admin_post_vwv_forms_settings', array( __CLASS__, 'vwv_handle' ) );
 		add_action( 'admin_post_vwv_forms_entry', array( __CLASS__, 'vwv_host' ) );
@@ -160,6 +161,34 @@ final class VWV_Forms_UI {
 	}
 
 	/**
+	 * Shows the Repeater setup warning on the standard WordPress Dashboard.
+	 *
+	 * @since 1.0.0
+	 * @return void
+	 */
+	public static function vwv_repeater_setup_notice(): void {
+		$screen = get_current_screen();
+		if ( ! $screen || 'dashboard' !== $screen->id || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$config = VWV_Forms::vwv_configuration( 'acf' );
+		if ( is_wp_error( $config ) || ( ! $config['enabled'] && ! $config['installed_active'] ) || ( $config['installed_active'] && VWV_Forms::vwv_acf_repeater_available() ) ) {
+			return;
+		}
+		echo '<div class="notice notice-warning is-dismissible" data-vwv-forms-repeater-setup><p>' . esc_html( self::vwv_repeater_setup_message() ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations#vwv-forms' ) ) . '">' . esc_html__( 'Open Forms settings', 'vaultweave' ) . '</a></p></div>';
+	}
+
+	/**
+	 * Describes the ACF Pro prerequisite for protected Repeater uploads.
+	 *
+	 * @since 1.0.0
+	 * @return string Translated setup guidance.
+	 */
+	private static function vwv_repeater_setup_message(): string {
+		return __( 'VaultWeave needs ACF Pro active with its Repeater field to protect nested File and Image uploads. After setup, test an upload through your saved mapping and verify the protected download.', 'vaultweave' );
+	}
+
+	/**
 	 * Actual five-adapter controls in existing Integrations section.
 	 *
 	 * @return void
@@ -172,7 +201,7 @@ final class VWV_Forms_UI {
 		if ( $missing ) {
 			echo '<p class="vwv-notice vwv-notice-warning">' . esc_html__( 'Protected form setup is unavailable:', 'vaultweave' ) . ' ' . esc_html( implode( ', ', $missing ) ) . '.</p>';
 		}
-		echo '<section class="vwv-panel"><h3>' . esc_html__( 'Forms and protected uploads', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Each connection starts Off. Native success, protected originals, scoped access and privacy setup must all be verified. A submitted email is a delivery destination, not verified identity.', 'vaultweave' ) . '</p>';
+		echo '<section id="vwv-forms" class="vwv-panel"><h3>' . esc_html__( 'Forms and protected uploads', 'vaultweave' ) . '</h3><p>' . esc_html__( 'Each connection starts Off. Native success, protected originals, scoped access and privacy setup must all be verified. A submitted email is a delivery destination, not verified identity.', 'vaultweave' ) . '</p>';
 		foreach ( array(
 			'gravity_forms' => 'Gravity Forms',
 			'cf7'           => 'Contact Form 7',
@@ -199,6 +228,12 @@ final class VWV_Forms_UI {
 			$id = wp_unique_id( 'vwv-form-enable-' );
 			echo '<label for="' . esc_attr( $id ) . '"><input id="' . esc_attr( $id ) . '" type="checkbox" name="enabled" value="1" ' . checked( $config['enabled'], true, false ) . '> ' . esc_html__( 'Enable this form connection', 'vaultweave' ) . '</label> <button class="button" type="submit">' . esc_html__( 'Save connection', 'vaultweave' ) . '</button></form>';
 			echo '<p>' . esc_html( $config['installed_active'] ? __( 'Native API detected; installed-provider acceptance remains required.', 'vaultweave' ) : __( 'The native provider is not active. Its protected workflow is unavailable.', 'vaultweave' ) ) . '</p>';
+			if ( 'acf' === $adapter ) {
+				$repeater_status = $config['installed_active'] && VWV_Forms::vwv_acf_repeater_available()
+					? __( 'ACF Pro Repeater fields are available. Test a File or Image upload through your saved mapping and verify the protected download.', 'vaultweave' )
+					: self::vwv_repeater_setup_message();
+				echo '<p data-vwv-forms-repeater-status>' . esc_html( $repeater_status ) . '</p>';
+			}
 			if ( $missing || ! $config['privacy_configured'] || ! $config['runtime_configured'] ) {
 				echo '<p class="vwv-notice vwv-notice-warning">' . esc_html__( 'Protected publication, private link delivery or registered privacy integration still needs setup. Enabled does not mean verified.', 'vaultweave' ) . '</p>';
 			}
@@ -236,7 +271,7 @@ final class VWV_Forms_UI {
 		if ( null !== $selected_form && isset( VWV_Forms::vwv_hooks()[ $selected_adapter ] ) ) {
 			self::vwv_mapping_form( $selected_adapter, $selected_form );
 		}
-		echo '<p>' . esc_html__( 'Gravity Forms, Ninja Forms File Uploads, a WPForms upload tier and ACF PRO repeaters require their actual licensed development tools for native acceptance. Contact Form 7 supports native uploads in its free package.', 'vaultweave' ) . '</p></section>';
+		echo '<p>' . esc_html__( 'Gravity Forms requires its licensed plugin. Ninja Forms file uploads require the File Uploads add-on. WPForms file uploads require a plan with that feature. Contact Form 7 supports uploads in its free plugin.', 'vaultweave' ) . '</p></section>';
 	}
 
 	/**
