@@ -30,7 +30,11 @@
 			var box = file.vwvSourceBox, parsed, id;
 			if (!box || !box.length) { return; }
 			try { parsed = JSON.parse(response.response); } catch (error) { parsed = null; }
-			id = parsed && parsed.success && parsed.data ? parseInt(parsed.data.id, 10) : 0;
+			if (typeof parsed === 'number') {
+				id = parsed > 0 && parsed % 1 === 0 ? parsed : 0;
+			} else {
+				id = parsed && parsed.success && parsed.data ? parseInt(parsed.data.id, 10) : 0;
+			}
 			if (!id) { box.find('.vwv-source-upload-progress').text(vwvSourceUpload.failed); return; }
 			$.post(vwvSourceUpload.url, {action: 'vwv_source_upload_status', nonce: vwvSourceUpload.nonce, attachment: id}).done(function (result) {
 				var text = vwvSourceUpload.pending;

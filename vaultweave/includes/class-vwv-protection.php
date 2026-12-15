@@ -1330,10 +1330,8 @@ final class VWV_Protection {
 						return self::vwv_error( 'restore_native_state' );
 					}
 				}
-				$entry['status'] = 'unprotected';
-				$saved           = self::vwv_save( $key, $entry, $claim );
-				$filesystem      = self::vwv_filesystem();
-				if ( is_wp_error( $saved ) || is_wp_error( $filesystem ) ) {
+				$filesystem = self::vwv_filesystem();
+				if ( is_wp_error( $filesystem ) ) {
 					return self::vwv_error( 'restore_receipt' );
 				}
 				foreach ( $entry['members'] as $member ) {
@@ -1351,6 +1349,25 @@ final class VWV_Protection {
 				foreach ( $entry['members'] as $member ) {
 					if ( is_wp_error( self::vwv_fence( $claim, 'unprotect' ) ) || true !== self::vwv_public_source( $member, $config ) ) {
 						return self::vwv_error( 'restore_http' ); }
+				}
+				$after = VWV_Admission::vwv_read();
+				if ( is_wp_error( $after ) || is_wp_error( self::vwv_fence( $claim, 'unprotect' ) ) || self::vwv_inventory( $attachment, $config ) !== $entry['members'] ) {
+					return self::vwv_error( 'restore_unproved' );
+				}
+				foreach ( $records as $id => $expected ) {
+					$current = VWV_Store::vwv_record( $id );
+					if ( ! is_array( $current ) || 'pending' !== ( $current['status'] ?? null ) || 'private' !== get_post_status( $id ) || ( $after['policies'][ $id ] ?? null ) !== $policies[ $id ] ) {
+						return self::vwv_error( 'restore_native_state' );
+					}
+					unset( $current['status'], $current['updated'] );
+					if ( $current !== $expected ) {
+						return self::vwv_error( 'restore_native_state' );
+					}
+				}
+				$entry['status'] = 'unprotected';
+				$saved           = self::vwv_save( $key, $entry, $claim );
+				if ( is_wp_error( $saved ) ) {
+					return self::vwv_error( 'restore_receipt' );
 				}
 				$released = self::vwv_release( $claim );
 				return is_wp_error( $released ) ? $released : array(

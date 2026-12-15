@@ -6,6 +6,8 @@ VaultWeave 1.0.0 is under development. These notes describe the current build. F
 
 Protected storage and delivery
 
+* Save the final Unprotect receipt only after original-file checks, marker removal and fresh state verification complete. Failed checks retain the active claim for review.
+* Recognize successful classic Media Add New uploads so automatic-protection progress can request the actual attachment status.
 * Protect uploads, selected Media Library items and files from approved directories. Manage automatic protection rules and filtered bulk protection. Folder imports and source protection require verified hosting setup.
 * Serve files through controlled URLs with download and bandwidth allowances, transfer limits and byte-range delivery for eligible files. Apply protected attachment visibility and indexing controls while preserving unrelated public media.
 * Configure at-rest encryption for eligible stored files, including automatic encryption for supported imports.
