@@ -4,6 +4,8 @@ VaultWeave changelog
 
 VaultWeave 1.0.0 is under development. These notes describe the current build. Final release verification is pending.
 
+* Defer premium plugin and theme-dependent work for later manual review. Show the administrator warning and disclose that Ninja Forms File Upload imports are unavailable while existing access-grant mappings remain available.
+
 Protected storage and delivery
 
 * Keep native import work within its original batch deadline while preserving reviewed continuation and final verification.

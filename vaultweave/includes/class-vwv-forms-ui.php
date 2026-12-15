@@ -186,7 +186,8 @@ final class VWV_Forms_UI {
 		) as $label ) {
 			echo '<li>' . esc_html( $label ) . '</li>';
 		}
-		echo '</ul><p>' . esc_html__( 'If you need one of these workflows, install its required paid plugin or add-on and complete manual verification on your site. Provider detection alone does not confirm verification. Other working integrations remain available.', 'vaultweave' ) . '</p>';
+		echo '</ul><p>' . esc_html__( 'Premium plugin and theme integrations require manual review before use. Other working integrations remain available.', 'vaultweave' ) . '</p>';
+		echo '<p data-vwv-premium-deferred>' . esc_html__( 'Ninja Forms File Upload imports are unavailable in this build. Existing Ninja Forms access-grant mappings remain available.', 'vaultweave' ) . '</p>';
 		$config = VWV_Forms::vwv_configuration( 'acf' );
 		if ( ! is_wp_error( $config ) && ( $config['enabled'] || $config['installed_active'] ) && ! ( $config['installed_active'] && VWV_Forms::vwv_acf_repeater_available() ) ) {
 			echo '<p>' . esc_html( self::vwv_repeater_setup_message() ) . '</p>';
