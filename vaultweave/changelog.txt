@@ -1,0 +1,51 @@
+VaultWeave changelog
+
+= 1.0.0 =
+
+VaultWeave 1.0.0 is under development. These notes describe the current build. Final release verification is pending.
+
+Protected storage and delivery
+
+* Protect uploads, selected Media Library items and files from approved directories. Manage automatic protection rules and filtered bulk protection. Folder imports and source protection require verified hosting setup.
+* Serve files through controlled URLs with download and bandwidth allowances, transfer limits and byte-range delivery for eligible files. Apply protected attachment visibility and indexing controls while preserving unrelated public media.
+* Configure at-rest encryption for eligible stored files, including automatic encryption for supported imports.
+
+Access rules and private links
+
+* Set site-wide and inherited folder or category rules along with file and link restrictions. Choose WordPress accounts or roles, login or password requirements, allowed addresses and referrers, availability windows and download quotas.
+* Create recipient-bound or bearer links individually or in bulk. Set expiration, shared first-use timing, maximum uses or one-time access. Review, revoke or regenerate links and manage individual password limits.
+* Require versioned terms, verified email, manual approval or a supported email or authenticator verification step on selected files or packages.
+
+File management and reader experience
+
+* Organize files in categories and folders with ownership, typed metadata and dated version notes. Check out a file for replacement, restore earlier versions, set review reminders and inspect library integrity.
+* Build ordered packages with individual member delivery and ZIP download options. Display supported protected documents, audio and video, and apply configurable PDF stamps where eligible.
+* Publish private Library, Search, File, Upload, My files and Client Portal views through supported shortcodes, WordPress blocks or optional Elementor widgets. Use list, grid, tree or table layouts where available.
+* Search permitted files and supported indexed document text, including page-level matches where available. Use scoped frontend management, resumable uploads and private file requests with recipient assignment and intake.
+* Give readers a place to see assigned files, mark items as seen and review their download status. Offer file or category subscriptions, digest schedules and unsubscribe controls.
+
+Activity, privacy and transfer
+
+* View authorized download totals, failed activity and top files or users by date. Export filtered reports as CSV and schedule weekly or monthly activity summaries.
+* Choose logging, address retention and scheduled cleanup settings. Use WordPress personal data export and erasure for supported VaultWeave records.
+* Preview and merge or replace portable settings from JSON. Export protected file metadata in JSON, XML or CSV. Review and resume prepared imports for files and packages. Supported background imports and scheduled folder pulls require working WordPress jobs.
+
+Commerce and forms
+
+* Offer purchase-based file access with WooCommerce or PayPal. Attach selected membership, subscription or course requirements through optional adapters. WooCommerce and entitlement adapters require the relevant active plugins. PayPal requires a configured merchant account.
+* Map eligible submissions from Gravity Forms, Contact Form 7, Ninja Forms, WPForms and Advanced Custom Fields to protected uploads or configured access grants. The provider plugin and any required upload add-on or plan must be active. ACF Repeater mappings require ACF Pro.
+
+Remote storage and connected services
+
+* Browse and import eligible files from configured Amazon S3, Cloudflare R2, Wasabi, DigitalOcean Spaces, Dropbox, Google Drive, Microsoft OneDrive and Box connections. Use mirroring or synchronization where supported. Browse selected GitHub Release assets and queue eligible transfers.
+* Configure CloudFront delivery for an eligible private mirror and Cloudflare cache bypass for a configured zone. Choose Turnstile or Google reCAPTCHA where a supported operation requires bot verification.
+* Offer optional social sign-in and account linking with Facebook, X or LinkedIn. Collect verified audience consent for supported list or tag transfers, or export consented contacts as MailerLite CSV. Configure signed outgoing notifications for Slack, Zapier or Make.
+
+Operator tools and optional AI
+
+* Use authorized local operator tools and scoped REST keys for supported file queries, metadata changes and private file or ZIP delivery. Use authenticated WP-CLI for supported manifest export, indexing and prepared imports. Recipient link email uses WordPress mail.
+* Review and explicitly apply supported AI draft or metadata suggestions. Enable private semantic discovery and cited library answers with the appropriate configured WordPress Connector and model. Saved collections and cited material follow current file access.
+
+Compatibility
+
+* Requires single-site WordPress 7.1 or later and PHP 8.3. Optional third-party services require the applicable accounts, permissions and configuration. Email workflows require a working WordPress mail transport.

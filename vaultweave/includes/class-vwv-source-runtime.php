@@ -264,7 +264,28 @@ final class VWV_Source_Runtime {
 	 * @return array|WP_Error Native owned handle or explicit review/busy error.
 	 */
 	private static function vwv_fence_open() {
-		$root = VWV_Vault::vwv_root();
+		$root     = VWV_Vault::vwv_root();
+		$sentinel = $root . '/.vwv-source-fence';
+
+		// Verify private storage before the first writer creates its sentinel.
+		if ( ! file_exists( $sentinel ) && ! is_link( $sentinel ) ) {
+			$directory = file_exists( $root ) || is_link( $root ) ? $root : dirname( $root );
+			$resolved  = realpath( $directory );
+			$expected  = untrailingslashit( wp_normalize_path( $directory ) );
+			$actual    = false === $resolved ? '' : wp_normalize_path( $resolved );
+			$matches   = '\\' === DIRECTORY_SEPARATOR ? 0 === strcasecmp( $actual, $expected ) : $actual === $expected;
+			if ( ! $matches || is_link( $directory ) || ! is_dir( $directory ) ) {
+				return self::vwv_error( 'fence_directory' );
+			}
+
+			$prepared = VWV_Vault::vwv_prepare();
+			if ( is_wp_error( $prepared ) ) {
+				return $prepared;
+			}
+
+			clearstatcache( true, $root );
+		}
+
 		$real = realpath( $root );
 		if ( false === $real || is_link( $root ) || ! is_dir( $root ) || strtolower( wp_normalize_path( $real ) ) !== strtolower( untrailingslashit( wp_normalize_path( $root ) ) ) ) {
 			return self::vwv_error( 'fence_directory' );

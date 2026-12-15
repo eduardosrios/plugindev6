@@ -2314,7 +2314,10 @@ final class VWV_Forms {
 	 * @return bool
 	 */
 	private static function vwv_effect_row( array $effect ) {
-		if ( array_diff( array_keys( $effect ), array( 'id', 'fingerprint', 'started', 'phase', 'items', 'links', 'job', 'mail' ) ) || count( $effect['links'] ) > 200 || ! array_is_list( $effect['links'] ) || ! self::vwv_job( $effect['job'] ) || ( isset( $effect['mail'] ) && ! in_array( $effect['mail'], array( 'off', 'pending', 'queued', 'accepted', 'failed', 'uncertain', 'suppressed' ), true ) ) ) {
+		if ( array_diff( array_keys( $effect ), array( 'id', 'fingerprint', 'started', 'phase', 'items', 'links', 'job', 'mail', 'mail_attempt' ) ) || count( $effect['links'] ) > 200 || ! array_is_list( $effect['links'] ) || ! self::vwv_job( $effect['job'] ) || ( isset( $effect['mail'] ) && ! in_array( $effect['mail'], array( 'off', 'pending', 'queued', 'accepted', 'failed', 'uncertain', 'suppressed' ), true ) ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'mail_attempt', $effect ) && ( ! is_int( $effect['mail_attempt'] ) || $effect['mail_attempt'] < 1 ) ) {
 			return false;
 		}
 		$seen = array();
@@ -2390,9 +2393,20 @@ final class VWV_Forms {
 		if ( ! self::vwv_job_authority( $row, $facts ) ) {
 			return self::vwv_error( 'job' );
 		}
+		$native = null;
+		if ( 'mail_send' === $prepared['purpose'] ) {
+			$native = self::vwv_runtime_job( $state, $row, $prepared['job'], 'mail_send' );
+			if ( is_wp_error( $native ) ) {
+				return $native;
+			}
+		}
 		$before = $row['effect']['mail'] ?? 'pending';
-		if ( 'off' === $before || ( in_array( $before, array( 'accepted', 'failed', 'uncertain' ), true ) && $before !== $facts['outcome'] ) ) {
+		$retry  = is_array( $native ) && in_array( $facts['outcome'], array( 'accepted', 'failed' ), true ) && self::vwv_mail_retry( $row, $native );
+		if ( 'off' === $before || ( 'failed' === $before && ! $retry ) || ( in_array( $before, array( 'accepted', 'uncertain' ), true ) && $before !== $facts['outcome'] ) ) {
 			return self::vwv_error( 'job' );
+		}
+		if ( is_array( $native ) && in_array( $facts['outcome'], array( 'accepted', 'failed' ), true ) ) {
+			$forms['receipts'][ $receipt ]['effect']['mail_attempt'] = $native['attempts'];
 		}
 		$forms['receipts'][ $receipt ]['effect']['job']  = $facts['job'];
 		$forms['receipts'][ $receipt ]['effect']['mail'] = $facts['outcome'];
@@ -2574,7 +2588,7 @@ final class VWV_Forms {
 		if ( 'complete' !== $row['status'] || 'complete' !== $row['effect']['phase'] ) {
 			return self::vwv_error( 'uncertain' );
 		}
-		if ( ! $mapping['email']['enabled'] || is_wp_error( self::vwv_email( $row['destination'] ?? '' ) ) || ! in_array( $row['effect']['mail'], array( 'pending', 'queued' ), true ) ) {
+		if ( ! $mapping['email']['enabled'] || is_wp_error( self::vwv_email( $row['destination'] ?? '' ) ) || ! in_array( $row['effect']['mail'], $mail ? array( 'pending', 'queued', 'failed' ) : array( 'pending', 'queued' ), true ) ) {
 			return self::vwv_error( 'job' );
 		}
 		if ( ! $mail && ! $job ) {
@@ -2586,12 +2600,34 @@ final class VWV_Forms {
 			);
 		}
 		$native = self::vwv_runtime_job( $state, $row, $job, $purpose );
+		if ( ! is_wp_error( $native ) && 'failed' === $row['effect']['mail'] && ! self::vwv_mail_retry( $row, $native ) ) {
+			return self::vwv_error( 'job' );
+		}
 		return is_wp_error( $native ) ? $native : array(
 			'receipt' => $row,
 			'mapping' => $mapping,
 			'epoch'   => $epoch,
 			'job'     => $native,
 		);
+	}
+
+	/**
+	 * Admits only a newly claimed retry after a settled failed mail attempt.
+	 *
+	 * The native job must already pass vwv_runtime_job(). The optional durable
+	 * attempt watermark prevents another send within the same failed claim,
+	 * including when two acknowledgements occur in the same clock second.
+	 * Legacy failed receipts predate the watermark and represent at least one
+	 * completed attempt; the existing Jobs retry retains its finish timestamp.
+	 *
+	 * @since 1.0.0
+	 * @param array $row Current completed Forms receipt.
+	 * @param array $native Exact validated running native job.
+	 * @return bool Whether this is a later failed-mail retry.
+	 */
+	private static function vwv_mail_retry( array $row, array $native ) {
+		$previous = $row['effect']['mail_attempt'] ?? 1;
+		return 'failed' === $row['effect']['mail'] && $native['attempts'] > $previous && $native['attempts'] > 1 && is_int( $native['finished'] ?? null ) && $native['finished'] > 0 && $native['finished'] <= $native['due'] && is_int( $row['terminal'] ?? null ) && $row['terminal'] > 0 && $row['terminal'] <= $native['finished'];
 	}
 
 	/**

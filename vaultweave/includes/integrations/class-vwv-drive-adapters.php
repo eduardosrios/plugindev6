@@ -1476,9 +1476,14 @@ final class VWV_Drive_Adapters {
 					'replay_policy'   => 'idempotent_cursor_poll',
 				);
 			}
-			$delivery   = $headers['x-github-delivery'] ?? null;
-			$repository = ( $config['owner'] ?? '' ) . '/' . ( $config['repo'] ?? '' );
-			if ( 'release' !== ( $headers['x-github-event'] ?? null ) || ! is_string( $delivery ) || ! preg_match( '/^[a-fA-F0-9-]{36}$/D', $delivery ) || ! is_string( $data['repository']['full_name'] ?? null ) || strtolower( $repository ) !== strtolower( $data['repository']['full_name'] ) || ! in_array( $data['action'] ?? null, array( 'published', 'edited', 'released', 'prereleased', 'deleted' ), true ) || ( isset( $config['tag'] ) && '' !== $config['tag'] && ( $data['release']['tag_name'] ?? null ) !== $config['tag'] ) ) {
+			$delivery        = $headers['x-github-delivery'] ?? null;
+			$repository      = ( $config['owner'] ?? '' ) . '/' . ( $config['repo'] ?? '' );
+			$tag             = $config['tag'] ?? '';
+			$release_id      = $config['release_id'] ?? 0;
+			$matches_release = '' !== $tag
+				? ( $data['release']['tag_name'] ?? null ) === $tag
+				: is_int( $release_id ) && 0 < $release_id && ( $data['release']['id'] ?? null ) === $release_id;
+			if ( 'release' !== ( $headers['x-github-event'] ?? null ) || ! is_string( $delivery ) || ! preg_match( '/^[a-fA-F0-9-]{36}$/D', $delivery ) || ! is_string( $data['repository']['full_name'] ?? null ) || strtolower( $repository ) !== strtolower( $data['repository']['full_name'] ) || ! in_array( $data['action'] ?? null, array( 'published', 'edited', 'released', 'prereleased', 'deleted' ), true ) || ! $matches_release ) {
 				return self::vwv_error( 'scope' );
 			}
 			return array(

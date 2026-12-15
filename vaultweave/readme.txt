@@ -54,11 +54,27 @@ In VaultWeave > Export/Import, choose JSON, XML or CSV, enter the protected file
 
 On the destination, place the matching source files inside the approved source directory and use paths relative to that directory in the import document. Use Download sample format for the selected format. In that directory's import section, choose the format and a File metadata document up to 4 MiB, then select Validate and prepare import. Review the prepared rows, then choose Resume up to 10 import rows. Resolve any rows that need review and verify the intended access rules before sharing imported files. Imported password requirements stay locked until you configure them on the destination.
 
+= How do I run a prepared import in the background? =
+
+After Validate and prepare import, open VaultWeave > Files and find the batch under Import progress for the same approved source. Review its row counts, then choose Queue current batch. Open VaultWeave > Tools > Scheduled jobs to check the worker result. WordPress background jobs must run for queued work to finish. Queueing a prepared batch starts that import without waiting for the Hourly or Daily folder-pull interval.
+
+Return to Import progress to check the individual rows. A job failure and a pending row can occur together when the worker stops before importing that row. Keep the original files and inspect the job result before retrying. Rows marked for review or interrupted recovery need their displayed action and current server checks before work can continue.
+
+= How does my host enable folder imports and source protection? =
+
+Ask your hosting administrator to configure the Source deployment before enabling a directory. A standard activation cannot verify this deployment by itself. The setup applies to the PHP processes that serve WordPress and run its scheduled jobs.
+
+The hosting administrator uses the `vwv_source_server_setup` action in server-managed WordPress code to register a callable with `VWV_Source_Native::vwv_set_readiness()`. The callable must establish that earlier executors without the current boundary have stopped, that independent workers in the target PHP runtime honor nonblocking file exclusion, and that the evidence still applies to the current deployment. After verifying those conditions, it returns the current deployment generation as a 64-character lowercase SHA-256 string. If verification fails, VaultWeave keeps Source operations unavailable. Folder choices saved in WordPress cannot establish server readiness.
+
+After setup, open a fresh VaultWeave admin page and check that the Source boundary warning has cleared. In Files, open Sources and file transfer. Start with a disposable file in an approved directory and verify delivery through its controlled link. Scheduled pulls also require working WordPress background jobs. Recheck the server setup after changes to PHP, storage, or how WordPress jobs run.
+
 = How do I schedule folder imports? =
 
 In VaultWeave > Files, open Sources and file transfer and choose an approved directory. The server must be able to verify the file source, and WordPress background jobs must be able to run. Select Enable this approved source and Request scheduled additive folder pulls. Set Pull interval to Hourly or Daily, then choose Save source choices.
 
 Choose Schedule next folder pull. Open VaultWeave > Tools > Scheduled jobs to check the saved job. The worker must finish the pull before it can schedule the next run. Folder pulls add new files. Changed paths in earlier imports require review.
+
+The first scheduled pull waits for the selected interval. Enabling scheduled pulls and saving source choices prepares the source settings. Schedule next folder pull creates the job. If an earlier pull needs review, inspect that job and its import progress before scheduling again.
 
 = Does deactivation expose protected files? =
 
