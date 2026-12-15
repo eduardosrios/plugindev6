@@ -35,6 +35,14 @@ final class VWV_Forms {
 	private static $vwv_acf_saves = array();
 
 	/**
+	 * Physical identities of selected PHP uploads observed in this request.
+	 *
+	 * @since 1.0.0
+	 * @var array<string,array>
+	 */
+	private static $vwv_gravity_witnesses = array();
+
+	/**
 	 * Lists independent adapters and exact native success hook descriptors.
 	 *
 	 * @since 1.0.0
@@ -664,6 +672,215 @@ final class VWV_Forms {
 			return self::vwv_receive( 'gravity_forms', $id, $definitions, $saved, 'entry:' . $saved['id'] );
 		} catch ( Throwable $error ) {
 			return self::vwv_error( 'native' );
+		}
+	}
+
+	/**
+	 * Observes one real PHP upload for a configured Gravity Forms field.
+	 *
+	 * @since 1.0.0
+	 * @param array               $files Native files before the provider moves them.
+	 * @param GF_Field_FileUpload $field Native upload field.
+	 * @param array               $entry Entry being saved.
+	 * @param array               $form Native form definition.
+	 * @return array Original provider data.
+	 */
+	public static function vwv_gravity_capture_upload( $files, $field, $entry, $form ) {
+		if ( ! doing_filter( 'gform_submission_files_pre_save_field_value' ) || ! is_array( $files ) || ! $field instanceof GF_Field_FileUpload || ! is_array( $entry ) || ! is_array( $form ) ) {
+			return $files;
+		}
+		$definition = get_object_vars( $field );
+		$form_id    = self::vwv_native_id( $form['id'] ?? null );
+		$entry_id   = self::vwv_native_id( $entry['id'] ?? null );
+		$field_id   = (string) self::vwv_native_id( $definition['id'] ?? null );
+		if ( $form_id < 1 || $entry_id < 1 || '0' === $field_id || self::vwv_native_id( $entry['form_id'] ?? null ) !== $form_id || self::vwv_native_id( $definition['formId'] ?? null ) !== $form_id || 'fileupload' !== ( $definition['type'] ?? null ) ) {
+			return $files;
+		}
+		$key = $form_id . ':' . $entry_id . ':' . $field_id;
+		if ( isset( self::$vwv_gravity_witnesses[ $key ] ) ) {
+			self::$vwv_gravity_witnesses[ $key ] = array();
+			return $files;
+		}
+		if ( count( self::$vwv_gravity_witnesses ) >= 100 || array() !== ( $files['existing'] ?? null ) || ! is_array( $files['new'] ?? null ) || 1 !== count( $files['new'] ) ) {
+			return $files;
+		}
+		$file = reset( $files['new'] );
+		$path = is_array( $file ) ? ( $file['tmp_name'] ?? null ) : null;
+		if ( ! is_string( $path ) || '' === $path || strlen( $path ) > 4096 || str_contains( $path, "\0" ) || UPLOAD_ERR_OK !== ( $file['error'] ?? null ) || ! is_uploaded_file( $path ) ) {
+			return $files;
+		}
+		$state   = VWV_Admission::vwv_read();
+		$mapping = is_wp_error( $state ) ? $state : self::vwv_mapping( $state, 'gravity_forms', $form_id );
+		if ( is_wp_error( $mapping ) || ! in_array( $field_id, $mapping['uploads'], true ) ) {
+			return $files;
+		}
+		$identity = self::vwv_gravity_file_identity( $path );
+		if ( $identity && ( $file['size'] ?? null ) === $identity['size'] ) {
+			self::$vwv_gravity_witnesses[ $key ] = array(
+				'actor'    => get_current_user_id(),
+				'revision' => $mapping['revision'],
+				'path'     => $path,
+				'identity' => $identity,
+			);
+		}
+		return $files;
+	}
+
+	/**
+	 * Reads a local regular file's physical identity and exact contents digest.
+	 *
+	 * @since 1.0.0
+	 * @param string $path Provider-owned temporary or saved path.
+	 * @return array The identity, or an empty array if the filesystem cannot prove it.
+	 */
+	private static function vwv_gravity_file_identity( string $path ): array {
+		clearstatcache( true, $path );
+		$stat = is_file( $path ) && ! is_link( $path ) && is_readable( $path ) ? stat( $path ) : false;
+		if ( ! is_array( $stat ) || ! is_int( $stat['dev'] ) || ! is_int( $stat['ino'] ) || 0 === $stat['ino'] || 1 !== $stat['nlink'] || ! is_int( $stat['size'] ) || $stat['size'] < 0 ) {
+			return array();
+		}
+		$sha = hash_file( 'sha256', $path );
+		return self::vwv_hex( $sha, 64 ) ? array(
+			'device' => $stat['dev'],
+			'inode'  => $stat['ino'],
+			'size'   => $stat['size'],
+			'sha256' => $sha,
+		) : array();
+	}
+
+	/**
+	 * Resolves the exact saved Gravity Forms item against the observed PHP upload.
+	 *
+	 * @since 1.0.0
+	 * @param array $receipt Current native claim receipt.
+	 * @param array $upload Exact selected upload descriptor.
+	 * @return array|WP_Error Local source, form root and observed contents identity.
+	 */
+	public static function vwv_gravity_source( array $receipt, array $upload ): array|WP_Error {
+		$form   = $receipt['form'] ?? 0;
+		$native = $receipt['native_id'] ?? '';
+		$field  = $upload['field'] ?? '';
+		$entry  = is_string( $native ) && str_starts_with( $native, 'entry:' ) ? self::vwv_native_id( substr( $native, 6 ) ) : 0;
+		if ( ! doing_action( 'gform_after_submission' ) || 'gravity_forms' !== ( $receipt['adapter'] ?? null ) || ! is_int( $form ) || $form < 1 || $entry < 1 || 'entry:' . $entry !== $native || ! is_string( $field ) || 'native_locator' !== ( $upload['source'] ?? null ) || 0 !== ( $upload['attachment'] ?? null ) || array( 0 ) !== ( $upload['rows'] ?? null ) ) {
+			return self::vwv_error( 'native_source' );
+		}
+		$key     = $form . ':' . $entry . ':' . $field;
+		$witness = self::$vwv_gravity_witnesses[ $key ] ?? array();
+		if ( ! $witness || get_current_user_id() !== $witness['actor'] || ( $receipt['user'] ?? null ) !== $witness['actor'] || ( $receipt['revision'] ?? null ) !== $witness['revision'] ) {
+			return self::vwv_error( 'native_source' );
+		}
+		self::$vwv_gravity_witnesses[ $key ] = array();
+
+		$urls = self::vwv_gravity_uploads( $form, $entry, $field );
+		if ( is_wp_error( $urls ) || 1 !== count( $urls ) || ( $upload['locator'] ?? null ) !== $urls[0] ) {
+			return self::vwv_error( 'native_source' );
+		}
+		try {
+			$source    = GFFormsModel::get_physical_file_path( $urls[0] );
+			$directory = wp_get_upload_dir();
+			$base      = is_string( $directory['basedir'] ?? null ) && empty( $directory['error'] ) ? rtrim( $directory['basedir'], '/\\' ) . '/gravity_forms' : '';
+			$root      = GFFormsModel::get_upload_path( $form );
+			$boundary  = '' !== $base ? realpath( $base ) : false;
+			$per_form  = is_string( $root ) ? realpath( $root ) : false;
+			if ( ! is_string( $source ) || ! is_string( $root ) || ! $boundary || ! $per_form || ! is_dir( $boundary ) || ! is_dir( $per_form ) || is_link( $base ) || is_link( $root ) || wp_normalize_path( rtrim( $root, '/\\' ) ) !== wp_normalize_path( $per_form ) || ! str_starts_with( wp_normalize_path( $per_form ), trailingslashit( wp_normalize_path( $boundary ) ) ) || ! VWV_Vault::vwv_contained( $source, $base ) || ! VWV_Vault::vwv_contained( $source, $root ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			clearstatcache( true, $witness['path'] );
+			if ( file_exists( $witness['path'] ) || self::vwv_gravity_file_identity( $source ) !== $witness['identity'] ) {
+				return self::vwv_error( 'native_source' );
+			}
+			return array(
+				'source'   => $source,
+				'root'     => $root,
+				'identity' => $witness['identity'],
+			);
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'native_source' );
+		}
+	}
+
+	/**
+	 * Re-reads only the selected saved Gravity Forms upload field.
+	 *
+	 * @since 1.0.0
+	 * @param int    $form Actual native form ID.
+	 * @param int    $entry Actual saved entry ID.
+	 * @param string $field Exact configured FileUpload field ID.
+	 * @return string[]|WP_Error Ordered native saved URLs or a safe refusal.
+	 */
+	public static function vwv_gravity_uploads( $form, $entry, $field ) {
+		if ( ! is_int( $form ) || $form < 1 || ! is_int( $entry ) || $entry < 1 || ! is_string( $field ) || 1 > self::vwv_native_id( $field ) || (string) self::vwv_native_id( $field ) !== $field || ! self::vwv_gravity_provider() ) {
+			return self::vwv_error( 'upload_tool' );
+		}
+		try {
+			$saved   = GFAPI::get_entry( $entry );
+			$native  = GFAPI::get_form( $form );
+			$creator = is_array( $saved ) ? ( $saved['created_by'] ?? null ) : null;
+			$creator = in_array( $creator, array( null, 0, '0' ), true ) ? 0 : self::vwv_native_id( $creator );
+			if ( ! is_array( $saved ) || self::vwv_native_id( $saved['id'] ?? null ) !== $entry || 'active' !== ( $saved['status'] ?? null ) || self::vwv_native_id( $saved['form_id'] ?? null ) !== $form || get_current_user_id() !== $creator || ( 0 === $creator && ! in_array( $saved['created_by'] ?? null, array( null, 0, '0' ), true ) ) || ! is_array( $native ) || self::vwv_native_id( $native['id'] ?? null ) !== $form || ! in_array( $native['is_active'] ?? null, array( true, 1, '1' ), true ) || ! in_array( $native['is_trash'] ?? null, array( false, 0, '0' ), true ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$selected = GFAPI::get_field( $native, $field );
+			if ( ! $selected instanceof GF_Field_FileUpload || GF_Field_FileUpload::class !== get_class( $selected ) ) {
+				return self::vwv_error( 'field' );
+			}
+			$definition = get_object_vars( $selected );
+			if ( self::vwv_native_id( $definition['id'] ?? null ) !== self::vwv_native_id( $field ) || self::vwv_native_id( $definition['formId'] ?? null ) !== $form || 'fileupload' !== ( $definition['type'] ?? null ) ) {
+				return self::vwv_error( 'field' );
+			}
+			$urls = $selected->to_array( $saved[ $field ] ?? '' );
+			if ( ! is_array( $urls ) || ! array_is_list( $urls ) || count( $urls ) > 100 ) {
+				return self::vwv_error( 'upload' );
+			}
+			foreach ( $urls as $url ) {
+				if ( ! is_string( $url ) || strlen( $url ) > 2048 || str_contains( $url, "\0" ) || ! preg_match( '#\Ahttps?://#D', $url ) ) {
+					return self::vwv_error( 'upload' );
+				}
+			}
+			return $urls;
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'upload_tool' );
+		}
+	}
+
+	/**
+	 * Requires all resolver APIs to originate in the same active provider.
+	 *
+	 * @since 1.0.0
+	 * @return bool Whether the exact loaded native methods share that origin.
+	 */
+	private static function vwv_gravity_provider() {
+		if ( ! self::vwv_loaded( 'gravity_forms' ) || ! class_exists( 'GFFormsModel', false ) || ! class_exists( 'GF_Field_FileUpload', false ) ) {
+			return false;
+		}
+		try {
+			$source = ( new ReflectionMethod( 'GFAPI', 'get_form' ) )->getFileName();
+			$active = get_option( 'active_plugins', array() );
+			$root   = '';
+			foreach ( is_array( $active ) ? $active : array() as $plugin ) {
+				if ( ! is_string( $plugin ) || 0 !== validate_file( $plugin ) || ! str_contains( $plugin, '/' ) ) {
+					continue;
+				}
+				$entry = WP_PLUGIN_DIR . '/' . $plugin;
+				if ( is_file( $entry ) && ! is_link( $entry ) && is_string( $source ) && VWV_Vault::vwv_contained( $source, dirname( $entry ) ) ) {
+					$root = dirname( $entry );
+					break;
+				}
+			}
+			if ( '' === $root ) {
+				return false;
+			}
+			$methods = array( array( 'GFAPI', 'get_form' ), array( 'GFAPI', 'get_entry' ), array( 'GFAPI', 'get_field' ), array( 'GFFormsModel', 'get_physical_file_path' ), array( 'GFFormsModel', 'get_upload_path' ), array( 'GF_Field_FileUpload', 'to_array' ) );
+			foreach ( $methods as $method ) {
+				$reflection = new ReflectionMethod( $method[0], $method[1] );
+				$file       = $reflection->getFileName();
+				if ( ! $reflection->isPublic() || ( 'GF_Field_FileUpload' !== $method[0] && ! $reflection->isStatic() ) || ! is_string( $file ) || ! VWV_Vault::vwv_contained( $file, $root ) ) {
+					return false;
+				}
+			}
+			return true;
+		} catch ( Throwable $error ) {
+			return false;
 		}
 	}
 
@@ -2433,6 +2650,7 @@ final class VWV_Forms {
 			return;
 		}
 		self::$vwv_registered = true;
+		add_filter( 'gform_submission_files_pre_save_field_value', array( __CLASS__, 'vwv_gravity_capture_upload' ), PHP_INT_MAX, 4 );
 		foreach ( self::vwv_hooks() as $adapter => $descriptor ) {
 			self::vwv_register_hook( $adapter, $descriptor );
 		}

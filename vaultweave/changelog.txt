@@ -36,6 +36,8 @@ Activity, privacy and transfer
 
 Commerce and forms
 
+* Support Gravity Forms classic single-file uploads using the saved entry and matching current upload, with Gravity Forms 2.9.18 or later and standard local same-filesystem storage. Asynchronous Multi-File Upload is outside this workflow.
+* Resolve eligible WPForms uploads through the exact saved entry, selected field and standard local storage. Require saved entries and refuse selected Media Library storage.
 * Display a persistent administrator warning for optional paid form integrations awaiting manual verification, with a direct link to Forms settings.
 * Offer purchase-based file access with WooCommerce or PayPal. Attach selected membership, subscription or course requirements through optional adapters. WooCommerce and entitlement adapters require the relevant active plugins. PayPal requires a configured merchant account.
 * Map eligible submissions from Gravity Forms, Contact Form 7, Ninja Forms, WPForms and Advanced Custom Fields to protected uploads or configured access grants. The provider plugin and any required upload add-on or plan must be active. ACF Repeater mappings require ACF Pro.

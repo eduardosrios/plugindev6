@@ -128,7 +128,6 @@ final class VWV_Forms_Runtime {
 			}
 			$outputs[] = $published;
 		}
-		// Missing paid upload shapes fail before this point; no remote URL is fetched.
 		return self::vwv_prepare_links( $receipt['id'], $receipt['effect']['id'], $outputs );
 	}
 
@@ -143,6 +142,7 @@ final class VWV_Forms_Runtime {
 		$source     = '';
 		$root       = '';
 		$attachment = 0;
+		$identity   = null;
 		if ( 'cf7' === $receipt['adapter'] && 'native_temporary' === ( $upload['source'] ?? null ) && doing_action( 'wpcf7_mail_sent' ) && function_exists( 'wpcf7_upload_tmp_dir' ) ) {
 			$submission = WPCF7_Submission::get_instance();
 			$native     = $submission instanceof WPCF7_Submission ? $submission->uploaded_files() : array();
@@ -151,6 +151,21 @@ final class VWV_Forms_Runtime {
 			}
 			$source = $upload['locator'];
 			$root   = wpcf7_upload_tmp_dir();
+		} elseif ( 'gravity_forms' === $receipt['adapter'] && 'native_locator' === ( $upload['source'] ?? null ) ) {
+			$native = VWV_Forms::vwv_gravity_source( $receipt, $upload );
+			if ( is_wp_error( $native ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$source   = $native['source'];
+			$root     = $native['root'];
+			$identity = $native['identity'];
+		} elseif ( 'wpforms' === $receipt['adapter'] && 'native_locator' === ( $upload['source'] ?? null ) ) {
+			$native = self::vwv_wpforms_source( $receipt, $upload );
+			if ( is_wp_error( $native ) ) {
+				return $native;
+			}
+			$source = $native['source'];
+			$root   = $native['root'];
 		} elseif ( 'acf' === $receipt['adapter'] && 'attachment' === ( $upload['source'] ?? null ) ) {
 			$post       = get_post( $receipt['form'] );
 			$attachment = $upload['attachment'];
@@ -176,6 +191,9 @@ final class VWV_Forms_Runtime {
 		}
 		$size = filesize( $path );
 		$sha  = hash_file( 'sha256', $path );
+		if ( null !== $identity && ( $size !== $identity['size'] || $sha !== $identity['sha256'] ) ) {
+			return self::vwv_error( 'native_source' );
+		}
 		return is_int( $size ) && self::vwv_hex( $sha, 64 ) ? array(
 			'original'   => wp_normalize_path( $path ),
 			'root'       => wp_normalize_path( $base ),
@@ -186,6 +204,116 @@ final class VWV_Forms_Runtime {
 			'rows'       => $upload['rows'],
 		) : self::vwv_error( 'native_source' );
 	}
+
+	/**
+	 * Resolves a completed WPForms upload through its saved entry and native root.
+	 *
+	 * Storage-disabled entries remain supported for existing non-upload mappings.
+	 * This local upload path requires the provider's saved field and actor record.
+	 *
+	 * @since 1.0.0
+	 * @param array $receipt Current successful native receipt.
+	 * @param array $upload Exact configured native upload and ordinal.
+	 * @return array|WP_Error Native local path/root pair or an explicit refusal.
+	 */
+	private static function vwv_wpforms_source( array $receipt, array $upload ) {
+		$native = $receipt['native_id'] ?? '';
+		$id     = is_string( $native ) ? (int) substr( $native, 6 ) : 0;
+		$index  = $upload['rows'][0] ?? null;
+		if ( ! doing_action( 'wpforms_process_complete' ) || $id < 1 || 'entry:' . $id !== $native || ! is_array( $upload['rows'] ?? null ) || ! array_is_list( $upload['rows'] ) || 1 !== count( $upload['rows'] ) || ! is_int( $index ) || $index < 0 || $index >= 100 || 0 !== ( $upload['attachment'] ?? null ) || get_current_user_id() !== ( $receipt['user'] ?? null ) ) {
+			return self::vwv_error( 'native_source' );
+		}
+		if ( ! function_exists( 'wpforms' ) || ! function_exists( 'wpforms_upload_dir' ) || ! defined( 'WP_PLUGIN_DIR' ) ) {
+			return self::vwv_error( 'upload_tool' );
+		}
+		try {
+			$provider = wpforms();
+			$entries  = is_object( $provider ) ? $provider->entry : null;
+			if ( ! is_object( $entries ) || ! is_callable( array( $entries, 'get' ) ) ) {
+				return self::vwv_error( 'upload_tool' );
+			}
+			$symbols = array( new ReflectionFunction( 'wpforms' ), new ReflectionFunction( 'wpforms_upload_dir' ), new ReflectionMethod( $entries, 'get' ) );
+			$active  = get_option( 'active_plugins', array() );
+			$owned   = false;
+			foreach ( is_array( $active ) ? $active : array() as $plugin ) {
+				if ( ! is_string( $plugin ) || 0 !== validate_file( $plugin ) || ! str_contains( $plugin, '/' ) ) {
+					continue;
+				}
+				$entry = realpath( WP_PLUGIN_DIR . '/' . $plugin );
+				if ( ! $entry ) {
+					continue;
+				}
+				$owned = true;
+				foreach ( $symbols as $symbol ) {
+					$file = $symbol->getFileName();
+					$file = $file ? realpath( $file ) : false;
+					if ( ! $file || ( $file !== $entry && ! str_starts_with( $file, dirname( $entry ) . DIRECTORY_SEPARATOR ) ) ) {
+						$owned = false;
+						break;
+					}
+				}
+				if ( $owned ) {
+					break;
+				}
+			}
+			if ( ! $owned ) {
+				return self::vwv_error( 'upload_tool' );
+			}
+			$post = get_post( $receipt['form'] );
+			if ( ! $post instanceof WP_Post || (string) $post->ID !== (string) $receipt['form'] || 'wpforms' !== $post->post_type || 'publish' !== $post->post_status ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$saved      = json_decode( $post->post_content, true );
+			$definition = is_array( $saved['fields'] ?? null ) ? ( $saved['fields'][ $upload['field'] ] ?? null ) : null;
+			if ( ! is_array( $definition ) || (string) ( $definition['id'] ?? '' ) !== $upload['field'] || 'file-upload' !== ( $definition['type'] ?? null ) || ! empty( $definition['media_library'] ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$entry = $entries->get( $id );
+			if ( ! is_object( $entry ) || (string) ( $entry->entry_id ?? '' ) !== (string) $id || (string) ( $entry->form_id ?? '' ) !== (string) $receipt['form'] || (string) ( $entry->user_id ?? '' ) !== (string) $receipt['user'] || '' !== ( $entry->status ?? null ) || ! is_string( $entry->fields ?? null ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$fields = json_decode( $entry->fields, true );
+			$field  = is_array( $fields ) ? ( $fields[ $upload['field'] ] ?? null ) : null;
+			if ( ! is_array( $field ) || (string) ( $field['id'] ?? '' ) !== $upload['field'] || 'file-upload' !== ( $field['type'] ?? null ) || ! is_string( $field['value'] ?? null ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$values = explode( "\n", $field['value'] );
+			if ( count( $values ) > 100 || ! isset( $values[ $index ] ) || ( $upload['locator'] ?? null ) !== $values[ $index ] ) {
+				return self::vwv_error( 'native_source' );
+			}
+			if ( 'modern' === ( $field['style'] ?? null ) ) {
+				$files = $field['value_raw'] ?? null;
+				$file  = is_array( $files ) && array_is_list( $files ) && count( $files ) === count( $values ) ? ( $files[ $index ] ?? null ) : null;
+			} else {
+				$file = 0 === $index && 1 === count( $values ) && in_array( $field['style'] ?? 'classic', array( '', 'classic' ), true ) ? $field : null;
+			}
+			$url = $values[ $index ];
+			if ( ! is_array( $file ) || ( $file['value'] ?? null ) !== $url || ! is_string( $file['file'] ?? null ) || '' === $file['file'] ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$directory = wpforms_upload_dir();
+			if ( ! is_array( $directory ) || ! empty( $directory['error'] ) || ! is_string( $directory['path'] ?? null ) || ! is_string( $directory['url'] ?? null ) || '' === $directory['path'] || '' === $directory['url'] ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$prefix = trailingslashit( $directory['url'] );
+			$parts  = wp_parse_url( $url );
+			if ( ! str_starts_with( $url, $prefix ) || ! is_array( $parts ) || isset( $parts['query'] ) || isset( $parts['fragment'] ) ) {
+				return self::vwv_error( 'native_source' );
+			}
+			$relative = rawurldecode( substr( $url, strlen( $prefix ) ) );
+			$segments = explode( '/', $relative );
+			if ( '' === $relative || strpbrk( $relative, "\\:\0" ) || array_intersect( $segments, array( '', '.', '..' ) ) || basename( $relative ) !== $file['file'] ) {
+				return self::vwv_error( 'native_source' );
+			}
+			return array(
+				'source' => trailingslashit( $directory['path'] ) . $relative,
+				'root'   => $directory['path'],
+			);
+		} catch ( Throwable $error ) {
+			return self::vwv_error( 'native_source' );
+		}
+	}
+
 
 	/**
 	 * Prepares native inactive grants, then activates only one complete candidate.

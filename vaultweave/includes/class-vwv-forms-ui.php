@@ -1018,6 +1018,12 @@ final class VWV_Forms_UI {
 		self::vwv_control( 'token_field', __( 'Native context field', 'vaultweave' ), $mapping['token_field'] );
 		self::vwv_control( 'uploads', __( 'Native upload fields: one selector per line, up to 30', 'vaultweave' ), implode( "\n", $mapping['uploads'] ), 'textarea' );
 		echo '<p class="description">' . esc_html__( 'Choose upload fields dedicated to VaultWeave. Once protection succeeds, VaultWeave moves these files into private storage. Links to the originals stop working.', 'vaultweave' ) . '</p>';
+		if ( 'gravity_forms' === $adapter ) {
+			echo '<p class="description">' . esc_html__( 'Gravity Forms uploads require version 2.9.18 or later and classic single-file fields submitted directly to standard local storage on the same filesystem. Asynchronous Multi-File Upload fields are not supported, even when limited to one file.', 'vaultweave' ) . '</p>';
+		}
+		if ( 'wpforms' === $adapter ) {
+			echo '<p class="description">' . esc_html__( 'WPForms protected uploads require saved entries and standard local WPForms upload storage. Media Library and remote storage modes are not supported for this workflow.', 'vaultweave' ) . '</p>';
+		}
 		self::vwv_control( 'upload_owner', __( 'Protected upload owner: existing user ID', 'vaultweave' ), $mapping['upload_owner'], 'number' );
 		self::vwv_control(
 			'scope',

@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-12-15T11:01:55-03:00\n"
+"POT-Creation-Date: 2026-12-15T11:16:39-03:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: vaultweave\n"
@@ -5288,11 +5288,11 @@ msgstr ""
 msgid "This file type has no supported native viewer."
 msgstr ""
 
-#: includes/class-vwv-forms-runtime.php:430
+#: includes/class-vwv-forms-runtime.php:558
 msgid "The configured form workflow is unavailable until its native protection, access and privacy prerequisites are verified."
 msgstr ""
 
-#: includes/class-vwv-forms-runtime.php:678
+#: includes/class-vwv-forms-runtime.php:806
 msgid "Protected file"
 msgstr ""
 
@@ -5448,188 +5448,196 @@ msgstr ""
 msgid "Choose upload fields dedicated to VaultWeave. Once protection succeeds, VaultWeave moves these files into private storage. Links to the originals stop working."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1021
+#: includes/class-vwv-forms-ui.php:1022
+msgid "Gravity Forms uploads require version 2.9.18 or later and classic single-file fields submitted directly to standard local storage on the same filesystem. Asynchronous Multi-File Upload fields are not supported, even when limited to one file."
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:1025
+msgid "WPForms protected uploads require saved entries and standard local WPForms upload storage. Media Library and remote storage modes are not supported for this workflow."
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:1027
 msgid "Protected upload owner: existing user ID"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1024
+#: includes/class-vwv-forms-ui.php:1030
 msgid "Configured file access scope"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1028
+#: includes/class-vwv-forms-ui.php:1034
 msgid "Requested file"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1029
+#: includes/class-vwv-forms-ui.php:1035
 msgid "Files assigned to this form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1030
+#: includes/class-vwv-forms-ui.php:1036
 msgid "Files assigned to enabled forms"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1033
+#: includes/class-vwv-forms-ui.php:1039
 msgid "Configured targets: file ID|required ID, one per line"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1034
+#: includes/class-vwv-forms-ui.php:1040
 msgid "Email scoped private links after actual protection"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1035
+#: includes/class-vwv-forms-ui.php:1041
 msgid "Native scalar email field"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1038
+#: includes/class-vwv-forms-ui.php:1044
 msgid "Emailed link access"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1042
+#: includes/class-vwv-forms-ui.php:1048
 msgid "Require the submitting account"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1043
+#: includes/class-vwv-forms-ui.php:1049
 msgid "Private possession link"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1046
+#: includes/class-vwv-forms-ui.php:1052
 msgid "Link lifetime in seconds: 60 to 2592000"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1047
+#: includes/class-vwv-forms-ui.php:1053
 msgid "Download limit: 0 means no link-specific limit"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1048
+#: includes/class-vwv-forms-ui.php:1054
 msgid "Email Off leaves uploaded outputs owner-only. Existing-file access still uses its exact scoped grant and all other access checks. A possession link authorizes only its configured scope; keep it private. The destination does not verify identity. Native provider messages containing raw upload links must be addressed before private protection can be advertised."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1048
+#: includes/class-vwv-forms-ui.php:1054
 msgid "Save native mapping"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1132
-#: includes/class-vwv-forms-ui.php:1136
+#: includes/class-vwv-forms-ui.php:1138
+#: includes/class-vwv-forms-ui.php:1142
 msgid "Choose a configured protected form."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1143
+#: includes/class-vwv-forms-ui.php:1149
 msgid "This protected form connection is unavailable. Ask the site manager to review its setup."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1273
+#: includes/class-vwv-forms-ui.php:1279
 msgid "The private form entry is unavailable."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1276
+#: includes/class-vwv-forms-ui.php:1282
 msgid "Open the private form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1276
+#: includes/class-vwv-forms-ui.php:1282
 msgid "Sign in when the file requires an account. A private link recipient can enter its grant number and secret below. They are submitted privately and never copied into this entry URL."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1287
+#: includes/class-vwv-forms-ui.php:1293
 msgid "Private link grant number, when required"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1289
+#: includes/class-vwv-forms-ui.php:1295
 msgid "Private link secret, when required"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1291
+#: includes/class-vwv-forms-ui.php:1297
 msgid "Continue to native form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1302
+#: includes/class-vwv-forms-ui.php:1308
 msgid "After the native form reports its result, check only receipts from this same private session. A browser success message alone grants no access."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1302
+#: includes/class-vwv-forms-ui.php:1308
 msgid "Check protected submission result"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1433
+#: includes/class-vwv-forms-ui.php:1439
 msgid "No completed or reviewable protected receipt is available for this native session. Native form success and protected publication are separate checks."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1436
+#: includes/class-vwv-forms-ui.php:1442
 msgid "Link email is Off."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1437
+#: includes/class-vwv-forms-ui.php:1443
 msgid "Link email has not been queued."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1438
+#: includes/class-vwv-forms-ui.php:1444
 msgid "Link email is queued; transport acceptance is unverified."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1439
+#: includes/class-vwv-forms-ui.php:1445
 msgid "The mail transport accepted the link message; inbox delivery is unverified."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1440
+#: includes/class-vwv-forms-ui.php:1446
 msgid "The link mail failed and needs review."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1441
+#: includes/class-vwv-forms-ui.php:1447
 msgid "The link mail result is uncertain and must not be replayed automatically."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1442
+#: includes/class-vwv-forms-ui.php:1448
 msgid "Link email is suppressed by current privacy rules."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1444
+#: includes/class-vwv-forms-ui.php:1450
 msgid "Protected submission results"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1446
+#: includes/class-vwv-forms-ui.php:1452
 msgid "Configured protection and access completed."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1446
+#: includes/class-vwv-forms-ui.php:1452
 msgid "Protection needs review. No new access is confirmed by this receipt."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1446
+#: includes/class-vwv-forms-ui.php:1452
 msgid "Mail status is unavailable."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1476
+#: includes/class-vwv-forms-ui.php:1482
 msgid "This protected form action is unavailable. Review its native access, upload and privacy setup."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1498
+#: includes/class-vwv-forms-ui.php:1504
 msgid "Private form — VaultWeave"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1500
+#: includes/class-vwv-forms-ui.php:1506
 msgid "Private form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1564
-#: includes/class-vwv-forms-ui.php:1565
+#: includes/class-vwv-forms-ui.php:1570
+#: includes/class-vwv-forms-ui.php:1571
 msgid "Protected source publication"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1566
-#: includes/class-vwv-forms-ui.php:1567
+#: includes/class-vwv-forms-ui.php:1572
+#: includes/class-vwv-forms-ui.php:1573
 msgid "Protected publication receipts"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1568
-#: includes/class-vwv-forms-ui.php:1569
-#: includes/class-vwv-forms-ui.php:1570
+#: includes/class-vwv-forms-ui.php:1574
+#: includes/class-vwv-forms-ui.php:1575
+#: includes/class-vwv-forms-ui.php:1576
 msgid "Scoped private link delivery"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1571
+#: includes/class-vwv-forms-ui.php:1577
 msgid "Private existing-file entry"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1572
+#: includes/class-vwv-forms-ui.php:1578
 msgid "Registered privacy export and erase"
 msgstr ""
 
@@ -8909,7 +8917,7 @@ msgstr ""
 msgid "Install and activate a supported version of the selected membership or course plugin."
 msgstr ""
 
-#: includes/integrations/class-vwv-forms.php:1341
+#: includes/integrations/class-vwv-forms.php:1558
 msgid "The form could not authorize this request. Check the enabled integration, field mapping and current access requirements, then submit again."
 msgstr ""
 
