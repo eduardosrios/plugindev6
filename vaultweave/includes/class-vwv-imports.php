@@ -1977,8 +1977,12 @@ final class VWV_Imports {
 				return self::vwv_finish( $id, $index, $claim, 'uncertain', 0, 'vwv_import_apply_changed' );
 			}
 			$request['context'] = $context;
-			$outcome            = is_object( $review ) ? VWV_Source_Runtime::vwv_apply( $request, $review ) : call_user_func( self::$vwv_apply, $request );
-			$proof              = is_wp_error( $outcome ) && self::vwv_key( $outcome->get_error_code() ) ? $outcome : self::vwv_outcome( $outcome, $request, $deadline );
+			if ( is_object( $review ) || array( 'VWV_Source_Runtime', 'vwv_apply' ) === self::$vwv_apply ) {
+				$outcome = VWV_Source_Runtime::vwv_apply( $request, is_object( $review ) ? $review : null, $deadline );
+			} else {
+				$outcome = call_user_func( self::$vwv_apply, $request );
+			}
+			$proof = is_wp_error( $outcome ) && self::vwv_key( $outcome->get_error_code() ) ? $outcome : self::vwv_outcome( $outcome, $request, $deadline );
 			if ( is_wp_error( $proof ) ) {
 				return self::vwv_finish( $id, $index, $claim, 'uncertain', 0, $proof->get_error_code() );
 			}

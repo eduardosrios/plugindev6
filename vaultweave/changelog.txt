@@ -6,6 +6,7 @@ VaultWeave 1.0.0 is under development. These notes describe the current build. F
 
 Protected storage and delivery
 
+* Keep native import work within its original batch deadline while preserving reviewed continuation and final verification.
 * Reuse the freshly validated native Media context during import handoff and delegate creation-entry verification to private storage, preserving final checks and original error details.
 * Save the final Unprotect receipt only after original-file checks, marker removal and fresh state verification complete. Failed checks retain the active claim for review.
 * Recognize successful classic Media Add New uploads so automatic-protection progress can request the actual attachment status.

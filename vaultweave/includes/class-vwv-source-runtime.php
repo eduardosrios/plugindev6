@@ -736,11 +736,12 @@ final class VWV_Source_Runtime {
 	 * Checks a real current worker claim and captures an unforgeable local handle.
 	 *
 	 * @since 1.0.0
-	 * @param array       $request Actual existing Imports apply request.
-	 * @param object|null $review Optional live reviewed successor proof.
+	 * @param array          $request Actual existing Imports apply request.
+	 * @param object|null    $review Optional live reviewed successor proof.
+	 * @param int|float|null $deadline Optional original Imports deadline; it can only shorten the local proof budget.
 	 * @return int|WP_Error Native imported file or truthful failure.
 	 */
-	public static function vwv_apply( array $request, ?object $review = null ) {
+	public static function vwv_apply( array $request, ?object $review = null, $deadline = null ) {
 		if ( ! self::vwv_request( $request ) ) {
 			return self::vwv_error( 'request' );
 		}
@@ -755,13 +756,20 @@ final class VWV_Source_Runtime {
 				return $reviewed;
 			}
 		}
+		$proof_deadline = is_array( $reviewed ) ? $reviewed['deadline'] : microtime( true ) + 20;
+		if ( null !== $deadline ) {
+			if ( ( ! is_int( $deadline ) && ! is_float( $deadline ) ) || ! is_finite( (float) $deadline ) || $deadline <= microtime( true ) ) {
+				return self::vwv_error( 'source_deadline' );
+			}
+			$proof_deadline = min( $proof_deadline, $deadline );
+		}
 		$proof                                       = new stdClass();
 		self::$vwv_proofs[ spl_object_id( $proof ) ] = array(
 			'object'   => $proof,
 			'fence'    => self::$vwv_fence['owner'],
 			'request'  => $request,
 			'session'  => wp_get_session_token(),
-			'deadline' => is_array( $reviewed ) ? $reviewed['deadline'] : microtime( true ) + 20,
+			'deadline' => $proof_deadline,
 		);
 		try {
 			$verification_error = null;
