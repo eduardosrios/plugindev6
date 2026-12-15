@@ -2147,6 +2147,7 @@ final class VWV_Admin {
 				echo '</li>';
 			}
 			echo '</ul>';
+			self::vwv_pagination( 'tools', (int) $query->max_num_pages );
 		}
 		echo '</section>';
 		do_action( 'vwv_admin_demos' );

@@ -48,6 +48,7 @@ Remote storage and connected services
 
 Operator tools and optional AI
 
+* Browse Scheduled jobs pages in Tools to reach older records and their existing reviewed retry controls.
 * Use authorized local operator tools and scoped REST keys for supported file queries, metadata changes and private file or ZIP delivery. Use authenticated WP-CLI for supported manifest export, indexing and prepared imports. Recipient link email uses WordPress mail.
 * Review and explicitly apply supported AI draft or metadata suggestions. Enable private semantic discovery and cited library answers with the appropriate configured WordPress Connector and model. Saved collections and cited material follow current file access.
 
