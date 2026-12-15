@@ -69,14 +69,15 @@ final class VWV_Source_Native {
 	 * registration. No writer barrier or external Import authority is invented.
 	 *
 	 * @since 1.0.0
+	 * @param callable|null $writers Already-held server writer verifier, or none.
 	 * @return true|WP_Error
 	 */
-	public static function vwv_register() {
+	public static function vwv_register( ?callable $writers = null ) {
 		return VWV_Source_Host::vwv_set_bridge(
 			array( __CLASS__, 'vwv_definitions' ),
 			array( __CLASS__, 'vwv_mapping' ),
 			array( __CLASS__, 'vwv_readiness' ),
-			null,
+			$writers,
 			null,
 			Closure::fromCallable( array( __CLASS__, 'vwv_mapping_observed' ) )
 		);

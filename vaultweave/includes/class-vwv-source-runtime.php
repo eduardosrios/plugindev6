@@ -1109,14 +1109,21 @@ final class VWV_Source_Runtime {
 	 */
 	public static function vwv_finish_import( object $proof, $file, $complete = false ) {
 		$request = self::vwv_import_authority( $proof, null, $file );
-		if ( is_wp_error( $request ) || ! is_int( $file ) || $file < 1 || ! is_bool( $complete ) ) {
+		if ( is_wp_error( $request ) ) {
+			return $request;
+		}
+		if ( ! is_int( $file ) || $file < 1 || ! is_bool( $complete ) ) {
 			return self::vwv_error( 'effect' );
 		}
 		$result = VWV_Admission::vwv_change(
 			static function ( $state ) use ( $proof, $request, $file, $complete ) {
-				$runtime = self::vwv_state( $state );
-				$receipt = is_array( $runtime ) ? ( $runtime['effects'][ $request['operation'] ] ?? null ) : null;
-				if ( is_wp_error( self::vwv_import_authority( $proof, $state, $file ) ) || ! is_array( $receipt ) || $receipt['claim'] !== $request['claim'] || ! in_array( $receipt['file'], array( 0, $file ), true ) ) {
+				$runtime   = self::vwv_state( $state );
+				$receipt   = is_array( $runtime ) ? ( $runtime['effects'][ $request['operation'] ] ?? null ) : null;
+				$authority = self::vwv_import_authority( $proof, $state, $file );
+				if ( is_wp_error( $authority ) ) {
+					return $authority;
+				}
+				if ( ! is_array( $receipt ) || $receipt['claim'] !== $request['claim'] || ! in_array( $receipt['file'], array( 0, $file ), true ) ) {
 					return self::vwv_error( 'effect' );
 				}
 				$receipt['file']                             = $file;
