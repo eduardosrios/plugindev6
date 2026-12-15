@@ -764,12 +764,11 @@ final class VWV_Source_Runtime {
 			'deadline' => is_array( $reviewed ) ? $reviewed['deadline'] : microtime( true ) + 20,
 		);
 		try {
-			$verified = self::vwv_verify_import( $proof );
-			if ( is_wp_error( $verified ) ) {
-				return $verified;
-			}
-			$target = $request['context']['target']['id'] ?? 0;
-			return $target ? VWV_Vault::vwv_append_document( $target, $request, $proof ) : VWV_Vault::vwv_import_document( $request, $proof );
+			$verification_error = null;
+			$target             = $request['context']['target']['id'] ?? 0;
+			// Vault verifies the same proof at entry while retaining its direct-call errors.
+			$result = $target ? VWV_Vault::vwv_append_document( $target, $request, $proof, $verification_error ) : VWV_Vault::vwv_import_document( $request, $proof, $verification_error );
+			return $verification_error ?? $result;
 		} finally {
 			unset( self::$vwv_proofs[ spl_object_id( $proof ) ] );
 		}

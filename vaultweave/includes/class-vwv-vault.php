@@ -733,13 +733,19 @@ final class VWV_Vault {
 	 * these independent native records are not one atomic transaction.
 	 *
 	 * @since 1.0.0
-	 * @param array  $request Exact existing Imports request.
-	 * @param object $proof Opaque request-local Source Runtime authority.
+	 * @param array         $request Exact existing Imports request.
+	 * @param object        $proof Opaque request-local Source Runtime authority.
+	 * @param WP_Error|null $verification_error Optional. Receives and returns the original entry-verification failure when supplied. Default null.
 	 * @return int|WP_Error Native file ID or retained failure.
 	 */
-	public static function vwv_import_document( array $request, object $proof ) {
-		$authority = VWV_Source_Runtime::vwv_verify_import( $proof );
-		if ( is_wp_error( $authority ) || $authority !== $request || ! empty( $request['context']['target'] ) ) {
+	public static function vwv_import_document( array $request, object $proof, ?WP_Error &$verification_error = null ) {
+		$verification_error = null;
+		$authority          = VWV_Source_Runtime::vwv_verify_import( $proof );
+		if ( is_wp_error( $authority ) ) {
+			$verification_error = $authority;
+			return func_num_args() > 2 ? $authority : new WP_Error( 'vwv_document_authority', __( 'The source document publication is not authorized.', 'vaultweave' ) );
+		}
+		if ( $authority !== $request || ! empty( $request['context']['target'] ) ) {
 			return new WP_Error( 'vwv_document_authority', __( 'The source document publication is not authorized.', 'vaultweave' ) );
 		}
 		$manifest = self::vwv_document_manifest( $request );
@@ -753,17 +759,23 @@ final class VWV_Vault {
 	 * pull changes remain review events and cannot select this target implicitly.
 	 *
 	 * @since 1.0.0
-	 * @param int    $id Explicit existing native file target.
-	 * @param array  $request Exact full-snapshot Imports request.
-	 * @param object $proof Opaque current Source Runtime authority.
+	 * @param int           $id Explicit existing native file target.
+	 * @param array         $request Exact full-snapshot Imports request.
+	 * @param object        $proof Opaque current Source Runtime authority.
+	 * @param WP_Error|null $verification_error Optional. Receives and returns the original entry-verification failure when supplied. Default null.
 	 * @return int|WP_Error Native target or retained failure.
 	 */
-	public static function vwv_append_document( $id, array $request, object $proof ) {
-		$authority = VWV_Source_Runtime::vwv_verify_import( $proof );
-		$target    = $request['context']['target'] ?? array();
-		$record    = VWV_Store::vwv_record( $id );
-		$state     = VWV_Admission::vwv_read();
-		if ( is_wp_error( $authority ) || $authority !== $request || ! is_int( $id ) || $id < 1 || ( $target['id'] ?? null ) !== $id || ( $target['operation'] ?? null ) !== $request['operation'] || ! is_array( $record ) || is_wp_error( $state ) || 'private' !== get_post_status( $id ) || 'protected' !== ( $record['status'] ?? null ) || $request['review'] || ( $target['expected_current'] ?? null ) !== ( $record['current'] ?? null ) || ( $target['expected_manifest_sha256'] ?? null ) !== VWV_Source_Runtime::vwv_digest( $record ) || ( $record['owner'] ?? null ) !== $request['row']['owner'] || ( $record['title'] ?? null ) !== $request['row']['title'] || ( $record['description'] ?? null ) !== $request['row']['description'] || ( $record['fields'] ?? array() ) !== $request['row']['fields'] || ( $state['policies'][ $id ] ?? null ) !== $request['row']['policy']['file'] || 'document' !== $request['row']['kind'] || ! empty( $record['checkout'] ) || ! empty( $record['integration']['import_pending'] ) ) {
+	public static function vwv_append_document( $id, array $request, object $proof, ?WP_Error &$verification_error = null ) {
+		$verification_error = null;
+		$authority          = VWV_Source_Runtime::vwv_verify_import( $proof );
+		if ( is_wp_error( $authority ) ) {
+			$verification_error = $authority;
+			return func_num_args() > 3 ? $authority : new WP_Error( 'vwv_document_target', __( 'The selected file, current version or policy changed. Its history was preserved.', 'vaultweave' ) );
+		}
+		$target = $request['context']['target'] ?? array();
+		$record = VWV_Store::vwv_record( $id );
+		$state  = VWV_Admission::vwv_read();
+		if ( $authority !== $request || ! is_int( $id ) || $id < 1 || ( $target['id'] ?? null ) !== $id || ( $target['operation'] ?? null ) !== $request['operation'] || ! is_array( $record ) || is_wp_error( $state ) || 'private' !== get_post_status( $id ) || 'protected' !== ( $record['status'] ?? null ) || $request['review'] || ( $target['expected_current'] ?? null ) !== ( $record['current'] ?? null ) || ( $target['expected_manifest_sha256'] ?? null ) !== VWV_Source_Runtime::vwv_digest( $record ) || ( $record['owner'] ?? null ) !== $request['row']['owner'] || ( $record['title'] ?? null ) !== $request['row']['title'] || ( $record['description'] ?? null ) !== $request['row']['description'] || ( $record['fields'] ?? array() ) !== $request['row']['fields'] || ( $state['policies'][ $id ] ?? null ) !== $request['row']['policy']['file'] || 'document' !== $request['row']['kind'] || ! empty( $record['checkout'] ) || ! empty( $record['integration']['import_pending'] ) ) {
 			return new WP_Error( 'vwv_document_target', __( 'The selected file, current version or policy changed. Its history was preserved.', 'vaultweave' ) );
 		}
 		$manifest = self::vwv_document_manifest( $request, $record );

@@ -1966,8 +1966,12 @@ final class VWV_Imports {
 				$claim            = $next;
 				$request['claim'] = $claim;
 			}
-			$current = self::vwv_batch( $id, $actor, 'step' );
-			$context = self::vwv_authority( 'apply', $actor, $batch['root'] );
+			$current_context = null;
+			$current         = self::vwv_batch( $id, $actor, 'step', verified_context: $current_context );
+			// The native Media bridge resolves step and apply through the same fresh fenced context.
+			$context = 'media' === $batch['root'] && array( 'VWV_Source_Runtime', 'vwv_import_context' ) === self::$vwv_context && is_array( $current_context )
+				? $current_context
+				: self::vwv_authority( 'apply', $actor, $batch['root'] );
 			$again   = is_wp_error( $context ) ? $context : self::vwv_sources( $entry['row'], $context, $actor, $deadline );
 			if ( is_wp_error( $current ) || is_wp_error( $context ) || is_wp_error( $again ) || $again !== $sources || $context['revision'] !== $batch['revision'] || self::vwv_root_fingerprint( $context ) !== $batch['root_fingerprint'] || microtime( true ) > $deadline ) {
 				return self::vwv_finish( $id, $index, $claim, 'uncertain', 0, 'vwv_import_apply_changed' );
