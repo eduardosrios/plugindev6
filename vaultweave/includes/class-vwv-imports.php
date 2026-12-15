@@ -584,18 +584,22 @@ final class VWV_Imports {
 	 * Every metadata/byte policy is checked; exported references contain no bytes.
 	 *
 	 * @since 1.0.0
-	 * @param array  $ids Explicit positive native file IDs.
-	 * @param int    $actor Actual current authorized subject.
-	 * @param string $format json, xml or csv.
+	 * @param array         $ids Explicit positive native file IDs.
+	 * @param int           $actor Actual current authorized subject.
+	 * @param string        $format json, xml or csv.
+	 * @param callable|null $reader Optional trusted synchronous member reader with the
+	 *                              vwv_with_plaintext signature. Default null uses the
+	 *                              ordinary current-user reader. Never request data.
 	 * @return array|WP_Error
 	 */
-	public static function vwv_export( array $ids, $actor, $format ) {
+	public static function vwv_export( array $ids, $actor, $format, ?callable $reader = null ) {
 		if ( ! array_is_list( $ids ) || ! $ids || count( $ids ) > 100 || count( array_unique( $ids, SORT_REGULAR ) ) !== count( $ids ) ) {
 			return self::vwv_error( 'selection' );
 		}
 		if ( ! in_array( $format, array( 'json', 'xml', 'csv' ), true ) ) {
 			return self::vwv_error( 'format' );
 		}
+		$read             = $reader ?? array( 'VWV_File_Runtime', 'vwv_with_plaintext' );
 		$deadline         = microtime( true ) + 20;
 		$rows             = array();
 		$snapshots        = array();
@@ -669,7 +673,8 @@ final class VWV_Imports {
 					if ( is_wp_error( $current ) || ! self::vwv_hex( $key, 24 ) || ! is_array( $current ) ) {
 						return self::vwv_error( 'export_source' );
 					}
-					$hash   = VWV_File_Runtime::vwv_with_plaintext(
+					$hash   = call_user_func(
+						$read,
 						$id,
 						$key,
 						$member['id'],
@@ -731,7 +736,8 @@ final class VWV_Imports {
 		foreach ( $source_snapshots as $source ) {
 			$current = VWV_File_Runtime::vwv_identity( $source[0], $source[1], $source[2] );
 			$context = self::vwv_authority( 'export', $actor, '', $source[0] );
-			$hash    = is_wp_error( $current ) || is_wp_error( $context ) ? self::vwv_error( 'export_changed' ) : VWV_File_Runtime::vwv_with_plaintext(
+			$hash    = is_wp_error( $current ) || is_wp_error( $context ) ? self::vwv_error( 'export_changed' ) : call_user_func(
+				$read,
 				$source[0],
 				$source[1],
 				$source[2],

@@ -517,6 +517,37 @@ final class VWV_Source_Runtime {
 	}
 
 	/**
+	 * Keeps native directory configuration separate from external import context.
+	 *
+	 * The external resolver returns worker and import metadata alongside the
+	 * directory fields. Only the directory fields describe its certificate;
+	 * the full original context remains available to the import operation.
+	 *
+	 * @since 1.0.0
+	 * @param array $config Validated current source or external import context.
+	 * @param bool  $remote_context Whether the exact built-in Remote resolver supplied it.
+	 * @return array|WP_Error Exact certificate configuration or unknown shape.
+	 */
+	private static function vwv_certificate_config( array $config, bool $remote_context ): array|WP_Error {
+		if ( ! $remote_context ) {
+			return $config;
+		}
+		$required = array( 'enabled', 'actor', 'revision', 'job', 'context', 'root', 'owner', 'policy', 'job_facts', 'private_boundary', 'configuration' );
+		$allowed  = array_merge( $required, array( 'target' ) );
+		if ( array_diff( array_keys( $config ), $allowed ) || array_diff( $required, array_keys( $config ) ) ) {
+			return self::vwv_error( 'certificate' );
+		}
+		return array(
+			'root'          => $config['root'],
+			'revision'      => $config['revision'],
+			'configuration' => $config['configuration'],
+			'base_url'      => '',
+			'owner'         => $config['owner'],
+			'policy'        => $config['policy'],
+		);
+	}
+
+	/**
 	 * Obtains a fresh exact native mapping or denied-private-boundary certificate.
 	 *
 	 * @since 1.0.0
@@ -665,9 +696,10 @@ final class VWV_Source_Runtime {
 			}
 			$config['owner'] = (int) $post->post_author;
 		}
-		$generation = $external ? ( $config['configuration'] ?? 0 ) : ( $choices['revision'] ?? 0 );
-		$kind       = $protection || ( ! $external && true !== ( $config['private'] ?? false ) ) ? 'mapping' : 'private';
-		if ( ! is_int( $generation ) || $generation < 0 || ( ( $protection || $external || 'status' !== $operation ) && is_wp_error( self::vwv_certificate( $kind, $selector, $config, $generation ) ) ) ) {
+		$generation         = $external ? ( $config['configuration'] ?? 0 ) : ( $choices['revision'] ?? 0 );
+		$kind               = $protection || ( ! $external && true !== ( $config['private'] ?? false ) ) ? 'mapping' : 'private';
+		$certificate_config = self::vwv_certificate_config( $config, $external && array( 'VWV_Remote_Runtime', 'vwv_import_context' ) === self::$vwv_bridge[3] );
+		if ( is_wp_error( $certificate_config ) || ! is_int( $generation ) || $generation < 0 || ( ( $protection || $external || 'status' !== $operation ) && is_wp_error( self::vwv_certificate( $kind, $selector, $certificate_config, $generation ) ) ) ) {
 			return self::vwv_error( 'certificate' );
 		}
 		if ( $protection && 'unprotect' === $operation && ( ! class_exists( 'VWV_Source_Host' ) || is_wp_error( VWV_Source_Host::vwv_restore_guard( $actor, $selector, $file, $config, $generation ) ) ) ) {
@@ -819,6 +851,127 @@ final class VWV_Source_Runtime {
 	}
 
 	/**
+	 * Captures the exact original append record under the existing live fence.
+	 *
+	 * @since 1.0.0
+	 * @param object $proof Current opaque import proof.
+	 * @param array  $manifest Native validated publication manifest.
+	 * @param int    $file Existing append target.
+	 * @return true|WP_Error Whether the request-local comparison scope was opened.
+	 */
+	private static function vwv_append_open( object $proof, array $manifest, int $file ) {
+		$request = self::vwv_import_authority( $proof, null, $file );
+		$record  = VWV_Store::vwv_record( $file );
+		$target  = is_array( $request ) ? ( $request['context']['target'] ?? array() ) : array();
+		if ( is_wp_error( $request ) || is_wp_error( $record ) || isset( self::$vwv_fence['append'] ) || ( $target['id'] ?? null ) !== $file || ( $target['operation'] ?? null ) !== $request['operation'] || ( $target['expected_current'] ?? null ) !== $record['current'] || ( $target['expected_manifest_sha256'] ?? null ) !== self::vwv_digest( $record ) ) {
+			return self::vwv_error( 'append_scope' );
+		}
+		self::$vwv_fence['append'] = array(
+			'owner'    => self::$vwv_fence['owner'],
+			'proof'    => $proof,
+			'request'  => $request,
+			'manifest' => $manifest,
+			'record'   => $record,
+			'phase'    => 'original',
+		);
+		return true;
+	}
+
+	/**
+	 * Provides a native append witness for computed successful metadata CAS writes.
+	 *
+	 * The Store supplies its winning candidate, never an arbitrary record reread.
+	 * Normal imports have no existing-target scope and retain their original path.
+	 *
+	 * @since 1.0.0
+	 * @param object $proof Current opaque import proof.
+	 * @param string $phase pending, published or ack native write.
+	 * @return callable|WP_Error|null Scoped CAS witness, failure or no append scope.
+	 */
+	public static function vwv_append_witness( object $proof, string $phase ) {
+		$entry = self::$vwv_proofs[ spl_object_id( $proof ) ] ?? null;
+		if ( ! is_array( $entry ) || $entry['object'] !== $proof ) {
+			return isset( self::$vwv_fence['append'] ) ? self::vwv_error( 'append_scope' ) : null;
+		}
+		if ( empty( $entry['request']['context']['target']['id'] ) ) {
+			return null;
+		}
+		if ( ! in_array( $phase, array( 'pending', 'published', 'ack' ), true ) || ( self::$vwv_fence['append']['proof'] ?? null ) !== $proof ) {
+			return self::vwv_error( 'append_scope' );
+		}
+		return static function ( array $before, array $after, bool $committed, array $detail = array() ) use ( $proof, $phase ) {
+			$scope   = self::$vwv_fence['append'] ?? null;
+			$request = self::vwv_import_authority( $proof );
+			if ( ! is_array( $scope ) || ( self::$vwv_fence['owner'] ?? null ) !== $scope['owner'] || $scope['proof'] !== $proof || is_wp_error( $request ) || $request !== $scope['request'] || $before !== $scope['record'] ) {
+				return self::vwv_error( 'append_changed' );
+			}
+			$expected = $before;
+			if ( 'pending' === $phase && 'original' === $scope['phase'] && array() === $detail ) {
+				$expected['integration']['import_pending'] = array(
+					'operation' => $request['operation'],
+					'claim'     => $request['claim'],
+					'manifest'  => $scope['manifest'],
+				);
+			} elseif ( 'published' === $phase && 'pending' === $scope['phase'] && array( 'notices' ) === array_keys( $detail ) && is_array( $detail['notices'] ) ) {
+				$expected['versions'] = $scope['manifest']['versions'];
+				$expected['current']  = $scope['manifest']['current'];
+				unset( $expected['integration']['import_pending'] );
+				$expected['integration']['import']             = $scope['manifest']['integration']['import'];
+				$expected['integration']['import']['complete'] = true;
+				// These are the actual native notice builder's computed CAS values.
+				$expected['integration']['notices'] = $detail['notices'];
+			} elseif ( 'ack' === $phase && in_array( $scope['phase'], array( 'published', 'ack' ), true ) && array( 'operation' ) === array_keys( $detail ) && is_string( $detail['operation'] ) && isset( $before['integration']['notices']['operations'][ $detail['operation'] ] ) ) {
+				$expected['integration']['notices']['operations'][ $detail['operation'] ]['ack'] = true;
+			} else {
+				return self::vwv_error( 'append_phase' );
+			}
+			if ( $after !== $expected ) {
+				return self::vwv_error( 'append_changed' );
+			}
+			if ( $committed ) {
+				self::$vwv_fence['append']['record'] = $after;
+				self::$vwv_fence['append']['phase']  = $phase;
+			}
+			return true;
+		};
+	}
+
+	/**
+	 * Compares an owned in-flight append without re-entering authority resolution.
+	 *
+	 * Host has already checked the actual live worker, connection and actor. This
+	 * pure comparison keeps the original target immutable through the outer fence.
+	 *
+	 * @since 1.0.0
+	 * @param array $operation Exact active native Remote operation.
+	 * @param array $facts Existing genuine worker facts.
+	 * @param array $record Current full enriched target record.
+	 * @param array $state Current Admission snapshot.
+	 * @return bool Whether the exact held append owns this full record expectation.
+	 */
+	public static function vwv_append_target( array $operation, array $facts, array $record, array $state ): bool {
+		$scope = self::$vwv_fence['append'] ?? null;
+		$frame = self::$vwv_fence['frames'][ count( self::$vwv_fence['frames'] ?? array() ) - 1 ] ?? array();
+		if ( ! is_array( $scope ) || ( self::$vwv_fence['owner'] ?? null ) !== $scope['owner'] || ! in_array( $scope['phase'], array( 'pending', 'published', 'ack' ), true ) || $record !== $scope['record'] ) {
+			return false;
+		}
+		$request             = $scope['request'];
+		$target              = $request['context']['target'];
+		$batch               = $state['imports']['batches'][ $request['batch'] ] ?? null;
+		$row                 = is_array( $batch ) ? ( $batch['rows'][ $request['index'] ] ?? null ) : null;
+		$mapping             = is_array( $row ) ? ( $state['imports']['mappings'][ $row['mapping'] ] ?? null ) : null;
+		$effect              = $state['source_runtime']['effects'][ $request['operation'] ] ?? null;
+		$native              = $operation['progress']['target'] ?? array();
+		$native['operation'] = $request['operation'];
+		$job                 = array(
+			'type'    => $facts['type'] ?? null,
+			'id'      => $facts['id'] ?? null,
+			'payload' => $facts['payload'] ?? null,
+		);
+		return 'imports' === ( $frame['domain'] ?? null ) && 'step' === ( $frame['operation'] ?? null ) && ( $frame['object'] ?? null ) === $request['batch'] && ( $frame['actor'] ?? null ) === $request['actor'] && ( $frame['selector'] ?? null ) === $request['root'] && ( $frame['revision'] ?? null ) === $request['revision'] && 'import' === ( $operation['command'] ?? null ) && 'import' === ( $operation['phase'] ?? null ) && ( $operation['actor'] ?? null ) === $request['actor'] && ( $operation['target']['file'] ?? null ) === $record['id'] && ( $operation['target']['expected_current'] ?? null ) === $target['expected_current'] && ( $operation['target']['expected_manifest_sha256'] ?? null ) === $target['expected_manifest_sha256'] && ( $operation['progress']['batch'] ?? null ) === $request['batch'] && 'remote-' . substr( $operation['id'], 0, 48 ) === $request['root'] && $native === $target && ( $state['remote_runtime']['operations'][ $operation['id'] ] ?? null ) === $operation && $job === $request['context']['job_facts'] && ( $batch['actor'] ?? null ) === $request['actor'] && ( $batch['root'] ?? null ) === $request['root'] && ( $batch['revision'] ?? null ) === $request['revision'] && in_array( $row['status'] ?? null, array( 'processing', 'complete' ), true ) && ( $row['operation'] ?? null ) === $request['operation'] && ( $row['claim'] ?? null ) === $request['claim'] && ( $row['row'] ?? null ) === $request['row'] && ( $row['review'] ?? null ) === $request['review'] && ( $row['source_metadata'] ?? null ) === $request['source_metadata'] && ( $mapping['operation'] ?? null ) === $request['operation'] && ( $mapping['claim'] ?? null ) === $request['claim'] && ( $mapping['batch'] ?? null ) === $request['batch'] && ( $effect['claim'] ?? null ) === $request['claim'] && ( $effect['file'] ?? null ) === $record['id'] && ( $effect['digest'] ?? null ) === self::vwv_digest( array( $request['row'], $request['revision'], $request['source_metadata'] ) ) && ( $effect['manifest'] ?? null ) === self::vwv_digest( $scope['manifest'] ) && in_array( $effect['phase'] ?? null, array( 'started', 'complete' ), true ) && ( $state['policies'][ $record['id'] ] ?? null ) === $request['row']['policy']['file'];
+	}
+
+	/**
 	 * Rechecks live executor, configuration and actual source bytes outside CAS.
 	 *
 	 * @since 1.0.0
@@ -935,7 +1088,7 @@ final class VWV_Source_Runtime {
 				return $state;
 			}
 		);
-		return is_wp_error( $result ) ? $result : true;
+		return is_wp_error( $result ) ? $result : ( $file ? self::vwv_append_open( $proof, $manifest, $file ) : true );
 	}
 
 	/**

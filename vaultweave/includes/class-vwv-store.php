@@ -173,14 +173,18 @@ final class VWV_Store {
 	 * external services. Returned patches preserve every omitted metadata field.
 	 *
 	 * @since 1.0.0
-	 * @param int      $id Existing protected file ID.
-	 * @param callable $callback Pure callback receiving the current internal record.
+	 * @param int           $id Existing protected file ID.
+	 * @param callable      $callback Pure callback receiving the current internal record.
+	 * @param callable|null $witness Optional native append CAS witness. Default null.
 	 * @return array|WP_Error Updated internal record or a failed transition.
 	 */
-	public static function vwv_mutate_record( $id, callable $callback ) {
+	public static function vwv_mutate_record( $id, callable $callback, ?callable $witness = null ) {
 		$allowed = array( 'status', 'versions', 'current', 'attachment_id', 'source', 'fields', 'library_fields', 'checkout', 'review', 'index', 'integrity', 'integration', 'members', 'template', 'view_only', 'stamp' );
 		for ( $attempt = 0; $attempt < 8; ++$attempt ) {
 			wp_cache_delete( $id, 'post_meta' );
+			if ( null !== $witness ) {
+				wp_cache_delete( $id, 'posts' );
+			}
 			$rows = get_post_meta( $id, '_vwv_record', false );
 			$post = get_post( $id );
 			if ( ! $post || 'vwv_file' !== $post->post_type || 1 !== count( $rows ) || ! is_array( $rows[0] ) || 1 !== ( $rows[0]['schema'] ?? 0 ) ) {
@@ -211,8 +215,42 @@ final class VWV_Store {
 				$patch['library_fields'] = self::vwv_retained_library_fields( $previous, $patch['fields'] );
 			}
 			$next = array_merge( $previous, $patch );
-			if ( $previous === $next || self::vwv_compare_metadata( $id, '_vwv_record', $next, $previous ) ) {
-				return self::vwv_record( $id );
+			if ( null === $witness ) {
+				if ( $previous === $next || self::vwv_compare_metadata( $id, '_vwv_record', $next, $previous ) ) {
+					return self::vwv_record( $id );
+				}
+				continue;
+			}
+			// The witness sees only this CAS candidate and its captured post identity.
+			$computed = array_merge(
+				$next,
+				array(
+					'id'          => (int) $post->ID,
+					'owner'       => (int) $post->post_author,
+					'title'       => $post->post_title,
+					'description' => $post->post_content,
+				)
+			);
+			try {
+				$prepared = $witness( $record, $computed, false );
+				if ( true !== $prepared ) {
+					return is_wp_error( $prepared ) ? $prepared : new WP_Error( 'vwv_record_witness', __( 'The native append record changed.', 'vaultweave' ) );
+				}
+				if ( $previous === $next ) {
+					return self::vwv_record( $id );
+				}
+				if ( self::vwv_compare_metadata( $id, '_vwv_record', $next, $previous ) ) {
+					$committed = $witness( $record, $computed, true );
+					if ( true !== $committed ) {
+						return is_wp_error( $committed ) ? $committed : new WP_Error( 'vwv_record_witness', __( 'The native append record changed.', 'vaultweave' ) );
+					}
+					wp_cache_delete( $id, 'post_meta' );
+					wp_cache_delete( $id, 'posts' );
+					$actual = self::vwv_record( $id );
+					return $actual === $computed ? $actual : new WP_Error( 'vwv_record_witness', __( 'The native append record changed.', 'vaultweave' ) );
+				}
+			} catch ( Throwable $exception ) {
+				return new WP_Error( 'vwv_record_witness', __( 'The native append record changed.', 'vaultweave' ) );
 			}
 		}
 		return new WP_Error( 'vwv_busy', __( 'The file changed concurrently. Please try again.', 'vaultweave' ) );
@@ -459,11 +497,20 @@ final class VWV_Store {
 		if ( ! is_int( $file ) || $file < 1 || ! in_array( $operation['kind'] ?? null, array( 'upload', 'edit' ), true ) || ! is_string( $operation['operation'] ?? null ) || ! preg_match( '/^[a-zA-Z0-9_.:\-]{1,128}$/D', $operation['operation'] ) || ! is_bool( $operation['first'] ?? null ) ) {
 			return new WP_Error( 'vwv_notice_source', __( 'The publication receipt is invalid.', 'vaultweave' ) );
 		}
+		$proof   = $operation['proof'] ?? null;
+		$witness = is_object( $proof ) && class_exists( 'VWV_Source_Runtime' ) ? VWV_Source_Runtime::vwv_append_witness( $proof, 'published' ) : null;
+		if ( is_wp_error( $witness ) ) {
+			return $witness;
+		}
+		$notices   = null;
+		$committed = null === $witness ? null : static function ( array $before, array $after, bool $saved ) use ( $witness, &$notices ) {
+			return $witness( $before, $after, $saved, array( 'notices' => $notices ) );
+		};
 		$actor     = get_current_user_id();
 		$retention = self::vwv_settings()['retention_days'] ?? 0;
 		$saved     = self::vwv_mutate_record(
 			$file,
-			static function ( $record ) use ( $file, $actor, $transition, $operation, $retention ) {
+			static function ( $record ) use ( $file, $actor, $transition, $operation, $retention, &$notices ) {
 				$source    = $operation['proof'] ?? null;
 				$authority = is_object( $source ) && class_exists( 'VWV_Source_Runtime' ) ? VWV_Source_Runtime::vwv_import_authority( $source ) : false;
 				$native    = $actor > 0 && get_current_user_id() === $actor && ( current_user_can( 'manage_vwv' ) || ( $record['owner'] === $actor && current_user_can( 'manage_own_vwv' ) ) || ( $record['owner'] === $actor && current_user_can( 'upload_vwv' ) && 'upload' === $operation['kind'] ) );
@@ -533,15 +580,27 @@ final class VWV_Store {
 				if ( $first ) {
 					$receipts['first'] = $key;
 				}
+				$notices                = $receipts;
 				$integration['notices'] = $receipts;
 				$patch['integration']   = $integration;
 				return $patch;
-			}
+			},
+			$committed
 		);
 		if ( ! is_wp_error( $saved ) && class_exists( 'VWV_Workflows' ) ) {
 			foreach ( $saved['integration']['notices']['operations'] ?? array() as $key => $receipt ) {
 				if ( false === ( $receipt['ack'] ?? null ) ) {
-					VWV_Workflows::vwv_commit_record_event( $file, $key );
+					$ack = null === $witness ? null : VWV_Source_Runtime::vwv_append_witness( $proof, 'ack' );
+					if ( is_wp_error( $ack ) ) {
+						return $ack;
+					}
+					$observed = null === $ack ? null : static function ( array $before, array $after, bool $saved ) use ( $ack, $key ) {
+						return $ack( $before, $after, $saved, array( 'operation' => $key ) );
+					};
+					$event    = VWV_Workflows::vwv_commit_record_event( $file, $key, $observed );
+					if ( null !== $witness && is_wp_error( $event ) ) {
+						return $event;
+					}
 				}
 			}
 		}

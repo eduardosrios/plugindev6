@@ -37,6 +37,7 @@ Commerce and forms
 
 Remote storage and connected services
 
+* Fixed GitHub release imports so an updated release asset adds a new version to its existing private file and retains the earlier version.
 * Browse and import eligible files from configured Amazon S3, Cloudflare R2, Wasabi, DigitalOcean Spaces, Dropbox, Google Drive, Microsoft OneDrive and Box connections. Use mirroring or synchronization where supported. Browse selected GitHub Release assets and queue eligible transfers.
 * Configure CloudFront delivery for an eligible private mirror and Cloudflare cache bypass for a configured zone. Choose Turnstile or Google reCAPTCHA where a supported operation requires bot verification.
 * Offer optional social sign-in and account linking with Facebook, X or LinkedIn. Collect verified audience consent for supported list or tag transfers, or export consented contacts as MailerLite CSV. Configure signed outgoing notifications for Slack, Zapier or Make.

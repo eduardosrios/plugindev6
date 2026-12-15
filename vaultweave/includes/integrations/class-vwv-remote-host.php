@@ -111,11 +111,15 @@ final class VWV_Remote_Host {
 			return self::vwv_error( 'target' );
 		}
 		if ( 0 < $file ) {
+			if ( 'import' === $operation['command'] && 'import' === ( $operation['phase'] ?? null ) && isset( $operation['progress']['batch'], $operation['target']['expected_current'], $operation['target']['expected_manifest_sha256'] ) ) {
+				wp_cache_delete( $file, 'post_meta' );
+				wp_cache_delete( $file, 'posts' );
+			}
 			$record = VWV_Store::vwv_record( $file );
 			if ( is_wp_error( $record ) || 'protected' !== ( $record['status'] ?? null ) || ! is_int( $record['owner'] ?? null ) || ! get_userdata( $record['owner'] ) ) {
 				return self::vwv_error( 'target' );
 			}
-			if ( isset( $operation['target']['expected_current'], $operation['target']['expected_manifest_sha256'] ) && ( $record['current'] !== $operation['target']['expected_current'] || hash( 'sha256', wp_json_encode( $record ) ) !== $operation['target']['expected_manifest_sha256'] ) ) {
+			if ( isset( $operation['target']['expected_current'], $operation['target']['expected_manifest_sha256'] ) && ( $record['current'] !== $operation['target']['expected_current'] || hash( 'sha256', wp_json_encode( $record ) ) !== $operation['target']['expected_manifest_sha256'] ) && ! VWV_Source_Runtime::vwv_append_target( $operation, $facts, $record, $state ) ) {
 				return self::vwv_error( 'target_changed' );
 			}
 			$owner  = $record['owner'];

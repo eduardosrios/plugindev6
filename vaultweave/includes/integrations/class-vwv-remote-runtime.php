@@ -1743,7 +1743,30 @@ final class VWV_Remote_Runtime {
 		if ( is_wp_error( $record ) || ( $record['current'] ?? '' ) !== $op['target']['expected_current'] || ! hash_equals( $op['target']['expected_manifest_sha256'], hash( 'sha256', wp_json_encode( $record ) ) ) ) {
 			return self::vwv_error( 'target_changed' );
 		}
-		$export = VWV_Imports::vwv_export( array( $op['target']['file'] ), $op['actor'], 'json' );
+		$export = VWV_Imports::vwv_export(
+			array( $op['target']['file'] ),
+			$op['actor'],
+			'json',
+			static function ( $file, $version, $member, $purpose, array $context, callable $consume ) use ( $op ): string|WP_Error {
+				// The native reader resolves its own current actor policy and claim.
+				if ( $file !== $op['target']['file'] || 'extract' !== $purpose ) {
+					return self::vwv_error( 'reader' );
+				}
+				$result = self::vwv_with_reader(
+					$op,
+					array(
+						'file'    => $file,
+						'version' => $version,
+						'member'  => $member,
+					),
+					static function ( array $descriptor, array $identity ) use ( $consume ): array|WP_Error {
+						$hash = $consume( $descriptor, $identity );
+						return is_wp_error( $hash ) ? $hash : array( 'sha256' => $hash );
+					}
+				);
+				return is_wp_error( $result ) ? $result : $result['sha256'];
+			}
+		);
 		if ( is_wp_error( $export ) || ! is_string( $export['body'] ?? $export['bytes'] ?? null ) ) {
 			return is_wp_error( $export ) ? $export : self::vwv_error( 'native_export' );
 		}

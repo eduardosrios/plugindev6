@@ -2601,11 +2601,12 @@ final class VWV_Workflows {
 	 * Records actual signed publication evidence, then acknowledges independently.
 	 *
 	 * @since 1.0.0
-	 * @param int    $file Native file ID.
-	 * @param string $operation Persisted 64-character operation key.
+	 * @param int           $file Native file ID.
+	 * @param string        $operation Persisted 64-character operation key.
+	 * @param callable|null $witness Optional native append CAS witness. Default null.
 	 * @return array|WP_Error Actual sequence/fact receipt or explicit recovery need.
 	 */
-	public static function vwv_commit_record_event( int $file, string $operation ) {
+	public static function vwv_commit_record_event( int $file, string $operation, ?callable $witness = null ) {
 		$record  = VWV_Store::vwv_record( $file );
 		$receipt = is_wp_error( $record ) ? null : ( $record['integration']['notices']['operations'][ $operation ] ?? null );
 		if ( ! self::vwv_notice_hash( $operation ) || ! is_array( $receipt ) || ! VWV_Store::vwv_notice_receipt( $file, $receipt ) || 'protected' !== ( $record['status'] ?? null ) ) {
@@ -2666,7 +2667,8 @@ final class VWV_Workflows {
 				$integration = $candidate['integration'];
 				$integration['notices']['operations'][ $operation ]['ack'] = true;
 				return array( 'integration' => $integration );
-			}
+			},
+			$witness
 		);
 		return is_wp_error( $saved ) ? $saved : array(
 			'sequence'  => $sequence,

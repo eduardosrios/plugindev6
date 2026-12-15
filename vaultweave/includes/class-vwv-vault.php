@@ -967,7 +967,11 @@ final class VWV_Vault {
 				'claim'     => $request['claim'],
 				'manifest'  => $manifest,
 			);
-			$saved   = VWV_Store::vwv_mutate_record(
+			$witness = VWV_Source_Runtime::vwv_append_witness( $proof, 'pending' );
+			if ( is_wp_error( $witness ) ) {
+				return $witness;
+			}
+			$saved = VWV_Store::vwv_mutate_record(
 				$id,
 				static function ( $candidate ) use ( $request, $proof, $pending ) {
 					if ( is_wp_error( VWV_Source_Runtime::vwv_import_authority( $proof ) ) || VWV_Source_Runtime::vwv_digest( $candidate ) !== $request['context']['target']['expected_manifest_sha256'] ) {
@@ -976,7 +980,8 @@ final class VWV_Vault {
 					$integration                   = $candidate['integration'] ?? array();
 					$integration['import_pending'] = $pending;
 					return array( 'integration' => $integration );
-				}
+				},
+				$witness
 			);
 			if ( is_wp_error( $saved ) ) {
 				return $saved;
