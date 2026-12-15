@@ -161,21 +161,37 @@ final class VWV_Forms_UI {
 	}
 
 	/**
-	 * Shows the Repeater setup warning on the standard WordPress Dashboard.
+	 * Shows pending paid-provider checks only on the two relevant admin screens.
+	 *
+	 * Provider availability does not prove a completed native workflow. Retains
+	 * the existing Repeater setup guidance inside this single combined warning.
 	 *
 	 * @since 1.0.0
 	 * @return void
 	 */
 	public static function vwv_repeater_setup_notice(): void {
 		$screen = get_current_screen();
-		if ( ! $screen || 'dashboard' !== $screen->id || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
+		if ( ! $screen || ! current_user_can( 'manage_vwv' ) || ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
+		if ( 'dashboard' !== $screen->id && get_plugin_page_hookname( 'vwv-integrations', 'vwv-files' ) !== $screen->id ) {
+			return;
+		}
+		echo '<div class="notice notice-warning" data-vwv-premium-host-review><p><strong>' . esc_html__( 'Manual verification is pending for these optional paid integrations:', 'vaultweave' ) . '</strong></p><ul>';
+		foreach ( array(
+			__( 'Gravity Forms native completion and File Upload', 'vaultweave' ),
+			__( 'Ninja Forms File Uploads add-on', 'vaultweave' ),
+			__( 'WPForms paid File Upload', 'vaultweave' ),
+			__( 'ACF PRO Repeater', 'vaultweave' ),
+		) as $label ) {
+			echo '<li>' . esc_html( $label ) . '</li>';
+		}
+		echo '</ul><p>' . esc_html__( 'If you need one of these workflows, install its required paid plugin or add-on and complete manual verification on your site. Provider detection alone does not confirm verification. Other working integrations remain available.', 'vaultweave' ) . '</p>';
 		$config = VWV_Forms::vwv_configuration( 'acf' );
-		if ( is_wp_error( $config ) || ( ! $config['enabled'] && ! $config['installed_active'] ) || ( $config['installed_active'] && VWV_Forms::vwv_acf_repeater_available() ) ) {
-			return;
+		if ( ! is_wp_error( $config ) && ( $config['enabled'] || $config['installed_active'] ) && ! ( $config['installed_active'] && VWV_Forms::vwv_acf_repeater_available() ) ) {
+			echo '<p>' . esc_html( self::vwv_repeater_setup_message() ) . '</p>';
 		}
-		echo '<div class="notice notice-warning is-dismissible" data-vwv-forms-repeater-setup><p>' . esc_html( self::vwv_repeater_setup_message() ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations#vwv-forms' ) ) . '">' . esc_html__( 'Open Forms settings', 'vaultweave' ) . '</a></p></div>';
+		echo '<p><a href="' . esc_url( admin_url( 'admin.php?page=vwv-integrations#vwv-forms' ) ) . '">' . esc_html__( 'Open Forms settings', 'vaultweave' ) . '</a></p></div>';
 	}
 
 	/**

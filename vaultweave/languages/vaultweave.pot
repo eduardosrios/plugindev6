@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-12-12T09:40:45-03:00\n"
+"POT-Creation-Date: 2026-12-15T11:01:55-03:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: vaultweave\n"
@@ -930,7 +930,7 @@ msgstr ""
 
 #: includes/class-vwv-admin.php:63
 #: includes/class-vwv-admin.php:171
-#: includes/class-vwv-admin.php:2320
+#: includes/class-vwv-admin.php:2321
 msgid "Support"
 msgstr ""
 
@@ -979,8 +979,8 @@ msgid "Docs"
 msgstr ""
 
 #: includes/class-vwv-admin.php:171
-#: includes/class-vwv-admin.php:2287
-#: includes/class-vwv-admin.php:2320
+#: includes/class-vwv-admin.php:2288
+#: includes/class-vwv-admin.php:2321
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -2175,7 +2175,7 @@ msgid "Revoke this private link? Future downloads through this link will be deni
 msgstr ""
 
 #: includes/class-vwv-admin.php:1468
-#: includes/class-vwv-admin.php:2330
+#: includes/class-vwv-admin.php:2331
 msgid "Revoke link"
 msgstr ""
 
@@ -2370,7 +2370,7 @@ msgstr ""
 
 #: includes/class-vwv-admin.php:1701
 #: includes/class-vwv-admin.php:2123
-#: includes/class-vwv-admin.php:2169
+#: includes/class-vwv-admin.php:2170
 #: includes/integrations/class-vwv-builders.php:393
 msgid "File ID"
 msgstr ""
@@ -2643,7 +2643,7 @@ msgid "Mail transport acceptance does not prove inbox delivery. Review uncertain
 msgstr ""
 
 #: includes/class-vwv-admin.php:1906
-#: includes/class-vwv-admin.php:2181
+#: includes/class-vwv-admin.php:2182
 msgid "Queued"
 msgstr ""
 
@@ -2985,329 +2985,329 @@ msgstr ""
 msgid "Queue reviewed retry"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2167
+#: includes/class-vwv-admin.php:2168
 msgid "File indexing queue"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2169
+#: includes/class-vwv-admin.php:2170
 msgid "Queue one file now. Enter the same file ID later to resume its queued work."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2170
+#: includes/class-vwv-admin.php:2171
 msgid "Queue file indexing"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2180
+#: includes/class-vwv-admin.php:2181
 msgid "Not indexed"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2182
+#: includes/class-vwv-admin.php:2183
 msgid "Indexing"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2183
+#: includes/class-vwv-admin.php:2184
 msgid "Indexed"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2184
+#: includes/class-vwv-admin.php:2185
 msgid "Unsupported"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2185
+#: includes/class-vwv-admin.php:2186
 msgid "Indexing failed"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2186
+#: includes/class-vwv-admin.php:2187
 msgid "Index status unavailable"
 msgstr ""
 
 #. translators: 1: protected file ID, 2: current index status.
-#: includes/class-vwv-admin.php:2189
+#: includes/class-vwv-admin.php:2190
 #, php-format
 msgid "File #%1$d: %2$s"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2196
+#: includes/class-vwv-admin.php:2197
 msgid "Run queued indexing"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2211
+#: includes/class-vwv-admin.php:2212
 msgid "Privacy request recovery"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2211
+#: includes/class-vwv-admin.php:2212
 msgid "Activity and saved file collections use the native WordPress privacy requests."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2211
+#: includes/class-vwv-admin.php:2212
 msgid "Export Personal Data"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2211
+#: includes/class-vwv-admin.php:2212
 msgid "Erase Personal Data"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2218
+#: includes/class-vwv-admin.php:2219
 msgid "A privacy worker still owns this claim. Establish that the exact worker has stopped before recovery. Elapsed time does not prove termination."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2222
+#: includes/class-vwv-admin.php:2223
 msgid "The previous worker has stopped"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2222
+#: includes/class-vwv-admin.php:2223
 msgid "Verify that its request or process has ended. Recovery releases only the reviewed claim and requires a complete request restart."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2223
+#: includes/class-vwv-admin.php:2224
 msgid "Recover stopped privacy worker"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2225
+#: includes/class-vwv-admin.php:2226
 msgid "No privacy worker currently owns a claim."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2233
+#: includes/class-vwv-admin.php:2234
 msgid "Restart a reviewed privacy request"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2233
+#: includes/class-vwv-admin.php:2234
 msgid "Reset its VaultWeave cursor, then restart the complete native request from the first exporter or eraser and page one in WordPress Tools. An export must rebuild its complete WordPress accumulation; retrying only its last page is insufficient."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2238
+#: includes/class-vwv-admin.php:2239
 msgid "Restart the complete export request"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2238
+#: includes/class-vwv-admin.php:2239
 msgid "Restart the complete erasure request"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2238
+#: includes/class-vwv-admin.php:2239
 msgid "This control resets the selected cursor. Continue with the full request in WordPress Tools."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2239
+#: includes/class-vwv-admin.php:2240
 msgid "Reset reviewed export cursor"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2239
+#: includes/class-vwv-admin.php:2240
 msgid "Reset reviewed erasure cursor"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2254
+#: includes/class-vwv-admin.php:2255
 msgid "Export settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2254
+#: includes/class-vwv-admin.php:2255
 msgid "Download recognized general settings. Credentials, private link secrets and protected file bytes are excluded."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2256
+#: includes/class-vwv-admin.php:2257
 msgid "Download settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2257
-#: includes/class-vwv-admin.php:2271
+#: includes/class-vwv-admin.php:2258
+#: includes/class-vwv-admin.php:2272
 msgid "Import settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2257
+#: includes/class-vwv-admin.php:2258
 msgid "Validate a settings file before applying it. Merge preserves missing values. Replace resets omitted portable values to their defaults and preserves credentials. After preview, select the file again to apply the independently validated contents."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2261
+#: includes/class-vwv-admin.php:2262
 msgid "Import mode"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2264
+#: includes/class-vwv-admin.php:2265
 msgid "Preview uses the selected mode without changing settings. Credentials and separate workflow settings are preserved in both modes."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2266
+#: includes/class-vwv-admin.php:2267
 msgid "Merge"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2267
+#: includes/class-vwv-admin.php:2268
 msgid "Replace portable settings"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2270
+#: includes/class-vwv-admin.php:2271
 msgid "Settings file"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2271
+#: includes/class-vwv-admin.php:2272
 msgid "Validate and preview"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2285
+#: includes/class-vwv-admin.php:2286
 msgid "VaultWeave protects private files with access rules and controlled downloads. Use this quick reference to deliver files to clients and find permitted resources."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2287
+#: includes/class-vwv-admin.php:2288
 msgid "Read the full guide"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2289
+#: includes/class-vwv-admin.php:2290
 msgid "Quick start"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2289
+#: includes/class-vwv-admin.php:2290
 msgid "Open Files"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2291
+#: includes/class-vwv-admin.php:2292
 msgid "and use Protect a new file. Enter its title, choose the file and select Protect file. The file is available only after its storage boundary is verified."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2293
+#: includes/class-vwv-admin.php:2294
 msgid "and choose a file you may manage."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2295
+#: includes/class-vwv-admin.php:2296
 msgid "Open Manage file and save its access rules. Owner access and login are required by default; inherited rules also apply."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2295
+#: includes/class-vwv-admin.php:2296
 msgid "Open Private links"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2295
+#: includes/class-vwv-admin.php:2296
 msgid "to create a recipient or bearer link with an explicit expiry and download quota. Copy the returned secret URL immediately."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2297
+#: includes/class-vwv-admin.php:2298
 msgid "Open Reports"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2297
+#: includes/class-vwv-admin.php:2298
 msgid "to review recorded activity when logging is enabled. Revoke a private link when it should stop allowing future downloads."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2300
+#: includes/class-vwv-admin.php:2301
 msgid "Example: deliver a file to a client"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2302
+#: includes/class-vwv-admin.php:2303
 msgid "Protect the client document in Files, then use Manage file to permit the intended client under its access rules."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2304
+#: includes/class-vwv-admin.php:2305
 msgid "Open a protected client document you manage in Files, then use Manage file to permit the intended client under its access rules."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2306
+#: includes/class-vwv-admin.php:2307
 msgid "Choose Create private link for that file. Select Recipient link, enter the client account in Recipient user ID, and set Expires (UTC) and Download quota. For a one-use delivery, set Download quota to 1."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2306
+#: includes/class-vwv-admin.php:2307
 msgid "Copy the issued URL once and share it privately with that client. The recipient must sign in as the specified user and satisfy every remaining access rule. Revoke link stops future admissions; it cannot recall bytes already received."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2307
+#: includes/class-vwv-admin.php:2308
 msgid "Example: find files and document text"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2307
+#: includes/class-vwv-admin.php:2308
 msgid "In Files, enter part of a title, such as invoice, in Search files and select Search. In a configured private library or client portal, use Search files with the available Category, Tag and date filters. Results follow current access rules; an empty result does not grant access or prove that a file is absent."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2309
+#: includes/class-vwv-admin.php:2310
 msgid "Open Tools"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2309
+#: includes/class-vwv-admin.php:2310
 msgid "and use Rebuild file index with the File ID to refresh supported document text. Read the actual result: an unsupported, encrypted or image-only document may have no searchable text. The Files title search and document-text indexing are separate operations."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2310
+#: includes/class-vwv-admin.php:2311
 msgid "Use Categories and folders in Files to organize protected files. In a file’s Details, assign one folder and any relevant categories. The same file can appear under several categories while its access rules still apply."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "Example: import an approved folder"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "When Sources and file transfer is available in Files, choose an approved directory. In Add directory, enter an existing relative directory under its selected native location and select Add disabled directory. It starts disabled and does not create a directory or verify protection."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "Review Enable this approved source and select Save source choices. Server boundaries must still be verified before protection or imports can run."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "For an enabled directory offering folder pulls, select Prepare folder pull. Read Import progress and use Resume up to 10 import rows when offered. Preparation does not publish files; changed existing paths require review."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "For a supplied file metadata document, open Export/Import and use Download sample format. Its source bytes must already exist in the selected approved root or belong to the specified native attachment. Settings import is a separate workflow."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "Open Export/Import"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2311
+#: includes/class-vwv-admin.php:2312
 msgid "for file metadata transfer when available. If source setup is unavailable, ask an administrator to configure trusted roots and verify their server boundaries. You can separately use Protect a new file when its own storage boundary is verified; this does not protect an existing directory."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2313
+#: includes/class-vwv-admin.php:2314
 msgid "Access rules and private links"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2313
+#: includes/class-vwv-admin.php:2314
 msgid "A recipient link requires its specified signed-in user. Anyone possessing a bearer URL may satisfy its possession grant, but passwords, verification, expiry, IP rules, quotas and inherited restrictions remain enforced. Referrer restrictions are complementary and do not replace authentication."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2314
+#: includes/class-vwv-admin.php:2315
 msgid "Use Available from (UTC) and Expires (UTC) in Access rules to schedule delivery. To require agreement, create the text in Terms and conditions, enter its ID in the Terms requirement field under Access rules, and save. Readers must accept again when the text changes."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2315
+#: includes/class-vwv-admin.php:2316
 msgid "Understand delivery results"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2315
+#: includes/class-vwv-admin.php:2316
 msgid "Uses count admitted qualifying payload responses. They do not prove that someone saved the file. A browser allowed to view a document receives bytes that can be saved; view-only controls are not digital rights management."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2317
+#: includes/class-vwv-admin.php:2318
 msgid "Maintain the library"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2317
+#: includes/class-vwv-admin.php:2318
 msgid "Use Tools for protection, integrity and indexing checks. Read actual findings before retrying. Saving settings does not run a check or change existing original bytes. Deactivation retains files and protection. If restore is unavailable, keep protection in place and ask an administrator to review the result; deactivation does not restore public access."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2318
+#: includes/class-vwv-admin.php:2319
 msgid "Integrations and privacy"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2318
+#: includes/class-vwv-admin.php:2319
 msgid "Optional services require their actual module and setup. Missing credentials, account permissions or dependencies cannot grant file access. Ordinary settings exports exclude credentials. Review IP collection and retention in Advanced before collecting activity."
 msgstr ""
 
-#: includes/class-vwv-admin.php:2320
+#: includes/class-vwv-admin.php:2321
 msgid "Open the author support profile"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2330
+#: includes/class-vwv-admin.php:2331
 msgid "Revoke private link"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2330
+#: includes/class-vwv-admin.php:2331
 #: includes/integrations/class-vwv-remote-runtime.php:347
 msgid "Close confirmation"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2330
+#: includes/class-vwv-admin.php:2331
 #: includes/class-vwv-frontend.php:1794
 #: includes/integrations/class-vwv-remote-runtime.php:347
 msgid "Close"
 msgstr ""
 
-#: includes/class-vwv-admin.php:2330
+#: includes/class-vwv-admin.php:2331
 #: includes/integrations/class-vwv-remote-runtime.php:347
 msgid "Cancel"
 msgstr ""
@@ -3726,7 +3726,7 @@ msgstr ""
 #: includes/class-vwv-delivery.php:1577
 #: includes/class-vwv-delivery.php:2807
 #: includes/class-vwv-documents.php:433
-#: includes/class-vwv-imports.php:616
+#: includes/class-vwv-imports.php:620
 #: includes/class-vwv-package-host.php:798
 #: includes/class-vwv-reader.php:191
 #: includes/class-vwv-reader.php:709
@@ -3888,7 +3888,7 @@ msgid "Explicitly clear credentials"
 msgstr ""
 
 #: includes/class-vwv-audience-ui.php:471
-#: includes/class-vwv-forms-ui.php:229
+#: includes/class-vwv-forms-ui.php:245
 #: includes/integrations/class-vwv-gate-ui.php:785
 #: includes/integrations/class-vwv-integrations.php:177
 #: includes/integrations/class-vwv-remote.php:979
@@ -5302,310 +5302,334 @@ msgstr ""
 msgid "Choose valid form settings."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:178
+#: includes/class-vwv-forms-ui.php:180
+msgid "Manual verification is pending for these optional paid integrations:"
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:182
+msgid "Gravity Forms native completion and File Upload"
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:183
+msgid "Ninja Forms File Uploads add-on"
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:184
+msgid "WPForms paid File Upload"
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:185
+msgid "ACF PRO Repeater"
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:189
+msgid "If you need one of these workflows, install its required paid plugin or add-on and complete manual verification on your site. Provider detection alone does not confirm verification. Other working integrations remain available."
+msgstr ""
+
+#: includes/class-vwv-forms-ui.php:194
 msgid "Open Forms settings"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:188
+#: includes/class-vwv-forms-ui.php:204
 msgid "VaultWeave needs ACF Pro active with its Repeater field to protect nested File and Image uploads. After setup, test an upload through your saved mapping and verify the protected download."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:202
+#: includes/class-vwv-forms-ui.php:218
 msgid "Protected form setup is unavailable:"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:204
+#: includes/class-vwv-forms-ui.php:220
 msgid "Forms and protected uploads"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:204
+#: includes/class-vwv-forms-ui.php:220
 msgid "Each connection starts Off. Native success, protected originals, scoped access and privacy setup must all be verified. A submitted email is a delivery destination, not verified identity."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:229
+#: includes/class-vwv-forms-ui.php:245
 msgid "Enable this form connection"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:230
+#: includes/class-vwv-forms-ui.php:246
 msgid "Native API detected; installed-provider acceptance remains required."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:230
+#: includes/class-vwv-forms-ui.php:246
 msgid "The native provider is not active. Its protected workflow is unavailable."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:233
+#: includes/class-vwv-forms-ui.php:249
 msgid "ACF Pro Repeater fields are available. Test a File or Image upload through your saved mapping and verify the protected download."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:238
+#: includes/class-vwv-forms-ui.php:254
 msgid "Protected publication, private link delivery or registered privacy integration still needs setup. Enabled does not mean verified."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:258
+#: includes/class-vwv-forms-ui.php:274
 msgid "Form provider"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:269
+#: includes/class-vwv-forms-ui.php:285
 msgid "Native form ID or existing ACF post ID"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:270
+#: includes/class-vwv-forms-ui.php:286
 msgid "Open mapping"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:274
+#: includes/class-vwv-forms-ui.php:290
 msgid "Gravity Forms requires its licensed plugin. Ninja Forms file uploads require the File Uploads add-on. WPForms file uploads require a plan with that feature. Contact Form 7 supports uploads in its free plugin."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:468
+#: includes/class-vwv-forms-ui.php:484
 msgid "Finish the current private form before opening another."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:472
+#: includes/class-vwv-forms-ui.php:488
 msgid "Open the configured private form through its native entry before continuing. Its host, access and upload prerequisites must be ready."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:477
+#: includes/class-vwv-forms-ui.php:493
 msgid "This form connection is disabled."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:480
-#: includes/class-vwv-forms-ui.php:601
+#: includes/class-vwv-forms-ui.php:496
+#: includes/class-vwv-forms-ui.php:617
 msgid "The selected native provider is unavailable."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:511
+#: includes/class-vwv-forms-ui.php:527
 msgid "Error:"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:511
+#: includes/class-vwv-forms-ui.php:527
 msgid "Contact form not found."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:515
-#: includes/class-vwv-forms-ui.php:519
+#: includes/class-vwv-forms-ui.php:531
+#: includes/class-vwv-forms-ui.php:535
 msgid "The native form identity is invalid."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:566
+#: includes/class-vwv-forms-ui.php:582
 msgid "The native form identity or attributes changed."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:577
+#: includes/class-vwv-forms-ui.php:593
 msgid "Selected files cannot be protected right now. Leave optional file fields empty, or contact the site administrator if the form requires a file."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:734
+#: includes/class-vwv-forms-ui.php:750
 msgid "The configured native form could not be loaded."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:954
+#: includes/class-vwv-forms-ui.php:970
 msgid "Review the selected native form, private entry and protected-upload setup before continuing."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:990
+#: includes/class-vwv-forms-ui.php:1006
 msgid "Native form mapping"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1001
+#: includes/class-vwv-forms-ui.php:1017
 msgid "Enable this mapping"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1002
+#: includes/class-vwv-forms-ui.php:1018
 msgid "Native context field"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1003
+#: includes/class-vwv-forms-ui.php:1019
 msgid "Native upload fields: one selector per line, up to 30"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1004
+#: includes/class-vwv-forms-ui.php:1020
 msgid "Choose upload fields dedicated to VaultWeave. Once protection succeeds, VaultWeave moves these files into private storage. Links to the originals stop working."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1005
+#: includes/class-vwv-forms-ui.php:1021
 msgid "Protected upload owner: existing user ID"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1008
+#: includes/class-vwv-forms-ui.php:1024
 msgid "Configured file access scope"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1012
+#: includes/class-vwv-forms-ui.php:1028
 msgid "Requested file"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1013
+#: includes/class-vwv-forms-ui.php:1029
 msgid "Files assigned to this form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1014
+#: includes/class-vwv-forms-ui.php:1030
 msgid "Files assigned to enabled forms"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1017
+#: includes/class-vwv-forms-ui.php:1033
 msgid "Configured targets: file ID|required ID, one per line"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1018
+#: includes/class-vwv-forms-ui.php:1034
 msgid "Email scoped private links after actual protection"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1019
+#: includes/class-vwv-forms-ui.php:1035
 msgid "Native scalar email field"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1022
+#: includes/class-vwv-forms-ui.php:1038
 msgid "Emailed link access"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1026
+#: includes/class-vwv-forms-ui.php:1042
 msgid "Require the submitting account"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1027
+#: includes/class-vwv-forms-ui.php:1043
 msgid "Private possession link"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1030
+#: includes/class-vwv-forms-ui.php:1046
 msgid "Link lifetime in seconds: 60 to 2592000"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1031
+#: includes/class-vwv-forms-ui.php:1047
 msgid "Download limit: 0 means no link-specific limit"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1032
+#: includes/class-vwv-forms-ui.php:1048
 msgid "Email Off leaves uploaded outputs owner-only. Existing-file access still uses its exact scoped grant and all other access checks. A possession link authorizes only its configured scope; keep it private. The destination does not verify identity. Native provider messages containing raw upload links must be addressed before private protection can be advertised."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1032
+#: includes/class-vwv-forms-ui.php:1048
 msgid "Save native mapping"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1116
-#: includes/class-vwv-forms-ui.php:1120
+#: includes/class-vwv-forms-ui.php:1132
+#: includes/class-vwv-forms-ui.php:1136
 msgid "Choose a configured protected form."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1127
+#: includes/class-vwv-forms-ui.php:1143
 msgid "This protected form connection is unavailable. Ask the site manager to review its setup."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1257
+#: includes/class-vwv-forms-ui.php:1273
 msgid "The private form entry is unavailable."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1260
+#: includes/class-vwv-forms-ui.php:1276
 msgid "Open the private form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1260
+#: includes/class-vwv-forms-ui.php:1276
 msgid "Sign in when the file requires an account. A private link recipient can enter its grant number and secret below. They are submitted privately and never copied into this entry URL."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1271
+#: includes/class-vwv-forms-ui.php:1287
 msgid "Private link grant number, when required"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1273
+#: includes/class-vwv-forms-ui.php:1289
 msgid "Private link secret, when required"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1275
+#: includes/class-vwv-forms-ui.php:1291
 msgid "Continue to native form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1286
+#: includes/class-vwv-forms-ui.php:1302
 msgid "After the native form reports its result, check only receipts from this same private session. A browser success message alone grants no access."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1286
+#: includes/class-vwv-forms-ui.php:1302
 msgid "Check protected submission result"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1417
+#: includes/class-vwv-forms-ui.php:1433
 msgid "No completed or reviewable protected receipt is available for this native session. Native form success and protected publication are separate checks."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1420
+#: includes/class-vwv-forms-ui.php:1436
 msgid "Link email is Off."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1421
+#: includes/class-vwv-forms-ui.php:1437
 msgid "Link email has not been queued."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1422
+#: includes/class-vwv-forms-ui.php:1438
 msgid "Link email is queued; transport acceptance is unverified."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1423
+#: includes/class-vwv-forms-ui.php:1439
 msgid "The mail transport accepted the link message; inbox delivery is unverified."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1424
+#: includes/class-vwv-forms-ui.php:1440
 msgid "The link mail failed and needs review."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1425
+#: includes/class-vwv-forms-ui.php:1441
 msgid "The link mail result is uncertain and must not be replayed automatically."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1426
+#: includes/class-vwv-forms-ui.php:1442
 msgid "Link email is suppressed by current privacy rules."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1428
+#: includes/class-vwv-forms-ui.php:1444
 msgid "Protected submission results"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1430
+#: includes/class-vwv-forms-ui.php:1446
 msgid "Configured protection and access completed."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1430
+#: includes/class-vwv-forms-ui.php:1446
 msgid "Protection needs review. No new access is confirmed by this receipt."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1430
+#: includes/class-vwv-forms-ui.php:1446
 msgid "Mail status is unavailable."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1460
+#: includes/class-vwv-forms-ui.php:1476
 msgid "This protected form action is unavailable. Review its native access, upload and privacy setup."
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1482
+#: includes/class-vwv-forms-ui.php:1498
 msgid "Private form — VaultWeave"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1484
+#: includes/class-vwv-forms-ui.php:1500
 msgid "Private form"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1548
-#: includes/class-vwv-forms-ui.php:1549
+#: includes/class-vwv-forms-ui.php:1564
+#: includes/class-vwv-forms-ui.php:1565
 msgid "Protected source publication"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1550
-#: includes/class-vwv-forms-ui.php:1551
+#: includes/class-vwv-forms-ui.php:1566
+#: includes/class-vwv-forms-ui.php:1567
 msgid "Protected publication receipts"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1552
-#: includes/class-vwv-forms-ui.php:1553
-#: includes/class-vwv-forms-ui.php:1554
+#: includes/class-vwv-forms-ui.php:1568
+#: includes/class-vwv-forms-ui.php:1569
+#: includes/class-vwv-forms-ui.php:1570
 msgid "Scoped private link delivery"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1555
+#: includes/class-vwv-forms-ui.php:1571
 msgid "Private existing-file entry"
 msgstr ""
 
-#: includes/class-vwv-forms-ui.php:1556
+#: includes/class-vwv-forms-ui.php:1572
 msgid "Registered privacy export and erase"
 msgstr ""
 
@@ -6007,11 +6031,11 @@ msgstr ""
 msgid "JavaScript and the configured verification service are required for this upload."
 msgstr ""
 
-#: includes/class-vwv-imports.php:1105
+#: includes/class-vwv-imports.php:1111
 msgid "The selected source is unavailable. Check its setup and permissions before trying the import again."
 msgstr ""
 
-#: includes/class-vwv-imports.php:2248
+#: includes/class-vwv-imports.php:2273
 msgid "The transfer needs attention. Check its row report, current source scope and permissions before retrying."
 msgstr ""
 
@@ -6488,7 +6512,7 @@ msgstr ""
 #. translators: %s: one-time verification code.
 #: includes/class-vwv-notifications.php:197
 #: includes/class-vwv-templates.php:586
-#: includes/class-vwv-workflows.php:4600
+#: includes/class-vwv-workflows.php:4602
 #, php-format
 msgid "Your VaultWeave verification code is: %s"
 msgstr ""
@@ -7137,7 +7161,7 @@ msgstr ""
 msgid "Protection is unavailable until an approved source root and its server boundary are configured."
 msgstr ""
 
-#: includes/class-vwv-protection.php:1764
+#: includes/class-vwv-protection.php:1781
 msgid "Protection needs attention. Check source setup, current permissions and the retained operation before retrying."
 msgstr ""
 
@@ -7497,13 +7521,13 @@ msgstr ""
 msgid "This directory or native server boundary could not be verified. Check the selected native location and relative directory. Existing sources and originals were preserved."
 msgstr ""
 
-#: includes/class-vwv-source-runtime.php:1266
-#: includes/class-vwv-source-runtime.php:1369
-#: includes/class-vwv-source-runtime.php:1392
+#: includes/class-vwv-source-runtime.php:1447
+#: includes/class-vwv-source-runtime.php:1550
+#: includes/class-vwv-source-runtime.php:1573
 msgid "Review the existing folder pull before scheduling another run."
 msgstr ""
 
-#: includes/class-vwv-source-runtime.php:1646
+#: includes/class-vwv-source-runtime.php:1827
 msgid "The source operation needs current configuration, permission or recovery evidence before it can continue."
 msgstr ""
 
@@ -7994,74 +8018,81 @@ msgstr ""
 msgid "Unknown setting."
 msgstr ""
 
-#: includes/class-vwv-store.php:187
+#: includes/class-vwv-store.php:191
 msgid "The file record is unavailable."
 msgstr ""
 
-#: includes/class-vwv-store.php:202
+#: includes/class-vwv-store.php:206
 msgid "The file transition could not be prepared."
 msgstr ""
 
-#: includes/class-vwv-store.php:208
+#: includes/class-vwv-store.php:212
 msgid "The file field cannot be changed here."
 msgstr ""
 
-#: includes/class-vwv-store.php:218
+#: includes/class-vwv-store.php:237
+#: includes/class-vwv-store.php:245
+#: includes/class-vwv-store.php:250
+#: includes/class-vwv-store.php:253
+msgid "The native append record changed."
+msgstr ""
+
+#: includes/class-vwv-store.php:256
 msgid "The file changed concurrently. Please try again."
 msgstr ""
 
-#: includes/class-vwv-store.php:297
+#: includes/class-vwv-store.php:335
 msgid "The background operation is invalid or too large."
 msgstr ""
 
-#: includes/class-vwv-store.php:306
+#: includes/class-vwv-store.php:344
 msgid "The saved operation needs recovery."
 msgstr ""
 
-#: includes/class-vwv-store.php:329
+#: includes/class-vwv-store.php:367
 msgid "The background operation could not be saved."
 msgstr ""
 
-#: includes/class-vwv-store.php:334
+#: includes/class-vwv-store.php:372
 msgid "The operation registry needs recovery."
 msgstr ""
 
-#: includes/class-vwv-store.php:385
+#: includes/class-vwv-store.php:423
 msgid "VaultWeave could not initialize its protected admission state."
 msgstr ""
 
-#: includes/class-vwv-store.php:460
-#: includes/class-vwv-store.php:475
+#: includes/class-vwv-store.php:498
+#: includes/class-vwv-store.php:522
 msgid "The publication receipt is invalid."
 msgstr ""
 
-#: includes/class-vwv-store.php:471
+#: includes/class-vwv-store.php:518
 msgid "The publication is no longer authorized."
 msgstr ""
 
-#: includes/class-vwv-store.php:484
-#: includes/class-vwv-store.php:488
+#: includes/class-vwv-store.php:531
+#: includes/class-vwv-store.php:535
 msgid "The immutable publication definition is invalid."
 msgstr ""
 
-#: includes/class-vwv-store.php:497
-#: includes/class-vwv-store.php:517
+#: includes/class-vwv-store.php:544
+#: includes/class-vwv-store.php:564
 msgid "Publication receipts need maintenance before another file change."
 msgstr ""
 
-#: includes/class-vwv-store.php:511
+#: includes/class-vwv-store.php:558
 msgid "The first publication transition is invalid."
 msgstr ""
 
-#: includes/class-vwv-store.php:583
+#: includes/class-vwv-store.php:642
 msgid "Unknown or missing setting."
 msgstr ""
 
-#: includes/class-vwv-store.php:605
+#: includes/class-vwv-store.php:664
 msgid "A setting has an invalid type or is outside its permitted range."
 msgstr ""
 
-#: includes/class-vwv-store.php:970
+#: includes/class-vwv-store.php:1029
 msgid "The complete publication history could not be verified. Existing files and recovery history were retained."
 msgstr ""
 
@@ -8561,61 +8592,63 @@ msgstr ""
 msgid "The stored file is missing or has changed. Run its integrity check."
 msgstr ""
 
-#: includes/class-vwv-vault.php:743
+#: includes/class-vwv-vault.php:746
+#: includes/class-vwv-vault.php:749
 msgid "The source document publication is not authorized."
 msgstr ""
 
-#: includes/class-vwv-vault.php:767
+#: includes/class-vwv-vault.php:773
+#: includes/class-vwv-vault.php:779
 msgid "The selected file, current version or policy changed. Its history was preserved."
 msgstr ""
 
-#: includes/class-vwv-vault.php:799
-#: includes/class-vwv-vault.php:817
-#: includes/class-vwv-vault.php:835
+#: includes/class-vwv-vault.php:811
+#: includes/class-vwv-vault.php:829
+#: includes/class-vwv-vault.php:847
 msgid "The complete source history does not match the existing file."
 msgstr ""
 
-#: includes/class-vwv-vault.php:840
+#: includes/class-vwv-vault.php:852
 msgid "Choose the exact reviewed new source generation."
 msgstr ""
 
-#: includes/class-vwv-vault.php:847
+#: includes/class-vwv-vault.php:859
 msgid "Appending requires the complete unchanged history and one reviewed new generation."
 msgstr ""
 
-#: includes/class-vwv-vault.php:858
+#: includes/class-vwv-vault.php:870
 msgid "A package source reference is not available."
 msgstr ""
 
-#: includes/class-vwv-vault.php:875
+#: includes/class-vwv-vault.php:887
 msgid "The mapped package definition is invalid."
 msgstr ""
 
-#: includes/class-vwv-vault.php:915
+#: includes/class-vwv-vault.php:927
 msgid "The private copy could not be completed. Source originals were preserved."
 msgstr ""
 
-#: includes/class-vwv-vault.php:919
+#: includes/class-vwv-vault.php:931
 msgid "The private source bytes changed. Publication needs review."
 msgstr ""
 
-#: includes/class-vwv-vault.php:961
+#: includes/class-vwv-vault.php:973
 msgid "The private pending record needs reconciliation. Originals were preserved."
 msgstr ""
 
-#: includes/class-vwv-vault.php:974
+#: includes/class-vwv-vault.php:990
 msgid "The file changed before appending. Its history was preserved."
 msgstr ""
 
-#: includes/class-vwv-vault.php:1006
+#: includes/class-vwv-vault.php:1023
 msgid "The source, policy or pending file changed before publication."
 msgstr ""
 
-#: includes/class-vwv-vault.php:1455
+#: includes/class-vwv-vault.php:1472
 msgid "The protected form upload could not be verified. Its current receipt needs review before another attempt."
 msgstr ""
 
-#: includes/class-vwv-vault.php:1906
+#: includes/class-vwv-vault.php:1923
 msgid "The complete private publication artifacts could not be verified. Existing files and recovery history were retained."
 msgstr ""
 
@@ -8652,7 +8685,7 @@ msgstr ""
 msgid "Access rules already use this ID. Creating it would change which form completion can grant access. Choose an unused requirement ID."
 msgstr ""
 
-#: includes/class-vwv-workflows.php:3263
+#: includes/class-vwv-workflows.php:3265
 msgid "The deletion recipient snapshot exceeds its safe bound. Narrow the recipient scope before retrying."
 msgstr ""
 
@@ -8736,47 +8769,47 @@ msgstr ""
 msgid "Review the enabled purchase integration, assigned products and current paid order."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1592
+#: includes/integrations/class-vwv-drive-adapters.php:1597
 msgid "This file integration is disabled."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1593
+#: includes/integrations/class-vwv-drive-adapters.php:1598
 msgid "Complete the selected file connection settings."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1594
+#: includes/integrations/class-vwv-drive-adapters.php:1599
 msgid "Reconnect the file provider before retrying."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1595
+#: includes/integrations/class-vwv-drive-adapters.php:1600
 msgid "The file provider denied this operation."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1596
+#: includes/integrations/class-vwv-drive-adapters.php:1601
 msgid "This file is outside the configured remote folder."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1597
+#: includes/integrations/class-vwv-drive-adapters.php:1602
 msgid "This connection does not permit the requested remote change."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1598
+#: includes/integrations/class-vwv-drive-adapters.php:1603
 msgid "The remote version changed or the destination exists. Keep the accepted local copy."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1599
+#: includes/integrations/class-vwv-drive-adapters.php:1604
 msgid "The remote cursor or session expired. Reconcile it before restarting."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1600
+#: includes/integrations/class-vwv-drive-adapters.php:1605
 msgid "The received file bytes could not be verified."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1601
+#: includes/integrations/class-vwv-drive-adapters.php:1606
 msgid "A required local file-transfer capability is unavailable."
 msgstr ""
 
-#: includes/integrations/class-vwv-drive-adapters.php:1602
+#: includes/integrations/class-vwv-drive-adapters.php:1607
 msgid "The remote file operation failed. The accepted local copy is retained."
 msgstr ""
 
@@ -9341,7 +9374,7 @@ msgstr ""
 msgid "Review the payment configuration or retry verification of the intended payment."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-host.php:623
+#: includes/integrations/class-vwv-remote-host.php:627
 msgid "This remote operation is unavailable or requires review."
 msgstr ""
 
@@ -9419,78 +9452,78 @@ msgstr ""
 msgid "Recent operations"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2523
+#: includes/integrations/class-vwv-remote-runtime.php:2546
 msgid "The remote operation needs review or configuration. Existing local files are retained."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2706
+#: includes/integrations/class-vwv-remote-runtime.php:2729
 msgid "Replace this remote file"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2707
+#: includes/integrations/class-vwv-remote-runtime.php:2730
 msgid "Delete this mapped remote file"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2708
+#: includes/integrations/class-vwv-remote-runtime.php:2731
 msgid "Create a remote copy"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2710
-#: includes/integrations/class-vwv-remote-runtime.php:2857
+#: includes/integrations/class-vwv-remote-runtime.php:2733
+#: includes/integrations/class-vwv-remote-runtime.php:2880
 msgid "Protected local file ID"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2710
-#: includes/integrations/class-vwv-remote-runtime.php:2857
+#: includes/integrations/class-vwv-remote-runtime.php:2733
+#: includes/integrations/class-vwv-remote-runtime.php:2880
 msgid "Version ID (blank uses current)"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2710
-#: includes/integrations/class-vwv-remote-runtime.php:2857
+#: includes/integrations/class-vwv-remote-runtime.php:2733
+#: includes/integrations/class-vwv-remote-runtime.php:2880
 msgid "Member ID (blank uses primary)"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2712
+#: includes/integrations/class-vwv-remote-runtime.php:2735
 msgid "I understand this changes the selected remote file. Local originals remain."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2716
+#: includes/integrations/class-vwv-remote-runtime.php:2739
 msgid "Continue with this exact remote change? Local originals and version history remain."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2735
+#: includes/integrations/class-vwv-remote-runtime.php:2758
 msgid "Acceptance starts a cache refresh. Only the provider Completed status confirms completion. This does not revoke signed URLs."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2741
+#: includes/integrations/class-vwv-remote-runtime.php:2764
 msgid "Refresh status"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2743
+#: includes/integrations/class-vwv-remote-runtime.php:2766
 msgid "Resume an unclaimed continuation"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2746
+#: includes/integrations/class-vwv-remote-runtime.php:2769
 msgid "An effect may have occurred. Review requires genuine stopped-worker and effect evidence; a timeout never authorizes replay."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2747
+#: includes/integrations/class-vwv-remote-runtime.php:2770
 msgid "Check reconciliation evidence"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2857
+#: includes/integrations/class-vwv-remote-runtime.php:2880
 msgid "Refresh the acknowledged CloudFront copy"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2857
+#: includes/integrations/class-vwv-remote-runtime.php:2880
 msgid "Refresh only the exact acknowledged object. Existing signed URLs are not revoked."
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2858
+#: includes/integrations/class-vwv-remote-runtime.php:2881
 msgid "Request cache refresh"
 msgstr ""
 
-#: includes/integrations/class-vwv-remote-runtime.php:2859
+#: includes/integrations/class-vwv-remote-runtime.php:2882
 msgid "Refresh the cache for this exact native member?"
 msgstr ""
 
