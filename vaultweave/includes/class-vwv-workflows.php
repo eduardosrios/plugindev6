@@ -3125,7 +3125,7 @@ final class VWV_Workflows {
 	 * Installs structural hooks while every effect requires current privacy authority.
 	 *
 	 * @since 1.0.0
-	 * @return true|WP_Error Current readiness result; hooks remain installed on privacy failure.
+	 * @return true Structural hook registration completed; effects verify current privacy authority.
 	 */
 	public static function vwv_register_notice_hooks() {
 		if ( ! self::$vwv_notice_active ) {
@@ -3135,9 +3135,7 @@ final class VWV_Workflows {
 			add_action( 'before_delete_post', array( __CLASS__, 'vwv_notice_pre_delete' ), 10, 2 );
 			add_action( 'after_delete_post', array( __CLASS__, 'vwv_notice_post_delete' ), 10, 2 );
 		}
-		$state   = VWV_Admission::vwv_read();
-		$privacy = is_wp_error( $state ) ? $state : self::vwv_notice_privacy( $state, array(), 'register' );
-		return is_wp_error( $privacy ) ? $privacy : true;
+		return true;
 	}
 
 	/**
