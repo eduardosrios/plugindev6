@@ -2,11 +2,11 @@ VaultWeave changelog
 
 = 1.0.0 =
 
-VaultWeave 1.0.0 is under development. These notes describe the current build. Final release verification is pending.
+Initial version 1.0.0 introduces protected private file storage, controlled downloads and accountable access management.
 
 * Use the primary blue title strip in download access-help dialogs while retaining keyboard opening, Escape, Close and focus return.
 
-* Defer premium plugin and theme-dependent work for later manual review. Show the administrator warning and disclose that Ninja Forms File Upload imports are unavailable while existing access-grant mappings remain available.
+* Optional paid plugin and theme integrations require manual verification before production use. The administrator warning identifies the outstanding form integrations. Ninja Forms File Upload imports are unavailable while existing access-grant mappings remain available.
 
 Protected storage and delivery
 
@@ -47,7 +47,7 @@ Commerce and forms
 * Resolve eligible WPForms uploads through the exact saved entry, selected field and standard local storage. Require saved entries and refuse selected Media Library storage.
 * Display a persistent administrator warning for optional paid form integrations awaiting manual verification, with a direct link to Forms settings.
 * Offer purchase-based file access with WooCommerce or PayPal. Attach selected membership, subscription or course requirements through optional adapters. WooCommerce and entitlement adapters require the relevant active plugins. PayPal requires a configured merchant account.
-* Map eligible submissions from Gravity Forms, Contact Form 7, Ninja Forms, WPForms and Advanced Custom Fields to protected uploads or configured access grants. The provider plugin and any required upload add-on or plan must be active. ACF Repeater mappings require ACF Pro.
+* Map eligible submissions from Gravity Forms, Contact Form 7, Ninja Forms, WPForms and Advanced Custom Fields to configured access grants. Supported file-upload mappings also protect uploaded files. The provider plugin and any required upload add-on or plan must be active. ACF Repeater mappings require ACF Pro.
 
 Remote storage and connected services
 
@@ -64,4 +64,4 @@ Operator tools and optional AI
 
 Compatibility
 
-* Requires single-site WordPress 7.1 or later and PHP 8.3. Optional third-party services require the applicable accounts, permissions and configuration. Email workflows require a working WordPress mail transport.
+* Requires single-site WordPress 7.1 or later and PHP 8.3. Tested with WordPress 7.1.3 and 7.2 using PHP 8.3.35. Optional third-party services require the applicable accounts, permissions and configuration. Verify connected services on your site before relying on their live operation. Email workflows require a working WordPress mail transport.

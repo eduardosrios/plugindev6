@@ -2,7 +2,7 @@
 Contributors: eduardosrios
 Tags: private files, protected downloads, access control
 Requires at least: 7.1
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.3
 Stable tag: 1.0.0
 License: GPLv2 or later
@@ -12,11 +12,11 @@ Protect private files and deliver controlled downloads with accountable access r
 
 == Description ==
 
-VaultWeave is currently under development. Its protected storage and controlled delivery services preserve recoverable originals and evaluate current access rules before admitting downloads.
+VaultWeave protects private files and delivers controlled downloads using your site's access rules. Protected storage preserves recoverable originals and evaluates the current rules before admitting downloads.
 
-The current development build includes private grant issuance, revocation, bounded streaming and scoped policy services. Customer interfaces and the remaining selected workflows are being integrated and verified.
+Manage private links, access conditions, file versions, packages, reports, private Library pages and approved file imports. Configure optional integrations for the workflows you use. External service connections require the respective account, permissions and configuration. Verify connected services on your site before relying on their live operation.
 
-This development snapshot is not a completed distribution. External service connections require the respective account, permissions and configuration.
+Optional paid plugin and theme integrations require manual verification before production use. Ninja Forms File Upload imports are unavailable in version 1.0.0. Existing Ninja Forms access-grant mappings remain available.
 
 == Installation ==
 
@@ -259,11 +259,76 @@ Enterprise mode uses Google Cloud Fraud Defense, formerly reCAPTCHA Enterprise. 
 
 VaultWeave's verification requests omit a separate visitor IP field. WordPress passwords, registration details, private download links, and uploaded or protected file contents stay out of these verification payloads.
 
+= PayPal =
+
+The optional PayPal connection provides checkout for eligible protected-file offers. Enable PayPal paid-file access in VaultWeave > Integrations > Purchase and payment access, supply the authorized merchant application credentials and configure an offer. On the eligible checkout page, the buyer's browser loads the PayPal SDK using the public client ID and currency, and sends connection and checkout information to PayPal. WordPress uses the configured application credentials for order creation, capture, reconciliation of order and capture status including refunds, and configured webhook verification. These requests include the relevant order or capture identifier, merchant, item, amount, currency and application authorization. Webhook verification sends the received event and verification header information to PayPal. PayPal handles the buyer's payment details. Disable the connection to stop its checkout and subsequent provider requests through VaultWeave.
+
+[PayPal](https://www.paypal.com/), [Privacy Statement](https://www.paypal.com/us/legalhub/paypal/privacy-full).
+
+= Remote storage, release assets and edge delivery =
+
+Remote connections are optional. In VaultWeave > Integrations, configure and enable only the intended provider, account and storage scope. Browse files, Attach, remote copy, changes checks and supported scheduled operations send provider authorization, selected bucket, drive, folder, repository or object identifiers, filenames, metadata and, when transferring files, the selected file bytes. OAuth connections also send application information, callback details, authorization codes or tokens during connection and refresh. Supported notification subscriptions may send the configured callback and the selected source or change cursor. Provider modes limit the available operations. GitHub Release access uses the selected repository and release, with a configured access token for private releases. Box supports reading and attaching files.
+
+CloudFront uses an acknowledged private remote copy and the configured distribution and signing setup. With edge delivery selected, an eligible reader may receive a signed URL. The browser requests that URL from the configured CloudFront distribution, disclosing the requested object, access signature and its connection information. Cache-refresh actions send the intended distribution and selected object paths to the provider. Disable a connection to stop new provider operations through it. Review previously scheduled work and provider notification subscriptions before withdrawing a connection. Previously issued edge URLs may remain usable until expiry. Private local copies are retained.
+
+* [Amazon S3](https://aws.amazon.com/s3/) and [CloudFront](https://aws.amazon.com/cloudfront/), [AWS Privacy Notice](https://aws.amazon.com/privacy/).
+* [Cloudflare R2](https://www.cloudflare.com/), [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/).
+* [Wasabi](https://wasabi.com/), [Privacy Policy](https://wasabi.com/legal/privacy-policy).
+* [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces), [Privacy Policy](https://www.digitalocean.com/legal/privacy-policy).
+* [Dropbox](https://www.dropbox.com/), [Privacy Policy](https://www.dropbox.com/privacy).
+* [Google Drive](https://drive.google.com/), [Google Privacy Policy](https://policies.google.com/privacy).
+* [Microsoft OneDrive](https://www.microsoft.com/en-us/microsoft-365/onedrive/online-cloud-storage), [Microsoft Privacy Statement](https://www.microsoft.com/en-us/privacy/privacystatement).
+* [Box](https://www.box.com/), [Privacy Policy](https://www.box.com/legal/privacypolicy).
+* [GitHub Releases](https://github.com/), [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+= Cloudflare cache protection =
+
+The separate optional Cloudflare cache connection manages a bypass rule for protected routes on your configured zone and can purge selected canonical file URLs. In Integrations > Cloudflare cache bypass, enable the provider and use the relevant Inspect, Apply, Purge or Remove action. Requests send the configured authorization token, zone and rule information, and the route expressions or selected canonical URLs needed for the action. Switching Off stops subsequent rule and purge requests through VaultWeave. Existing Cloudflare rules remain in place. To withdraw an owned rule, remove it while the connection is enabled as described in the FAQ.
+
+[Cloudflare](https://www.cloudflare.com/), [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/).
+
+= AI assistance and private discovery =
+
+AI features are optional. Connect an authorized provider through WordPress Connectors and enable only the relevant features in VaultWeave > Integrations > AI assistance and private discovery. Reviewed suggestions, enabled semantic indexing and queries, and enabled cited answers send the selected model, authorized excerpts, instructions or questions and connection authorization to the selected provider. Vectors are stored on your site. Masking is best effort. Provider handling and retention depend on the provider and your service terms.
+
+OpenAI supports reviewed suggestions, embeddings and cited answers. Anthropic supports summary and tag suggestions and cited answers. Gemini supports reviewed template and description suggestions. Its separate Allow authorized private document text to Gemini control governs whether private document text may be included. Review the provider's terms before enabling any transmission of private content. Disable the relevant AI features to stop their provider requests.
+
+* [OpenAI](https://openai.com/), [Privacy Policy](https://openai.com/policies/privacy-policy/).
+* [Anthropic](https://www.anthropic.com/), [Privacy Policy](https://www.anthropic.com/legal/privacy).
+* [Google Gemini API](https://aistudio.google.com/docs), [Gemini API Additional Terms](https://aistudio.google.com/docs/terms), [Google Privacy Policy](https://policies.google.com/privacy).
+
+= Audience consent =
+
+The optional audience connections send consented contacts to the selected audience or CRM service. Enable and connect a provider in VaultWeave > Integrations > Audience and social connections, then configure Audience consent on the relevant file. An explicit connection test sends authorization and account-read requests. Confirmed consent and supported withdrawal or synchronization actions send the verified email address, available name fields, selected list or tag identifiers, contact identifiers and the relevant subscription or consent state as required by that provider. Disable a provider connection to stop subsequent synchronization requests through VaultWeave. Manage previously transferred contacts and subscriptions according to the provider's controls. MailerLite uses a local consented CSV export that the administrator can transfer manually. VaultWeave makes no MailerLite API requests.
+
+* [Mailchimp](https://mailchimp.com/), [Terms of Use](https://mailchimp.com/legal/terms/).
+* [Brevo](https://www.brevo.com/), [Privacy Policy](https://www.brevo.com/legal/privacypolicy/).
+* [ActiveCampaign](https://www.activecampaign.com/), [Privacy Policy](https://www.activecampaign.com/legal/privacy-policy).
+* [Kit](https://kit.com/), [Privacy Policy](https://kit.com/privacy).
+* [HubSpot](https://www.hubspot.com/), [Privacy Policy](https://legal.hubspot.com/privacy-policy).
+* [Zoho CRM](https://www.zoho.com/), [Privacy Policy](https://www.zoho.com/privacy.html).
+
+= Social sign-in and linked accounts =
+
+The optional Facebook, X and LinkedIn connections are enabled individually in VaultWeave > Integrations > Audience and social connections. When a visitor chooses social sign-in, account creation or account linking, the browser visits the selected provider's authorization service. The request sends the application identifier, callback URL, requested permissions and an opaque state value. During completion, WordPress exchanges the authorization code with the provider using the configured application authorization and retrieves the provider identity and available profile information, including the email address when supplied. The resulting local account still follows current WordPress registration and file-access rules. Switching a provider Off stops new sign-in and linking requests through it. Review linked accounts and revoke provider permissions separately when needed.
+
+* [Facebook](https://www.facebook.com/), [Privacy Policy](https://www.facebook.com/privacy/policy/).
+* [X](https://x.com/), [Privacy Policy](https://x.com/en/privacy).
+* [LinkedIn](https://www.linkedin.com/), [Privacy Policy](https://www.linkedin.com/legal/privacy-policy).
+
+= Outgoing webhooks =
+
+Optional Slack, Zapier and Make notifications require an explicitly configured receiving HTTPS endpoint, signing secret, selected file scope and selected events in VaultWeave > Integrations > Operator access and webhooks. A configured explicit test, completed protected download or verified lead may send a notification when the selected event and existing access, logging and consent conditions permit it. The payload carries event type, timestamp, delivery ID, file ID and the relevant allowed metadata, such as event or link ID, version, outcome, bytes delivered or consent confirmation. It excludes contact details, secret private links and file contents. The signing secret is used locally to authenticate the payload. Turning the connection Off stops further matching notifications. Configure the receiving service to handle its data as intended.
+
+* [Slack](https://slack.com/), [Privacy Policy](https://slack.com/trust/privacy/privacy-policy).
+* [Zapier](https://zapier.com/), [Privacy Policy](https://zapier.com/privacy).
+* [Make](https://www.make.com/), [Privacy Notice](https://www.make.com/privacy-notice).
+
 == Changelog ==
 
 = 1.0.0 =
 
-Initial version under development. Final release notes will describe the verified distribution.
+Initial 1.0.0 release notes are in changelog.txt.
 
 == Credits ==
 

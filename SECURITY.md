@@ -4,4 +4,4 @@ Report suspected vulnerabilities privately through the author's [support channel
 
 Do not attach real private files, passwords, API credentials or personal data. Use a minimal synthetic example. Avoid publishing exploit details before the maintainer can investigate and prepare a correction.
 
-VaultWeave is under development and has no supported production release yet. Supported versions and update guidance will be documented with the first validated release.
+This reporting policy applies to VaultWeave version 1.0.0. Include the exact installed version in your report. Consult the customer guide and changelog for current requirements and update guidance.
