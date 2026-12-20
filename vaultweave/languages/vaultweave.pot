@@ -9,7 +9,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-12-15T12:33:47-03:00\n"
+"POT-Creation-Date: 2026-12-20T08:45:56-03:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: vaultweave\n"
@@ -6524,7 +6524,7 @@ msgstr ""
 #. translators: %s: one-time verification code.
 #: includes/class-vwv-notifications.php:197
 #: includes/class-vwv-templates.php:586
-#: includes/class-vwv-workflows.php:4602
+#: includes/class-vwv-workflows.php:4600
 #, php-format
 msgid "Your VaultWeave verification code is: %s"
 msgstr ""
@@ -7533,13 +7533,13 @@ msgstr ""
 msgid "This directory or native server boundary could not be verified. Check the selected native location and relative directory. Existing sources and originals were preserved."
 msgstr ""
 
-#: includes/class-vwv-source-runtime.php:1447
-#: includes/class-vwv-source-runtime.php:1550
-#: includes/class-vwv-source-runtime.php:1573
+#: includes/class-vwv-source-runtime.php:1454
+#: includes/class-vwv-source-runtime.php:1557
+#: includes/class-vwv-source-runtime.php:1580
 msgid "Review the existing folder pull before scheduling another run."
 msgstr ""
 
-#: includes/class-vwv-source-runtime.php:1827
+#: includes/class-vwv-source-runtime.php:1834
 msgid "The source operation needs current configuration, permission or recovery evidence before it can continue."
 msgstr ""
 
@@ -7978,47 +7978,47 @@ msgstr ""
 msgid "Add disabled directory"
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:52
+#: includes/class-vwv-source-upload.php:58
 msgid "The upload protection needs current permission, source setup or a reviewed recovery. The original upload was preserved."
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:114
+#: includes/class-vwv-source-upload.php:122
 msgid "Source protection for this upload"
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:114
+#: includes/class-vwv-source-upload.php:122
 msgid "Use automatic protection settings"
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:114
+#: includes/class-vwv-source-upload.php:122
 msgid "Protect this upload"
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:114
+#: includes/class-vwv-source-upload.php:122
 msgid "Use ordinary upload"
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:122
+#: includes/class-vwv-source-upload.php:130
 msgid "Protection finishes after native file processing and verified private import. Ordinary upload does not remove existing protection or override server rules."
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:141
+#: includes/class-vwv-source-upload.php:149
 msgid "Upload complete. Source protection is pending; review progress in VaultWeave."
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:142
+#: includes/class-vwv-source-upload.php:150
 msgid "Upload complete. No new source protection was requested."
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:143
+#: includes/class-vwv-source-upload.php:151
 msgid "Source protection is verified for this upload."
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:144
+#: includes/class-vwv-source-upload.php:152
 msgid "Source protection needs review. The original upload remains unchanged."
 msgstr ""
 
-#: includes/class-vwv-source-upload.php:476
+#: includes/class-vwv-source-upload.php:545
 msgid "An upload protection choice has not reached a verified native attachment. Review the upload before assuming protection."
 msgstr ""
 
@@ -8697,7 +8697,7 @@ msgstr ""
 msgid "Access rules already use this ID. Creating it would change which form completion can grant access. Choose an unused requirement ID."
 msgstr ""
 
-#: includes/class-vwv-workflows.php:3265
+#: includes/class-vwv-workflows.php:3263
 msgid "The deletion recipient snapshot exceeds its safe bound. Narrow the recipient scope before retrying."
 msgstr ""
 

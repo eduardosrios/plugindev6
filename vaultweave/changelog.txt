@@ -10,6 +10,7 @@ VaultWeave 1.0.0 is under development. These notes describe the current build. F
 
 Protected storage and delivery
 
+* Finish ordinary WordPress 7.2 image uploads after the stock Media finalization request, preserving permission, session, metadata and source identity checks.
 * Verify the active source and exclude competing writers before restoring selected original Media files and their derivatives. Preserve private stored bytes and unrelated attachments.
 * Preserve the original source verification error when import completion is refused, so recovery guidance identifies the actual cause.
 * Keep native import work within its original batch deadline while preserving reviewed continuation and final verification.

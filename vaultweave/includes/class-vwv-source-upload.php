@@ -30,6 +30,12 @@ final class VWV_Source_Upload {
 	 */
 	private static $vwv_resume = array();
 	/**
+	 * Exact post-permission REST finalizer frame, without AJAX retry fallback.
+	 *
+	 * @var array
+	 */
+	private static $vwv_finalize = array();
+	/**
 	 * Whether hooks are registered in this request.
 	 *
 	 * @var bool
@@ -67,6 +73,8 @@ final class VWV_Source_Upload {
 		add_filter( 'wp_handle_upload', array( __CLASS__, 'vwv_uploaded' ), 20, 2 );
 		add_action( 'add_attachment', array( __CLASS__, 'vwv_attached' ) );
 		add_action( 'wp_ajax_media-create-image-subsizes', array( __CLASS__, 'vwv_resume' ), 0 );
+		add_filter( 'rest_dispatch_request', array( __CLASS__, 'vwv_finalize_dispatch' ), PHP_INT_MAX, 4 );
+		add_filter( 'rest_request_after_callbacks', array( __CLASS__, 'vwv_finalize_finished' ), PHP_INT_MAX, 3 );
 		add_action( 'wp_ajax_vwv_source_upload_status', array( __CLASS__, 'vwv_handle_status' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'vwv_warning' ) );
 	}
@@ -327,6 +335,67 @@ final class VWV_Source_Upload {
 	}
 
 	/**
+	 * Binds only core's authenticated, permission-approved attachment finalizer.
+	 *
+	 * @since 1.0.0
+	 * @param mixed           $result Existing REST dispatch override.
+	 * @param WP_REST_Request $request Current native request.
+	 * @param string          $route Matched core route.
+	 * @param array           $handler Actual selected core handler.
+	 * @return mixed Existing dispatch result, unchanged.
+	 */
+	public static function vwv_finalize_dispatch( $result, $request, $route, $handler ) {
+		$callback = $handler['callback'] ?? null;
+		if ( ! doing_filter( 'rest_dispatch_request' ) || '/wp/v2/media/(?P<id>[\d]+)/finalize' !== $route || null !== $result || self::$vwv_finalize || ! $request instanceof WP_REST_Request || 'POST' !== $request->get_method() || ! is_array( $callback ) || 2 !== count( $callback ) || ! is_object( $callback[0] ) || 'WP_REST_Attachments_Controller' !== get_class( $callback[0] ) || 'finalize_item' !== $callback[1] || ( $handler['permission_callback'] ?? null ) !== array( $callback[0], 'edit_media_item_permissions_check' ) ) {
+			return $result; }
+		$attachment = (int) $request['id'];
+		if ( $attachment < 1 || '/wp/v2/media/' . $attachment . '/finalize' !== $request->get_route() || ! self::vwv_permission( $attachment ) ) {
+			return $result; }
+		$receipt = self::vwv_receipt( $attachment );
+		if ( ! is_array( $receipt ) || 'awaiting_metadata' !== ( $receipt['phase'] ?? null ) || self::vwv_identity( $attachment ) !== $receipt['source_identity'] ) {
+			return $result; }
+		self::$vwv_finalize = array(
+			'request'    => $request,
+			'attachment' => $attachment,
+			'actor'      => get_current_user_id(),
+			'session'    => wp_get_session_token(),
+			'receipt'    => $receipt,
+		);
+		return $result;
+	}
+
+	/**
+	 * Releases only the matching finalizer frame and rejects failed callbacks.
+	 *
+	 * @since 1.0.0
+	 * @param mixed           $response Actual REST callback result.
+	 * @param array           $handler Actual selected core handler.
+	 * @param WP_REST_Request $request Completed native request.
+	 * @return mixed Actual response without alteration.
+	 */
+	public static function vwv_finalize_finished( $response, $handler, $request ) {
+		if ( ( self::$vwv_finalize['request'] ?? null ) !== $request ) {
+			return $response; }
+		if ( ! $response instanceof WP_REST_Response || 200 > $response->get_status() || 300 <= $response->get_status() ) {
+			unset( self::$vwv_ready[ self::$vwv_finalize['attachment'] ] );
+		}
+		self::$vwv_finalize = array();
+		return $response;
+	}
+
+	/**
+	 * Rechecks the exact current native finalizer before accepting update metadata.
+	 *
+	 * @since 1.0.0
+	 * @param int $attachment Exact attachment receiving metadata.
+	 * @return bool Whether its post-permission frame and receipt remain current.
+	 */
+	private static function vwv_finalizing( $attachment ) {
+		$frame = self::$vwv_finalize;
+		return $frame && $frame['attachment'] === $attachment && get_current_user_id() === $frame['actor'] && wp_get_session_token() === $frame['session'] && self::vwv_receipt( $attachment ) === $frame['receipt'] && self::vwv_identity( $attachment ) === $frame['receipt']['source_identity'];
+	}
+
+	/**
 	 * Captures a native final create/update filter without changing metadata.
 	 *
 	 * @param array  $metadata Native returned metadata.
@@ -335,7 +404,7 @@ final class VWV_Source_Upload {
 	 * @return void
 	 */
 	public static function vwv_generated( $metadata, $attachment, $context ) {
-		if ( ! is_int( $attachment ) || $attachment < 1 || ! is_array( $metadata ) || ! self::vwv_permission( $attachment ) || ( 'create' !== $context && ( 'update' !== $context || ( self::$vwv_resume['attachment'] ?? 0 ) !== $attachment ) ) ) {
+		if ( ! is_int( $attachment ) || $attachment < 1 || ! is_array( $metadata ) || ! self::vwv_permission( $attachment ) || ( 'create' !== $context && ( 'update' !== $context || ( ( self::$vwv_resume['attachment'] ?? 0 ) !== $attachment && ! self::vwv_finalizing( $attachment ) ) ) ) ) {
 			return; }
 		$receipt = self::vwv_receipt( $attachment );
 		if ( ! is_array( $receipt ) || 'awaiting_metadata' !== ( $receipt['phase'] ?? null ) ) {
