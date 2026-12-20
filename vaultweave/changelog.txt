@@ -4,6 +4,8 @@ VaultWeave changelog
 
 VaultWeave 1.0.0 is under development. These notes describe the current build. Final release verification is pending.
 
+* Use the primary blue title strip in download access-help dialogs while retaining keyboard opening, Escape, Close and focus return.
+
 * Defer premium plugin and theme-dependent work for later manual review. Show the administrator warning and disclose that Ninja Forms File Upload imports are unavailable while existing access-grant mappings remain available.
 
 Protected storage and delivery

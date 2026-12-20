@@ -280,6 +280,13 @@
 	margin: auto;
 }
 
+.vwv-public .vwv-public-denial > h3 {
+	padding: 8px 12px;
+	border-radius: 3px;
+	background: #1047dc;
+	color: #fff;
+}
+
 .vwv-public .vwv-public-denial:not([open]) {
 	display: none;
 }
